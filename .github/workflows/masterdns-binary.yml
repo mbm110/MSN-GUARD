@@ -119,16 +119,17 @@ jobs:
           READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           for f in out/*/libstormdns.so; do
             echo "=== $f ==="
-            header=$(head -c 20 "$f" | od -An -tx1 | tr -d ' \n')
-            test "${header:0:8}" = "7f454c46" || { echo "not ELF"; exit 1; }
-            # e_machine: 183=aarch64, 40=arm
+            # ELF magic + class, via readelf — no hand-rolled od parsing.
+            "$READELF" -h "$f" | grep -q "Class:.*ELF64" || { echo "not ELF64"; exit 1; }
+            # e_machine: 183=aarch64, 40=arm — readelf prints the decimal.
             case "$f" in
-              */arm64-v8a/*)     want=183 ;;
-              */armeabi-v7a/*)   want=40  ;;
+              */arm64-v8a/*)     want="AArch64" ;;
+              */armeabi-v7a/*)   want="ARM"    ;;
               *) echo "unknown ABI dir"; exit 1 ;;
             esac
-            machine=$(( 16#$(echo "$header" | cut -c37-40) ))
-            test "$machine" -eq "$want" || { echo "e_machine $machine != $want"; exit 1; }
+            "$READELF" -h "$f" | grep -q "Machine:.*$want" || { echo "wrong machine for $f"; exit 1; }
+            # ET_DYN (PIE), not a static ET_EXEC — Android refuses non-PIE.
+            "$READELF" -h "$f" | grep -q "Type:.*DYN" || { echo "not PIE (ET_DYN)"; exit 1; }
             # Android system linker, not glibc — the exec-from-nativeLibraryDir
             # contract requires the bionic interpreter.
             strings -a "$f" | grep -q "/system/bin/linker" || { echo "not linked for Android"; exit 1; }
