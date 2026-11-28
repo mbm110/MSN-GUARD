@@ -119,14 +119,13 @@ jobs:
           READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           for f in out/*/libstormdns.so; do
             echo "=== $f ==="
-            # ELF magic + class, via readelf — no hand-rolled od parsing.
-            "$READELF" -h "$f" | grep -q "Class:.*ELF64" || { echo "not ELF64"; exit 1; }
-            # e_machine: 183=aarch64, 40=arm — readelf prints the decimal.
             case "$f" in
-              */arm64-v8a/*)     want="AArch64" ;;
-              */armeabi-v7a/*)   want="ARM"    ;;
+              */arm64-v8a/*)     want="AArch64"; class="ELF64" ;;
+              */armeabi-v7a/*)   want="ARM";     class="ELF32" ;;
               *) echo "unknown ABI dir"; exit 1 ;;
             esac
+            # ELF class first (arm is a 32-bit build), then machine, then PIE.
+            "$READELF" -h "$f" | grep -q "Class:.*$class" || { echo "not $class"; exit 1; }
             "$READELF" -h "$f" | grep -q "Machine:.*$want" || { echo "wrong machine for $f"; exit 1; }
             # ET_DYN (PIE), not a static ET_EXEC — Android refuses non-PIE.
             "$READELF" -h "$f" | grep -q "Type:.*DYN" || { echo "not PIE (ET_DYN)"; exit 1; }
