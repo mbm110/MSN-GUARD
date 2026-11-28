@@ -1,0 +1,127 @@
+name: MasterDNS binary
+
+# Builds the Go DNS-tunnel engine the MASTERDNS transport spawns, for both
+# shipping ABIs, and uploads it as an artifact. It is then committed once into
+# app/src/main/jniLibs/ and only rebuilt when the pinned version changes —
+# exactly the arrangement the Tor and Xray binaries use (see their workflows
+# for the precedent).
+#
+#   libstormdns.so  the MasterDnsVPN client (masterdnsvpn-go/cmd/client),
+#                  renamed
+#
+# Renamed to lib*.so because Android only grants the execute bit to files the
+# APK packager recognises as native libraries. It is launched with
+# ProcessBuilder, never dlopen'd — which is also why useLegacyPackaging must
+# stay true in app/build.gradle.kts.
+#
+# ## Provenance
+#
+# Upstream: masterking32/MasterDnsVPN — MIT licensed (see the LICENSE file
+# inside the clone). No source modification: the stock client is used as-is.
+# The engine opens a local SOCKS5 listener and runs its resolver traffic over
+# plain carrier UDP; MSN-GUARD excludes its own package from the VPN TUN, so
+# the child process (same UID) is off the tunnel by construction and needs no
+# fd-protect socket.
+#
+# Pinned to a TAG, not a branch: this binary terminates the user's traffic.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/build-masterdns.sh'
+      - '.github/workflows/masterdns-binary.yml'
+
+jobs:
+  masterdns:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Clone the pinned upstream tag
+        run: |
+          set -euo pipefail
+          # The tag this transport is built from. Bump ONLY with a device test
+          # behind it — see the workflow header comment.
+          TAG="v2026.11.18.210322-7198b45"
+          git clone --depth 1 --branch "$TAG" https://github.com/masterking32/MasterDnsVPN.git masterdns
+          echo "Pinned tag: $TAG"
+          test -f masterdns/LICENSE
+          grep -qi "MIT License" masterdns/LICENSE
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: false
+
+      - name: Setup Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;26.3.11579264'
+
+      - name: Build for both ABIs
+        env:
+          NDK: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+        run: |
+          set -euo pipefail
+          trap 'rc=$?; echo "!!! FAILED rc=$rc line=$LINENO cmd: $BASH_COMMAND" >&2' ERR
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cd masterdns
+          # Every flag is load-bearing; the Xray job in xray-binary.yml learned
+          # each of these the hard way — same reasoning applies to a Go PIE:
+          # -buildmode=pie   Android refuses to exec a non-PIE binary on API 21+.
+          # CGO_ENABLED=0    no libc surface needed, and it makes the build
+          #                  independent of the NDK's sysroot entirely.
+          # max-page-size=16384  Pixel 8 and later use 16 KB pages.
+          # NO common-page-size — the flag that broke Tor for 4 KB-page devices
+          #                  in 1.5.0 (see tor-binaries.yml for the full story).
+          build() {
+            local ABI="$1" GOARCH="$2" GOARM="${3:-}"
+            local OUT="../out/$ABI/libstormdns.so"
+            mkdir -p "$(dirname "$OUT")"
+            echo "==> $ABI ($GOARCH)"
+            env GOOS=android GOARCH="$GOARCH" ${GOARM:+GOARM=$GOARM} CGO_ENABLED=0 \
+              go build -trimpath -buildmode=pie \
+                -ldflags "-s -w -extldflags '-Wl,-z,max-page-size=16384 -Wl,-z,relro -Wl,-z,now'" \
+                -o "$OUT" ./cmd/client
+            "$TOOLCHAIN/llvm-strip" --strip-unneeded "$OUT" || true
+            test -s "$OUT"
+          }
+          build arm64-v8a     arm64
+          build armeabi-v7a   arm 7
+          cd ..
+          ls -la out/*/libstormdns.so
+
+      - name: Verify the binaries are Android executables
+        env:
+          NDK: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+        run: |
+          set -euo pipefail
+          READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for f in out/*/libstormdns.so; do
+            echo "=== $f ==="
+            header=$(head -c 20 "$f" | od -An -tx1 | tr -d ' \n')
+            test "${header:0:8}" = "7f454c46" || { echo "not ELF"; exit 1; }
+            # e_machine: 183=aarch64, 40=arm
+            case "$f" in
+              */arm64-v8a/*)     want=183 ;;
+              */armeabi-v7a/*)   want=40  ;;
+              *) echo "unknown ABI dir"; exit 1 ;;
+            esac
+            machine=$(( 16#$(echo "$header" | cut -c37-40) ))
+            test "$machine" -eq "$want" || { echo "e_machine $machine != $want"; exit 1; }
+            # Android system linker, not glibc — the exec-from-nativeLibraryDir
+            # contract requires the bionic interpreter.
+            strings -a "$f" | grep -q "/system/bin/linker" || { echo "not linked for Android"; exit 1; }
+          done
+          echo "All binaries verified."
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: masterdns-binaries
+          path: out/*/libstormdns.so
+          if-no-files-found: error

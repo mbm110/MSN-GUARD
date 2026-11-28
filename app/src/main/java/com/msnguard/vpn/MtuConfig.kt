@@ -52,6 +52,13 @@ object MtuConfig {
     // Foxy rides an HTTP/2 CONNECT tunnel — TCP framing like Psiphon/Tor.
     const val DEFAULT_FOXY = 1400
 
+    // 3.4.31: MasterDNS carries TCP inside DNS TXT records through the Go
+    // engine's local SOCKS5. The TUN leg is plain TCP into that listener —
+    // same framing as Foxy — so it starts from the same measured default;
+    // the DNS-tunnel leg's own MTU lives inside the engine, not the TUN.
+    const val KEY_MASTERDNS = "mtu_masterdns"
+    const val DEFAULT_MASTERDNS = 1400
+
     /** All methods in the order the screen lists them. */
     enum class Method(
         val prefKey: String,
@@ -65,6 +72,7 @@ object MtuConfig {
         TOR(KEY_TOR, DEFAULT_TOR, "Tor"),
         FOXY(KEY_FOXY, DEFAULT_FOXY, "Foxy"),
         SHARD(KEY_SHARD, DEFAULT_SHARD, "SHARD"),
+        MASTERDNS(KEY_MASTERDNS, DEFAULT_MASTERDNS, "MasterDNS"),
     }
 
     /** True if [v] is inside the TUN-legal range. */

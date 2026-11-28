@@ -114,6 +114,13 @@ class MainActivity : Activity() {
 
     /** Measured once from the rail's own row count; see where it is assigned. */
     private var transportRailHeight = 0
+    /**
+     * The rail's transport list — every protocol EXCEPT MasterDNS, which is
+     * reachable only from the DNS page (3.4.31). Held as a field because the
+     * rail's index space is this list's index space, and every later
+     * `transportRail.select(...)` call must resolve against the same list.
+     */
+    private lateinit var railProtocols: List<Protocol>
     private lateinit var footerWave: OrbitFooterWave
     private lateinit var statusLed: View
     private lateinit var mainRoot: FrameLayout
@@ -200,6 +207,25 @@ class MainActivity : Activity() {
             }
         }
     }
+    /**
+     * The DNS console page (header MAIN/DNS pill, second face). Built lazily on
+     * the first switch to DNS and kept mounted while the app lives; the main
+     * screen stays mounted underneath so the shared header never flickers.
+     * Never closed — the pill toggles [View.GONE] instead, so a tab switch back
+     * and forth costs nothing and the remembered scroll position survives.
+     */
+    private var masterDnsPage: View? = null
+
+    /**
+     * The header pill's segments. Held as fields so a language or palette
+     * change can repaint both labels without rebuilding the header, and so
+     * the selected/unselected state can be flipped in place.
+     */
+    private var mainTabLabel: android.widget.TextView? = null
+    private var dnsTabLabel: android.widget.TextView? = null
+    private var mainTabSegment: View? = null
+    private var dnsTabSegment: View? = null
+
     private var showingSettings = false
     /**
      * Settings rows that outlive the builder that created them.
@@ -682,8 +708,13 @@ class MainActivity : Activity() {
         // v3.2.26: perRow=4 — the eight transports sit in two rows of four:
         // WireGuard · MASQUE · WoW · Lantern / Psiphon · Tor · Foxy · SHARD.
         // The 7-label fallback keeps its own 3+4 special case inside TransportRail.
-        transportRail = TransportRail(this, palette, Protocol.entries.map { railLabel(it) }, perRow = 4) { index ->
-            updateConnectionMode(Protocol.entries[index])
+        // 3.4.31: MASTERDNS is deliberately NOT on the rail — a ninth label
+        // would force a third row and [fitConsoleToViewport] would pay for it
+        // by shrinking the dial, which is the one layout change this feature
+        // is forbidden to make. It is selected from the DNS page instead.
+        railProtocols = Protocol.entries.filter { it != Protocol.MASTERDNS }
+        transportRail = TransportRail(this, palette, railProtocols.map { railLabel(it) }, perRow = 4) { index ->
+            updateConnectionMode(railProtocols[index])
         }
         // Height follows the grid rather than being a constant: the rail decides how
         // many rows six transports need, and a hardcoded dp(46) would squash them.
@@ -693,7 +724,7 @@ class MainActivity : Activity() {
         // keeps the v1.8.5 38dp exactly.
         transportRailHeight = dp(8) + transportRail.rowCount *
             (if (localizedTypography) dp(34) else dp(38))
-        transportRail.select(Protocol.entries.indexOf(selectedProtocol), animate = false)
+        transportRail.select(railProtocols.indexOf(selectedProtocol), animate = false)
         renderChainCard()
         // The dead space under the action bar looked like a rendering bug. It is
         // now a thin signal trace that idles flat and grey, and ripples in the
@@ -767,6 +798,16 @@ class MainActivity : Activity() {
                 bottomMargin = insets.systemWindowInsetBottom
                 consoleScroll.layoutParams = this
             }
+            // The DNS page rides the same top rule as the console, so the
+            // shared header keeps its clearance over BOTH tab bodies. The
+            // page is added later; guard for it being absent.
+            masterDnsPage?.let { page ->
+                (page.layoutParams as FrameLayout.LayoutParams).apply {
+                    topMargin = insets.systemWindowInsetTop + dp(52)
+                    bottomMargin = insets.systemWindowInsetBottom
+                    page.layoutParams = this
+                }
+            }
             insets
         }
         pageHost = FrameLayout(this).apply {
@@ -812,6 +853,10 @@ class MainActivity : Activity() {
         // keeps the elapsed time honest by reading the service's connect
         // timestamp, and runs again on every resume — see its own comment.
         if (!adoptRunningTunnel()) refreshPublicIp()
+        // 3.4.31: restore the MAIN/DNS tab the user left the app on. Runs after
+        // the whole first frame is built (see onCreate's ordering) so the DNS
+        // page, when remembered, covers the console only after it rendered.
+        restoreHomeTab()
     }
 
     override fun onStart() {
@@ -953,6 +998,10 @@ class MainActivity : Activity() {
         }
         if (requestCode == BACKUP_IMPORT_REQUEST) {
             if (resultCode == RESULT_OK) data?.data?.let(::readBackup)
+            return
+        }
+        if (requestCode == MASTERDNS_IMPORT_REQUEST) {
+            if (resultCode == RESULT_OK) data?.data?.let(::readMasterDnsResolvers)
             return
         }
         if (requestCode == VPN_REQUEST && resultCode == RESULT_OK) {
@@ -1694,7 +1743,15 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { marginStart = dp(5) }
         })
-        addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
+        addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 0.25f))
+        // 3.4.31 (header-toggle): the MAIN/DNS pill takes the middle of the
+        // header. It occupies the space the full-width spacer used to own —
+        // no height or dial change, the header row is untouched otherwise.
+        // Two quarters of the free space go to the pill, one to each side, so
+        // on a narrow phone the pill yields FIRST and the title/gear keep
+        // their sizes.
+        addView(buildHeaderTabPill(), LinearLayout.LayoutParams(0, dp(30), 0.5f))
+        addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 0.25f))
         addView(ImageView(this@MainActivity).apply {
             setImageResource(R.drawable.ic_settings)
             contentDescription = "تنظیمات"
@@ -1717,6 +1774,692 @@ class MainActivity : Activity() {
         else -> protocol.label
     }
 
+    /**
+     * The MAIN/DNS segmented pill in the header (3.4.31, header-toggle).
+     *
+     * Shape: two equal halves in one fully-rounded container, 30dp tall. NO
+     * sliding thumb — a tap flips the selected segment's fill/text in place
+     * with a 100ms alpha fade, per the request ("no sliding animation").
+     * MAIN is blue, DNS is red, both tuned to the dark Orbit palette; the
+     * unselected half is transparent with a muted label.
+     *
+     * Behaviour: MAIN shows the existing console; DNS shows the MasterDNS
+     * page (placeholder this step). The last tab is remembered across opens.
+     */
+    private fun buildHeaderTabPill(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        // Dark translucent body + hairline border, matching the console cards.
+        background = roundedBackground(
+            Sculpt.withAlpha(palette.surfaceVariant, 0.55f),
+            dp(16),
+            Sculpt.withAlpha(palette.divider, 0.9f),
+        )
+        clipToOutline = true
+
+        val selectedColorMain = 0xFF3D8BFF.toInt()      // blue segment fill
+        val selectedColorDns = 0xFFE5484D.toInt()        // red segment fill
+        val unselectedText = palette.faint
+
+        fun segment(text: String, onClick: () -> Unit): FrameLayout = FrameLayout(this@MainActivity).apply {
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+            addView(label(Strings.t(text), 11f, unselectedText, TypefaceStyle.MEDIUM).apply {
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+            })
+        }
+
+        val mainSegment = segment("MAIN") { showHomeTab(false) }
+        val dnsSegment = segment("DNS") { showHomeTab(true) }
+        mainTabSegment = mainSegment
+        dnsTabSegment = dnsSegment
+        mainTabLabel = mainSegment.getChildAt(0) as android.widget.TextView
+        dnsTabLabel = dnsSegment.getChildAt(0) as android.widget.TextView
+
+        addView(mainSegment, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        addView(dnsSegment, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+
+        // Apply the persisted/initial state without animating on first build.
+        renderHeaderTabPill(animate = false)
+    }
+
+    /** Selected/unselected paint for both pill halves. */
+    private fun renderHeaderTabPill(animate: Boolean) {
+        val dnsActive = preferences().getString(MasterDnsPageContract.PREF_KEY, MasterDnsPageContract.TAB_MAIN) == MasterDnsPageContract.TAB_DNS
+        val mainColor = 0xFF3D8BFF.toInt()
+        val dnsColor = 0xFFE5484D.toInt()
+        val unselectedText = palette.faint
+
+        // Only the OUTER corners of each half are rounded, so the fill runs
+        // flat through the seam in the middle and follows the container's
+        // pill shape at the two ends.
+        fun apply(segment: View?, textLabel: android.widget.TextView?, selected: Boolean, fillColor: Int, leftSide: Boolean) {
+            val seg = segment ?: return
+            val tv = textLabel ?: return
+            val fill = if (selected) fillColor else android.graphics.Color.TRANSPARENT
+            val r = dp(16).toFloat()
+            val radii = if (leftSide) floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+                        else floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
+            seg.background = GradientDrawable().apply {
+                cornerRadii = radii
+                setColor(fill)
+            }
+            tv.setTextColor(if (selected) android.graphics.Color.WHITE else unselectedText)
+            if (animate) {
+                seg.animate().alpha(0.6f).setDuration(50).withEndAction {
+                    seg.animate().alpha(1f).setDuration(50).start()
+                }.start()
+            }
+        }
+        // In RTL the row mirrors, so "left side of the pill" is whichever
+        // segment renders first after the mirroring — pass layout direction.
+        val rtl = resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL
+        apply(mainTabSegment, mainTabLabel, !dnsActive, mainColor, leftSide = !rtl)
+        apply(dnsTabSegment, dnsTabLabel, dnsActive, dnsColor, leftSide = rtl)
+    }
+
+    /**
+     * Switch between the MAIN console and the DNS page.
+     *
+     * The DNS page is a mainRoot sibling of the console, INSERTED BETWEEN
+     * consoleScroll and the header — so the shared header (title, version,
+     * gear, and this pill) stays on top and visible on both tabs, exactly as
+     * requested. The page covers the console only; its top margin matches
+     * the console's (status-bar inset + 52dp).
+     */
+    private fun showHomeTab(dns: Boolean, animate: Boolean = true) {
+        preferences().edit()
+            .putString(MasterDnsPageContract.PREF_KEY, if (dns) MasterDnsPageContract.TAB_DNS else MasterDnsPageContract.TAB_MAIN)
+            .apply()
+        renderHeaderTabPill(animate = animate)
+        if (dns) {
+            if (masterDnsPage == null) {
+                masterDnsPage = buildMasterDnsPage()
+                // Insert BELOW the header (header is currently index 1): the
+                // DNS body covers the console but never the header row.
+                mainRoot.addView(masterDnsPage, 1, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ).apply { topMargin = dp(52) })
+                // The inset listener ran before this page existed; re-apply
+                // insets so the top margin picks up the status-bar height —
+                // same rule as consoleScroll, applied on the same listener.
+                masterDnsPage?.requestApplyInsets()
+            }
+            masterDnsPage?.visibility = View.VISIBLE
+            // Resolver RTTs refresh on every entry — a fresh number each time
+            // the page is shown, like the reference's re-probing list.
+            pingMasterDnsCards()
+            renderMasterDnsBar()
+        } else {
+            masterDnsPage?.visibility = View.GONE
+        }
+    }
+
+    /** Restore the remembered tab on launch, without stealing the first frame. */
+    private fun restoreHomeTab() {
+        val dns = preferences().getString(MasterDnsPageContract.PREF_KEY, MasterDnsPageContract.TAB_MAIN) == MasterDnsPageContract.TAB_DNS
+        renderHeaderTabPill(animate = false)
+        if (dns) showHomeTab(true, animate = false)
+    }
+
+    /**
+     * The DNS page's view tree (3.4.31, header-toggle step 2). Follows the
+     * house page contract: a mainRoot child sized to the viewport, inset-aware
+     * top padding so the shared header stays visible above it, and no header
+     * of its own — the main screen's header (title/version/gear + the MAIN/DNS
+     * pill) serves both faces.
+     *
+     * Structure (mirroring the reference client's config list page):
+     *   - config cards (remark, domain, type pill, ping pill, row menu)
+     *   - an empty state with one guiding sentence + an Add button
+     *   - a bottom connect bar sharing the main screen's connection state
+     */
+    private fun buildMasterDnsPage(): View = FrameLayout(this).apply {
+        setBackgroundColor(palette.canvas)
+        isClickable = true
+        val scroll = ScrollView(this@MainActivity).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val content = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(12), dp(24), dp(96))
+        }
+        masterDnsCardBody = content
+        rebuildMasterDnsCards()
+        scroll.addView(content)
+        addView(scroll, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        addView(buildMasterDnsBottomBar(), FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM,
+        ))
+        // The page's own topMargin is driven by mainRoot's inset listener —
+        // same rule as consoleScroll — so the shared header stays clear of
+        // the status bar and the body starts under it.
+    }
+
+    /** The scroll body of the DNS page; rebuilt when configs change. */
+    private var masterDnsCardBody: LinearLayout? = null
+
+    /** Per-card ping results, keyed by config id; not persisted. */
+    private val masterDnsPings = mutableMapOf<String, Long?>()
+    @Volatile private var masterDnsPingInFlight = false
+
+    /**
+     * Measures each config's resolver RTT — the honest per-card latency for
+     * THIS transport: the tunnel's whole data plane rides DNS queries to these
+     * resolvers, so their carrier-side RTT is the number that predicts the
+     * user's experience, unlike other transports where the ping goes through
+     * the tunnel. The app package is excluded from its own TUN, and this probe
+     * runs before any tunnel is up anyway.
+     *
+     * One plain UDP DNS query (A, example.com) to the FIRST resolver of each
+     * config's list, one attempt, 1200ms cap. PingNG's cards show a measured
+     * ms pill; "no ping" while a probe is still outstanding or after a miss.
+     */
+    fun pingMasterDnsCards() {
+        if (masterDnsPingInFlight) return
+        val configs = MasterDnsConfigs.list(this)
+        if (configs.isEmpty()) return
+        masterDnsPingInFlight = true
+        Thread {
+            val results = mutableMapOf<String, Long?>()
+            for (config in configs) {
+                val resolver = config.resolvers.lineSequence()
+                    .map { it.trim() }
+                    .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                    ?: continue
+                results[config.id] = dnsPing(resolver)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                masterDnsPingInFlight = false
+                for ((id, ms) in results) masterDnsPings[id] = ms
+                rebuildMasterDnsCards()
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    /** One UDP DNS query to [resolver] ("1.2.3.4" or "1.2.3.4:5353"); RTT ms or null. */
+    private fun dnsPing(resolver: String): Long? = try {
+        val (host, port) = if (resolver.startsWith("[")) {
+            // [2001:db8::1]:53 — v6 literal with optional port
+            val close = resolver.indexOf(']')
+            val h = resolver.substring(1, close)
+            val p = resolver.substringAfterLast(':', "").toIntOrNull() ?: 53
+            h to p
+        } else if (resolver.count { it == ':' } == 1) {
+            resolver.substringBefore(':') to (resolver.substringAfter(':').toIntOrNull() ?: 53)
+        } else {
+            resolver to 53
+        }
+        // Minimal A query for "example.com", one shot, 1200ms cap.
+        val query = byteArrayOf(
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            7, 'e'.code.toByte(), 'x'.code.toByte(), 'a'.code.toByte(), 'm'.code.toByte(),
+            'p'.code.toByte(), 'l'.code.toByte(), 'e'.code.toByte(),
+            3, 'c'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
+            0x00, 0x00, 0x01, 0x00, 0x01,
+        )
+        val socket = java.net.DatagramSocket().apply {
+            soTimeout = 1200
+        }
+        val started = android.os.SystemClock.elapsedRealtime()
+        socket.use { s ->
+            s.send(java.net.DatagramPacket(query, query.size, java.net.InetAddress.getByName(host), port))
+            val buf = ByteArray(512)
+            s.receive(java.net.DatagramPacket(buf, buf.size))
+            android.os.SystemClock.elapsedRealtime() - started
+        }
+    } catch (_: Exception) { null }
+
+
+    /** Rebuilds the DNS page's card list from storage. */
+    private fun rebuildMasterDnsCards() {
+        val body = masterDnsCardBody ?: return
+        body.removeAllViews()
+        val configs = MasterDnsConfigs.list(this)
+        val activeId = preferences().getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: ""
+
+        if (configs.isEmpty()) {
+            body.addView(label(
+                Strings.t("No MasterDNS configs yet — add your server's domain and key"),
+                14f, palette.muted,
+            ), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(28) })
+            body.addView(createSettingsButton(Strings.t("Add config")) {
+                editMasterDnsConfig(null)
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52),
+            ).apply { topMargin = dp(16) })
+            return
+        }
+
+        for (config in configs) {
+            body.addView(masterDnsCard(config, isActive = config.id == activeId), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(10) })
+        }
+    }
+
+    /** One config card: remark + domain, type pill, ping pill, row menu. */
+    private fun masterDnsCard(config: MasterDnsConfigs.Config, isActive: Boolean): View {
+        val selected = isActive
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = roundedBackground(
+                if (selected) Sculpt.withAlpha(palette.primary, 0.10f) else palette.surface,
+                dp(14),
+                if (selected) palette.primary else Sculpt.withAlpha(palette.divider, 0.9f),
+                if (selected) 2 else 1,
+            )
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { selectMasterDnsConfig(config.id) }
+
+            // Row 1: remark (START) + menu icon (END) — RTL-safe, no LEFT/RIGHT.
+            val titleRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            titleRow.addView(label(config.remark.ifBlank { "MasterDNS" }, 15f, palette.ink, TypefaceStyle.MEDIUM).apply {
+                setSingleLine(true)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            // A plain "⋮" text button — no icon asset dependency.
+            val menuBtn = label("⋮", 20f, palette.faint).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { showMasterDnsRowMenu(config) }
+            }
+            titleRow.addView(menuBtn, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+            addView(titleRow, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+
+            // Row 2: domain (START) — the only second line, per the request.
+            addView(label(config.domain, 12.5f, palette.muted).apply {
+                setSingleLine(true)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(2) })
+
+            // Row 3: pills — type (blue like the reference) + ping (green).
+            val pillRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            pillRow.addView(masterDnsPill("MasterDNS", 0xFF3D8BFF.toInt(), android.graphics.Color.WHITE), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+            val pingText = when (val ping = masterDnsPings[config.id]) {
+                null -> Strings.t("no ping")
+                else -> "$ping ms"
+            }
+            val pingColor = if (masterDnsPings[config.id] == null) palette.faint else 0xFF3AD07A.toInt()
+            pillRow.addView(masterDnsPill(pingText, pingColor, android.graphics.Color.WHITE), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(8) })
+            addView(pillRow, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(10) })
+        }
+    }
+
+    /** A small rounded pill with centered text — the reference card's tag style. */
+    private fun masterDnsPill(text: String, fill: Int, textColor: Int): TextView =
+        label(text, 11f, textColor, TypefaceStyle.MEDIUM).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            background = roundedBackground(Sculpt.withAlpha(fill, 0.85f), dp(12), fill, 1)
+        }
+
+    /** The ⋮ sheet: share / edit / delete. */
+    private fun showMasterDnsRowMenu(config: MasterDnsConfigs.Config) {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        listOf(
+            Strings.t("Share") to { shareMasterDnsConfig(config); },
+            Strings.t("Edit") to { editMasterDnsConfig(config); },
+            Strings.t("Delete") to { deleteMasterDnsConfig(config); },
+        ).forEach { (title, action) ->
+            row.addView(createSettingsButton(title) { action() }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52),
+            ))
+        }
+        android.app.AlertDialog.Builder(this)
+            .setView(row)
+            .show()
+    }
+
+    private fun shareMasterDnsConfig(config: MasterDnsConfigs.Config) {
+        val key = MasterDnsConfigs.getKey(this, config.id)
+        if (key.isBlank()) { toastShort(Strings.t("This config has no encryption key to share")); return }
+        val link = MasterDnsConfigs.encodeShareLink(config, key)
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("MasterDNS", link))
+        toastShort(Strings.t("Share link copied"))
+    }
+
+    private fun deleteMasterDnsConfig(config: MasterDnsConfigs.Config) {
+        MasterDnsConfigs.delete(this, config.id)
+        // Never leave a deleted config selected.
+        if ((preferences().getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: "") == config.id) {
+            preferences().edit().remove(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG).apply()
+        }
+        masterDnsPings.remove(config.id)
+        rebuildMasterDnsCards()
+    }
+
+    private fun selectMasterDnsConfig(id: String) {
+        // Selecting a card IS selecting the transport: the play button on this
+        // page and the dial on MAIN both connect with whatever protocol the
+        // rail says, so the card must set it — exactly like tapping a rail cell.
+        updateConnectionMode(Protocol.MASTERDNS)
+        preferences().edit()
+            .putString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, id)
+            .apply()
+        rebuildMasterDnsCards()
+    }
+
+    /**
+     * The bottom connect bar — the reference's shape: dark rounded bar, a
+     * status line with a red dot when disconnected, a round play button on the
+     * end. The state is SHARED with the main screen: it reads the same
+     * [visualState]/[isTunnelActive] the dial does, and the button routes to
+     * the same [toggleTunnel].
+     */
+    private fun buildMasterDnsBottomBar(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(16), dp(10), dp(16), dp(10))
+        background = roundedBackground(palette.surface, dp(18), Sculpt.withAlpha(palette.divider, 0.9f))
+
+        val dot = View(this@MainActivity).apply {
+            background = roundedBackground(palette.danger, 999, android.graphics.Color.TRANSPARENT)
+        }
+        addView(dot, LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(8) })
+        masterDnsBarStatus = label(Strings.t("Not connected"), 13f, palette.muted)
+        addView(masterDnsBarStatus, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        // The add-config "+" — the reference's import menu collapsed into the
+        // bar. Opens a sheet with the three entry paths.
+        val add = label("+", 20f, palette.ink, TypefaceStyle.MEDIUM).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, dp(2))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showMasterDnsAddSheet() }
+        }
+        addView(add, LinearLayout.LayoutParams(dp(40), ViewGroup.LayoutParams.MATCH_PARENT).apply { marginEnd = dp(6) })
+
+        val play = label("▶", 18f, palette.primaryContainer, TypefaceStyle.MEDIUM).apply {
+            gravity = Gravity.CENTER
+            background = roundedBackground(palette.primary, 999, android.graphics.Color.TRANSPARENT)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { toggleTunnel() }
+        }
+        addView(play, LinearLayout.LayoutParams(dp(44), dp(44)))
+    }
+
+    private var masterDnsBarStatus: TextView? = null
+
+    /** Repaints the DNS page's status bar from the shared connection state. */
+    private fun renderMasterDnsBar() {
+        val bar = masterDnsBarStatus ?: return
+        bar.text = if (isTunnelActive()) Strings.t("Connected") else Strings.t("Not connected")
+    }
+
+    /**
+     * The config editor — add (null) or edit (existing). A house-style page:
+     * back button + title, one card per field, Save at the bottom. Fields per
+     * the request: remark, domain, encryption key, method (0-5), resolvers
+     * (prefilled from the bundled default), Fast mode, advanced TOML.
+     */
+    private var masterDnsEditorPage: View? = null
+    private var masterDnsEditorFields: MutableMap<String, EditText> = mutableMapOf()
+
+    private fun editMasterDnsConfig(existing: MasterDnsConfigs.Config?, prefillResolvers: String? = null) {
+        masterDnsEditorPage?.let(pageHost::removeView)
+        masterDnsEditorFields = mutableMapOf()
+
+        val page = FrameLayout(this).apply {
+            setBackgroundColor(CANVAS)
+            isClickable = true
+        }
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(24))
+        }
+        content.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(createHeaderBackButton { closeMasterDnsEditor() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(label(
+                if (existing == null) Strings.t("Add config") else Strings.t("Edit config"),
+                22f, INK, TypefaceStyle.MEDIUM,
+            ).apply { setPadding(dp(4), 0, 0, 0) })
+        })
+
+        fun fieldCard(title: String, description: String, initial: String, hint: String, singleLine: Boolean, key: String, inputType: Int) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(18), dp(15), dp(18), dp(15))
+                background = Sculpt.sculptedBackground(
+                    resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+            }
+            card.addView(OrbitSectionHeader(this, palette, title))
+            card.addView(label(description, 13f, MUTED), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(6); bottomMargin = dp(10) })
+            val field = EditText(this).apply {
+                setText(initial)
+                this.hint = hint
+                setTextColor(INK)
+                setHintTextColor(MUTED)
+                if (singleLine) setSingleLine(true)
+                inputType = inputType
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = roundedBackground(SURFACE_VARIANT, 14, DIVIDER)
+            }
+            masterDnsEditorFields[key] = field
+            card.addView(field, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+            content.addView(card, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(14) })
+        }
+
+        val defaultsResolvers = assets.open("masterdns_client_resolvers.txt")
+            .bufferedReader().use { it.readText() }
+
+        fieldCard(
+            Strings.t("Name"), Strings.t("A short label for this config"),
+            existing?.remark ?: "", "My server", singleLine = true, key = "remark",
+            InputType.TYPE_CLASS_TEXT,
+        )
+        fieldCard(
+            Strings.t("Domain"), Strings.t("The tunnel domain delegated to your server (NS record)"),
+            existing?.domain ?: "", "v.example.com", singleLine = true, key = "domain",
+            InputType.TYPE_CLASS_TEXT,
+        )
+        fieldCard(
+            Strings.t("Encryption key"), Strings.t("Must match the server's encrypt_key.txt"),
+            existing?.let { MasterDnsConfigs.getKey(this, it.id) } ?: "",
+            "", singleLine = true, key = "key",
+            InputType.TYPE_CLASS_TEXT,
+        )
+        fieldCard(
+            Strings.t("Method"), Strings.t("Must match the server's DATA_ENCRYPTION_METHOD — default 1 (XOR)"),
+            (existing?.method ?: 1).toString(), "1", singleLine = true, key = "method",
+            InputType.TYPE_CLASS_NUMBER,
+        )
+        fieldCard(
+            Strings.t("Resolvers"), Strings.t("One per line: 8.8.8.8, 1.1.1.1:5353, 192.168.1.0/30, [v6]:53"),
+            prefillResolvers
+                ?: existing?.resolvers?.takeIf { it.isNotBlank() }
+                ?: defaultsResolvers,
+            "8.8.8.8", singleLine = false, key = "resolvers",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+        )
+        fieldCard(
+            Strings.t("Advanced TOML"), Strings.t("Optional overrides — identity fields are managed by the app"),
+            existing?.advanced ?: "", "", singleLine = false, key = "advanced",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+        )
+
+        // Save
+        content.addView(createSettingsButton(Strings.t("Save")) { saveMasterDnsConfig(existing) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(18) })
+
+        scroll.addView(content)
+        page.addView(scroll, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        page.setOnApplyWindowInsetsListener { _, insets ->
+            content.setPadding(dp(24), insets.systemWindowInsetTop + dp(16), dp(24), insets.systemWindowInsetBottom + dp(24))
+            insets
+        }
+        masterDnsEditorPage = page
+        pageHost.addView(page)
+        page.requestApplyInsets()
+        animatePageOpen(page)
+    }
+
+    private fun closeMasterDnsEditor() {
+        masterDnsEditorPage?.let { animatePageClose(it) { masterDnsEditorPage = null } }
+    }
+
+    /**
+     * The add-config sheet: manual editor, paste a share link, or import a
+     * resolvers TXT file (the file's list fills the resolvers field of a new
+     * config; identity fields still need the editor — same as the reference).
+     */
+    private fun showMasterDnsAddSheet() {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        listOf(
+            Strings.t("Add manually") to { editMasterDnsConfig(null); },
+            Strings.t("Paste a share link") to { pasteMasterDnsLink(); },
+            Strings.t("Import resolvers from a TXT file") to { importMasterDnsResolvers(); },
+        ).forEach { (title, action) ->
+            row.addView(createSettingsButton(title) { action() }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52),
+            ))
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle(Strings.t("Add MasterDNS config"))
+            .setView(row)
+            .show()
+    }
+
+    /** Reads a share link from the clipboard; any of the three families. */
+    private fun pasteMasterDnsLink() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) {
+            toastShort(Strings.t("Clipboard is empty"))
+            return
+        }
+        val keyHolder = mutableListOf<String>()
+        val config = MasterDnsConfigs.decodeShareLink(text)
+            ?: MasterDnsConfigs.parsePingNgJson(text, keyHolder)
+        if (config == null) {
+            toastShort(Strings.t("Not a MasterDNS share link"))
+            return
+        }
+        MasterDnsConfigs.upsert(this, config)
+        if (keyHolder.isNotEmpty()) MasterDnsConfigs.putKey(this, config.id, keyHolder.first())
+        rebuildMasterDnsCards()
+        toastShort(Strings.t("Config added"))
+    }
+
+    /** SAF picker for a resolver-list TXT; fills a new config's resolvers. */
+    private fun importMasterDnsResolvers() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+        }
+        startActivityForResult(intent, MASTERDNS_IMPORT_REQUEST)
+    }
+
+    /** Completes the TXT import: resolvers from the file into the editor. */
+    private fun readMasterDnsResolvers(uri: android.net.Uri) {
+        val text = try {
+            contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: return
+        } catch (_: Exception) {
+            toastShort(Strings.t("Could not read the file")); return
+        }
+        // Keep lines that look like resolvers (IP, CIDR, v6) and the file's own
+        // comment headers; drop blank noise.
+        val cleaned = text.lines().map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+        if (cleaned.isEmpty()) {
+            toastShort(Strings.t("No resolvers found in the file")); return
+        }
+        editMasterDnsConfig(null, prefillResolvers = cleaned)
+    }
+
+    private fun saveMasterDnsConfig(existing: MasterDnsConfigs.Config?) {
+        val remark = masterDnsEditorFields["remark"]?.text?.toString()?.trim().orEmpty()
+        val domain = masterDnsEditorFields["domain"]?.text?.toString()?.trim().orEmpty()
+        val key = masterDnsEditorFields["key"]?.text?.toString()?.trim().orEmpty()
+        val method = masterDnsEditorFields["method"]?.text?.toString()?.trim()?.toIntOrNull() ?: 1
+        val resolvers = masterDnsEditorFields["resolvers"]?.text?.toString()?.trim().orEmpty()
+        val advanced = masterDnsEditorFields["advanced"]?.text?.toString()?.trim().orEmpty()
+
+        if (domain.isEmpty() || domain.any { it.isWhitespace() || it == '"' || it == '\\' }) {
+            toastShort(Strings.t("Enter a valid domain"))
+            return
+        }
+        if (key.isEmpty()) {
+            toastShort(Strings.t("Enter the encryption key"))
+            return
+        }
+        if (method !in 0..5) {
+            toastShort(Strings.t("Method must be 0 to 5"))
+            return
+        }
+        if (resolvers.lineSequence().none { it.trim().isNotEmpty() && !it.trim().startsWith("#") }) {
+            toastShort(Strings.t("Enter at least one resolver"))
+            return
+        }
+
+        val config = MasterDnsConfigs.Config(
+            id = existing?.id ?: java.util.UUID.randomUUID().toString(),
+            remark = remark.ifBlank { "MasterDNS" },
+            domain = domain,
+            method = method,
+            resolvers = resolvers,
+            advanced = MasterDnsEngine.filterReserved(advanced),
+            fastMode = existing?.fastMode ?: false,
+        )
+        MasterDnsConfigs.upsert(this, config)
+        MasterDnsConfigs.putKey(this, config.id, key)
+        closeMasterDnsEditor()
+        rebuildMasterDnsCards()
+    }
+
     /** Status LED colour + glow for the header chip. */
     private fun renderStatusLed() {
         val (fill, glow) = when (visualState) {
@@ -1732,6 +2475,9 @@ class MainActivity : Activity() {
             999,
             accent = if (glow) Sculpt.lighten(fill, 0.4f) else null,
         )
+        // The DNS page's bottom bar shares this state; one repaint hook keeps
+        // both faces honest with no second status pipeline.
+        renderMasterDnsBar()
     }
 
     /**
@@ -3419,6 +4165,10 @@ class MainActivity : Activity() {
         ).apply { marginStart = dp(4); bottomMargin = dp(24) })
 
         val options = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // 3.4.31: the mode page lists every transport INCLUDING MasterDNS —
+        // it is a real connect choice — in enum order. Selection on this page
+        // goes through updateConnectionMode, not the rail, so the rail's
+        // filtered index space is not involved.
         Protocol.entries.forEachIndexed { index, protocol ->
             options.addView(createModeOption(protocol), LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -9092,6 +9842,7 @@ class MainActivity : Activity() {
             splitTunnelAppsPage != null -> closeSplitTunnelAppsScreen()
             splitTunnelPage != null -> closeSplitTunnelScreen()
             trafficMonitorPage != null -> closeTrafficMonitorScreen()
+            masterDnsEditorPage != null -> closeMasterDnsEditor()
             dnsPage != null -> closeDnsScreen()
             donatePage != null -> closeDonateScreen()
             coffeePage != null -> closeCoffeeScreen()
@@ -9132,7 +9883,10 @@ class MainActivity : Activity() {
         // mode screen, a restored preference) rather than from a rail tap.
         // Animated: the 330ms overshoot slide plus the chip's fade-to-zero-and-back
         // is the right feedback for somebody who just pressed a cell.
-        transportRail.select(Protocol.entries.indexOf(protocol), animate = true)
+        // 3.4.31: the rail's index space excludes MASTERDNS (not on the rail),
+        // so resolve the position against the filtered list — the enum index
+        // would select the wrong cell for every transport after SHARD.
+        transportRail.select(railProtocols.indexOf(protocol).coerceAtLeast(0), animate = true)
         chipProtocol.animate().cancel()
         chipProtocol.animate().alpha(0f).setDuration(80)
             .setInterpolator(DecelerateInterpolator())
@@ -11052,7 +11806,17 @@ class MainActivity : Activity() {
          * started for SHARD. The service branches on it before touching
          * NativeCore, the same way the Psiphon and Tor names do.
          */
-        SHARD("SHARD", "shard", "Public nodes, auto-selected; no setup", true);
+        SHARD("SHARD", "shard", "Public nodes, auto-selected; no setup", true),
+
+        /**
+         * TCP through DNS TXT queries — survives networks where every other
+         * transport is blocked (3.4.31). Its config lives on the DNS page; the
+         * connect reads the selected config from there.
+         *
+         * Like SHARD/FOXY the Rust core is never started: the service branches
+         * on the name, boots the Go DNS engine, and drives the TUN through Hev.
+         */
+        MASTERDNS("MasterDNS", "masterdns", "TCP over DNS; needs your own server", true);
 
         val label: String get() = Strings.t(enLabel)
         val description: String get() = Strings.t(enDescription)
@@ -11342,6 +12106,8 @@ class MainActivity : Activity() {
         const val NOTIFICATION_PERMISSION_REQUEST = 101
         const val BACKUP_EXPORT_REQUEST = 102
         const val BACKUP_IMPORT_REQUEST = 103
+        /** SAF picker for a MasterDNS resolver-list TXT (3.4.31). */
+        const val MASTERDNS_IMPORT_REQUEST = 104
 
         /**
          * One page to fetch for the "does it actually work" test on the DNS

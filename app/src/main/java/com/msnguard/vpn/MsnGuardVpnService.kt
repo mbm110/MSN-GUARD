@@ -1148,6 +1148,13 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         const val CHAIN_PROTOCOL_MARKER = "PSIPHON-OVER-WARP"
 
         /**
+         * 3.4.31: which MasterDNS config the next connect uses. Written by the
+         * DNS page when the user picks a card; read by [startMasterDnsTunnel].
+         * Profiled like every user choice — Profile B's selection is its own.
+         */
+        const val MASTERDNS_ACTIVE_CONFIG = "masterdns_active_config"
+
+        /**
          * Sentinel for "the identity decision is still pending".
          *
          * [startTunnel] runs on the main thread under ACTION_CONNECT, and the
@@ -3693,6 +3700,132 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             .let { it == "debug" || it == "trace" }
 
     /**
+     * MASTERDNS (3.4.31) — the DNS-tunnel transport.
+     *
+     * Data path (the Foxy shape, deliberately — the proven TCP-only pattern):
+     *   VpnService TUN → Hev (mapdns on: DNS answered from the fake-IP table,
+     *   hostnames handed to SOCKS CONNECT) → the Go engine's SOCKS5 listener
+     *   127.0.0.1:18000 → DNS TXT tunnel to the user's server.
+     *
+     * The engine is a child process (libstormdns.so); its resolver sockets
+     * leave over the carrier because [applySplitTunneling] keeps our whole
+     * package off the TUN — the same mechanism every tun2socks transport here
+     * relies on, no protect socket needed.
+     *
+     * Connect order: TUN established FIRST (so Android's routes exist before
+     * the engine's sockets open), then the engine boots and must print its
+     * session-ready line AND accept a SOCKS dial before we hand the TUN to Hev.
+     * A config id is persisted at connect start so a service restart knows
+     * which config the running session belongs to.
+     */
+    private fun startMasterDnsTunnel() {
+        worker.execute {
+            try {
+                val configId = profiled().getString(MASTERDNS_ACTIVE_CONFIG, "") ?: ""
+                val config = MasterDnsConfigs.byId(this, configId)
+                if (config == null) {
+                    error(Strings.t("No MasterDNS config selected — add one on the DNS page"))
+                }
+                val key = MasterDnsConfigs.getKey(this, config.id)
+                if (key.isBlank()) {
+                    error(Strings.t("This MasterDNS config has no encryption key — edit it on the DNS page"))
+                }
+
+                val address = Tun2SocksManager.selectPrivateAddress()
+                ConnectionLog.record("MasterDNS: creating TUN before the engine starts")
+                val mtu = MtuAutoScan.tunMtu(
+                    this,
+                    MtuConfig.Method.MASTERDNS,
+                    MtuConfig.get(this, MtuConfig.Method.MASTERDNS),
+                )
+                currentTunMtu = mtu
+                ConnectionLog.record("MTU: $mtu for MasterDNS")
+                tun = Builder()
+                    .setSession("MSN-GUARD")
+                    .setMtu(mtu)
+                    .addAddress(address.ipAddress, address.prefixLength)
+                    .addRoute("0.0.0.0", 0)
+                    .addRoute(address.subnet, address.prefixLength)
+                    // mapdns is the ONLY resolver — the Foxy contract: DNS is
+                    // answered locally from the fake-IP table and the hostname
+                    // rides the CONNECT to the engine, which resolves it on the
+                    // far side. No public resolver may leak app DNS out of the
+                    // tunnel on this transport.
+                    .addDnsServer(java.net.InetAddress.getByName(HevEngine.MAP_DNS_ADDRESS))
+                    .applyLanAccess(tun = address)
+                    .applyIranBypass()
+                    .applySplitTunneling()
+                    .establish() ?: error("Android could not establish the VPN interface")
+                vpnModeActive.set(true)
+
+                sendStatus(STATUS_CONNECTING, Strings.t("Starting the MasterDNS engine…"), 20)
+                MasterDnsEngine.start(this, config, key)
+                publishProgress(60) // engine session ready
+
+                sendStatus(STATUS_CONNECTING, Strings.t("Starting device routing…"), 70)
+                // Hev is fixed for this transport, exactly as it is for Foxy:
+                // mapdns answers app DNS and the engine's SOCKS5 is TCP-only
+                // CONNECT, which is all Hev needs. A fallback engine without
+                // mapdns would strand DNS, so a failed Hev start fails loudly.
+                ConnectionLog.record(
+                    "MasterDNS: tun2socks engine = Hev (mapdns ${HevEngine.MAP_DNS_ADDRESS}) — " +
+                        "fixed for this transport, the TUN engine setting does not apply"
+                )
+                activeSocksPort = MasterDnsEngine.PORT
+                if (!TunEngineManager.start(this, tun!!, MasterDnsEngine.PORT, mtu = mtu)) {
+                    error("Could not start the Hev tun2socks engine")
+                }
+                publishProgress(90) // engine + tun2socks running — verification remains
+
+                currentVpnIp = ""
+                sendStatus(STATUS_CONNECTED, Strings.tf("MasterDNS connected via %s", config.domain))
+                ConnectionLog.record("MasterDNS: connected — DNS tunnel up on port ${MasterDnsEngine.PORT}")
+                repostNotification()
+                startMasterDnsTrafficPolling()
+                startWatchdog()
+            } catch (e: Exception) {
+                ConnectionLog.record("MasterDNS start failed: ${e.message}")
+                MasterDnsEngine.stop()
+                failAndStop(e.message ?: "MasterDNS start failed")
+            }
+        }
+    }
+
+    /**
+     * Feeds the app-UID traffic counters into the notification pipeline.
+     *
+     * The Go engine exposes no stats API and Hev keeps no counters, so the
+     * session's bytes are read from [android.net.TrafficStats] for OUR OWN uid
+     * — the engine's resolver sockets, Hev's TUN reads and our own probe traffic
+     * are the only sockets this uid owns while the session is up, because the
+     * VPN Builder excludes the package from the TUN (nothing loops back into
+     * the counters). The baseline is captured at connect; the delta is the
+     * session's honest byte count. On a FAILED read the sample is skipped —
+     * never fed in as zeros (the rebase-guard rule from the traffic pipeline).
+     */
+    private fun startMasterDnsTrafficPolling() {
+        torTrafficTask?.cancel(false)
+        masterDnsTxBase = -1L
+        masterDnsRxBase = -1L
+        torTrafficTask = ladderScheduler.scheduleAtFixedRate({
+            try {
+                if (!MasterDnsEngine.isRunning) return@scheduleAtFixedRate
+                if (!shouldSampleTraffic()) return@scheduleAtFixedRate
+                val tx = android.net.TrafficStats.getUidTxBytes(android.os.Process.myUid())
+                val rx = android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())
+                if (tx < 0 || rx < 0) return@scheduleAtFixedRate // failed read: skip, never zeros
+                if (masterDnsTxBase < 0) { masterDnsTxBase = tx; masterDnsRxBase = rx; return@scheduleAtFixedRate }
+                updateTrafficNotification(tx - masterDnsTxBase, rx - masterDnsRxBase)
+            } catch (_: Exception) {
+            }
+        }, 1L, 1L, TimeUnit.SECONDS)
+    }
+
+    /** Session baselines for the uid-counter read; -1 until the first sample. */
+    private var masterDnsTxBase = -1L
+    private var masterDnsRxBase = -1L
+
+    /**
      * Feeds [ShardSocksFront]'s counters into the traffic pipeline.
      *
      * Separate task from [startTrafficPolling] only because the source object
@@ -5333,6 +5466,21 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             return
         }
 
+        // MASTERDNS is refused in proxy mode for the same reason as Tor: what
+        // tun2socks would talk to is the Go engine's own SOCKS listener, whose
+        // UDP ASSOCIATE only relays DNS (port 53) — a general SOCKS proxy needs
+        // UDP for QUIC and calls, and the front that would translate it
+        // (ShardSocksFront's udpgw) exists only on the VPN path. The whole
+        // device through the tunnel is the transport's contract.
+        if (proxyMode && currentProtocol.contains("MASTERDNS")) {
+            connected.set(false)
+            failAndStop(
+                Strings.t("MasterDNS runs as a VPN, not a SOCKS proxy — set Tunnel type back to ") +
+                    "VPN"
+            )
+            return
+        }
+
         // PSIPHON-OVER-WARP must be tested before the plain PSIPHON branch: its
         // protocol name contains "PSIPHON" too, so the order of these checks is
         // what keeps the chain from being started as an ordinary Psiphon tunnel.
@@ -5364,6 +5512,15 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
 
         if (currentProtocol.contains("SHARD")) {
             startShardTunnel()
+            return
+        }
+
+        // MASTERDNS (3.4.31): the Go engine owns a local SOCKS5 (127.0.0.1:18000)
+        // and MSN's own Hev engine drives the device TUN into it, mapdns on —
+        // the same data-path shape as Foxy, which is the proven TCP-only
+        // transport in this app. The Rust core is never started on this path.
+        if (currentProtocol.contains("MASTERDNS")) {
+            startMasterDnsTunnel()
             return
         }
 
@@ -6167,6 +6324,25 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             shardStrikes = 0
             shardLastTx = -1L
             shardLastRx = -1L
+            vpnModeActive.set(false)
+            tun?.close()
+            tun = null
+            connected.set(false)
+            if (notify) sendStatus(STATUS_DISCONNECTED)
+            if (teardownService) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            return
+        }
+
+        if (currentProtocol.contains("MASTERDNS")) {
+            // The Go child process dies here — the EXIT-STOP rule: after
+            // disconnect nothing of this transport may keep running, and the
+            // engine's background resolver health loop is exactly the kind of
+            // waker that must not survive the session. destroyForcibly inside
+            // stop() covers a process ignoring SIGTERM.
+            MasterDnsEngine.stop()
             vpnModeActive.set(false)
             tun?.close()
             tun = null

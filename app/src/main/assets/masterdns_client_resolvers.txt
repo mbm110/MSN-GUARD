@@ -1,0 +1,18 @@
+# =============================================================================
+# MasterDnsVPN — client resolvers
+# Source: masterking32/MasterDnsVPN (MIT), client_resolvers.simple
+# Bundled unchanged as the DEFAULT list; the user's own list replaces this.
+# =============================================================================
+
+# One resolver per line.
+# Supported formats:
+#   8.8.8.8
+#   1.1.1.1:5353
+#   192.168.1.0/30
+#   192.168.1.0/30:5353
+#   [2001:4860:4860::8888]:53
+
+8.8.8.8
+8.8.4.4
+1.1.1.1
+1.0.0.1

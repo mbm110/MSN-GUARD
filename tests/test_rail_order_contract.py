@@ -82,8 +82,12 @@ class RailOrderContract(unittest.TestCase):
     def test_rail_and_mode_page_are_built_from_entries(self):
         # if a surface ever hardcodes an order, this swap silently stops
         # applying to it — so both consumers must stay entries-driven
-        self.assertIn("Protocol.entries.map { railLabel(it) }", MAIN)
-        self.assertIn("Protocol.entries[index]", MAIN)
+        # 3.4.31: the rail consumes railProtocols (the entries list minus
+        # MASTERDNS, which lives on the DNS page only); the mode page still
+        # walks the full entries list. Both remain order-driven, but through
+        # the one shared filtered list so the rail's index space is stable.
+        self.assertIn("railProtocols.map { railLabel(it) }", MAIN)
+        self.assertIn("railProtocols[index]", MAIN)
         self.assertIn("Protocol.entries.forEachIndexed { index, protocol ->", MAIN)
 
 

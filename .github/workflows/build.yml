@@ -2,7 +2,7 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ master, shard-rewrite, feature/lantern-prototype ]
+    branches: [ master, shard-rewrite, feature/lantern-prototype, header-toggle ]
   pull_request:
     branches: [ master ]
   workflow_dispatch:
