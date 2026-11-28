@@ -9883,10 +9883,12 @@ class MainActivity : Activity() {
         // mode screen, a restored preference) rather than from a rail tap.
         // Animated: the 330ms overshoot slide plus the chip's fade-to-zero-and-back
         // is the right feedback for somebody who just pressed a cell.
-        // 3.4.31: the rail's index space excludes MASTERDNS (not on the rail),
-        // so resolve the position against the filtered list — the enum index
-        // would select the wrong cell for every transport after SHARD.
-        transportRail.select(railProtocols.indexOf(protocol).coerceAtLeast(0), animate = true)
+        // 3.4.31: the rail's index space excludes MASTERDNS (not on the rail).
+        // When MasterDNS is the active transport, indexOf returns -1 and
+        // select() no-ops on purpose — an unhighlighted rail is the honest
+        // display for a transport that has no cell. DO NOT coerce -1 to 0:
+        // that would paint MASQUE as selected while MasterDNS connects.
+        transportRail.select(railProtocols.indexOf(protocol), animate = true)
         chipProtocol.animate().cancel()
         chipProtocol.animate().alpha(0f).setDuration(80)
             .setInterpolator(DecelerateInterpolator())
