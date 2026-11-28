@@ -2278,7 +2278,7 @@ class MainActivity : Activity() {
                 setTextColor(INK)
                 setHintTextColor(MUTED)
                 if (singleLine) setSingleLine(true)
-                inputType = inputType
+                this.inputType = inputType
                 setPadding(dp(14), dp(12), dp(14), dp(12))
                 background = roundedBackground(SURFACE_VARIANT, 14, DIVIDER)
             }

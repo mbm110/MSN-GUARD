@@ -83,10 +83,26 @@ jobs:
             local OUT="../out/$ABI/libstormdns.so"
             mkdir -p "$(dirname "$OUT")"
             echo "==> $ABI ($GOARCH)"
-            env GOOS=android GOARCH="$GOARCH" ${GOARM:+GOARM=$GOARM} CGO_ENABLED=0 \
-              go build -trimpath -buildmode=pie \
-                -ldflags "-s -w -extldflags '-Wl,-z,max-page-size=16384 -Wl,-z,relro -Wl,-z,now'" \
-                -o "$OUT" ./cmd/client
+            # android/arm is the one GOOS/GOARCH pair Go refuses to link with
+            # the internal linker ("android/arm requires external (cgo)
+            # linking, but cgo is not enabled" — the first run's exact words).
+            # arm64 links internally and stays CGO-free; arm builds through the
+            # NDK's clang with cgo enabled. Same PIE + 16K-page + strip contract
+            # either way.
+            if [ "$GOARCH" = "arm" ]; then
+              local CC
+              if [ "$GOARM" = "7" ]; then CC="$TOOLCHAIN/armv7a-linux-androideabi24-clang";
+              else CC="$TOOLCHAIN/armv7a-linux-androideabi24-clang"; fi
+              env GOOS=android GOARCH="$GOARCH" GOARM="${GOARM}" CGO_ENABLED=1 CC="$CC" \
+                go build -trimpath -buildmode=pie \
+                  -ldflags "-s -w -extldflags '-Wl,-z,max-page-size=16384 -Wl,-z,relro -Wl,-z,now'" \
+                  -o "$OUT" ./cmd/client
+            else
+              env GOOS=android GOARCH="$GOARCH" CGO_ENABLED=0 \
+                go build -trimpath -buildmode=pie \
+                  -ldflags "-s -w -extldflags '-Wl,-z,max-page-size=16384 -Wl,-z,relro -Wl,-z,now'" \
+                  -o "$OUT" ./cmd/client
+            fi
             "$TOOLCHAIN/llvm-strip" --strip-unneeded "$OUT" || true
             test -s "$OUT"
           }

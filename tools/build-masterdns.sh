@@ -19,10 +19,20 @@ build() {
   local OUT="$PWD/../out/$ABI/libstormdns.so"
   mkdir -p "$(dirname "$OUT")"
   echo "==> $ABI ($GOARCH)"
-  env GOOS=android GOARCH="$GOARCH" ${GOARM:+GOARM=$GOARM} CGO_ENABLED=0 \
-    go build -trimpath -buildmode=pie \
-      -ldflags "-s -w -extldflags '-Wl,-z,max-page-size=16384 -Wl,-z,relro -Wl,-z,now'" \
-      -o "$OUT" ./cmd/client
+  # android/arm needs external (cgo) linking — Go's internal linker refuses
+  # that pair. arm64 stays CGO-free; arm goes through the NDK clang.
+  if [ "$GOARCH" = "arm" ]; then
+    env GOOS=android GOARCH="$GOARCH" GOARM="$GOARM" CGO_ENABLED=1 \
+      CC="$TOOLCHAIN/armv7a-linux-androideabi24-clang" \
+      go build -trimpath -buildmode=pie \
+        -ldflags "-s -w -extldflags '-Wl,-z,max-page-size=16384 -Wl,-z,relro -Wl,-z,now'" \
+        -o "$OUT" ./cmd/client
+  else
+    env GOOS=android GOARCH="$GOARCH" CGO_ENABLED=0 \
+      go build -trimpath -buildmode=pie \
+        -ldflags "-s -w -extldflags '-Wl,-z,max-page-size=16384 -Wl,-z,relro -Wl,-z,now'" \
+        -o "$OUT" ./cmd/client
+  fi
   "$TOOLCHAIN/llvm-strip" --strip-unneeded "$OUT" || true
   test -s "$OUT"
 }
