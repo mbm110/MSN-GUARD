@@ -1,0 +1,15 @@
+MasterDnsVPN client (MIT)
+Source: https://github.com/masterking32/MasterDnsVPN
+Pinned tag: v2026.11.18.210322-7198b45
+Build: .github/workflows/masterdns-binary.yml (run 46172223734, commit 30bac95)
+Architectures: arm64-v8a (ELF64/AArch64), armeabi-v7a (ELF32/ARM)
+
+The executable is the stock upstream client (masterdnsvpn-go/cmd/client),
+cross-compiled as an Android PIE and stripped; NO upstream source was
+modified. It is spawned with ProcessBuilder as an independent local process
+and never dlopen'd — see MasterDnsEngine.kt. The engine opens a local SOCKS5
+listener; its resolver sockets leave through the carrier link because the
+app's own package is excluded from the VPN TUN.
+
+Upstream license: MIT (full text in the repository above). Copyright (c) 2026
+Amin Mahmoudi (MasterkinG32).
