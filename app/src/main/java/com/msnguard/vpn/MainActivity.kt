@@ -11689,6 +11689,14 @@ class MainActivity : Activity() {
             // closed socket on this transport, so every reachability probe was
             // refused instantly and the gate read a working tunnel as dead.
             com.msnguard.vpn.foxy.FoxyTunnel.SOCKS_PORT
+        } else if (TunnelStatus.isActive() && MasterDnsEngine.isRunning) {
+            // 3.4.31: MASTERDNS's listener is the Go engine's 18000 — the
+            // aether default below is a closed socket on this transport, so
+            // the verify gate's every probe was refused with ECONNREFUSED and
+            // it tore down a WORKING tunnel after 15 attempts (the field log
+            // shows the engine happily carrying Telegram CONNECTs while the
+            // gate failed to reach 1819). Same shape and same fix as Foxy.
+            MasterDnsEngine.PORT
         } else if (TunnelStatus.isActive() && WarpExitManager.isRunning) {
             // Exit mode has two listeners: BadVPN's udpgw front for DNS/UDP, or
             // Xray's SOCKS directly for Hev/Zeptun. Probing Aether's 1819 here
