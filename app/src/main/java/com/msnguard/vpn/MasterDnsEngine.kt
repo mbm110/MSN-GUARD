@@ -117,7 +117,13 @@ object MasterDnsEngine {
             appendLine("LISTEN_PORT = $PORT")
             appendLine("SOCKS5_AUTH = false")
             appendLine("LOCAL_DNS_ENABLED = false")
-            appendLine("STARTUP_MODE = \"resolvers\"")
+            // 3.4.35 (the user's scan-behavior request): start from the LAST
+            // session's known-good resolvers when a fresh cache exists
+            // ("logs" — the engine skips the full MTU scan for them), else
+            // full-scan all resolvers ("resolvers"). The engine's
+            // BootstrapFromLogs falls back to a full scan by itself when the
+            // cache yields nothing, so a stale/empty cache degrades safely.
+            appendLine("STARTUP_MODE = \"${if (hasFreshResolverCache(root)) "logs" else "resolvers"}\"")
             append(tuningBase)
             append(advanced)
         }
@@ -217,4 +223,32 @@ object MasterDnsEngine {
         } }
         append('"')
     }
+
+    /**
+     * True when the engine's resolver cache holds a recent entry for THIS
+     * config's domain — i.e. a previous session proved resolvers here.
+     *
+     * The cache layout mirrors the engine's own: LOG_TO_FILE writes
+     * resolver_cache_*.log under <configDir>/logs (ResolvedLogDir joins
+     * ConfigDir with "logs"; the config dir is the per-config root the app
+     * passes via --config). Each line: `<RFC3339> <ip:port> <domain> UP DOWN`.
+     *
+     * 7 days matches how stale a resolver list can be before this carrier
+     * treats it as unproven — tighter than the engine's 30-day LOG_SCAN_MAX_DAYS
+     * default because a cache that old would confidently boot the session on
+     * resolvers the network has since dropped. When this returns false the
+     * TOML pins STARTUP_MODE "resolvers" — the full scan the user asked for
+     * when the tunnel has not yet proven itself.
+     */
+    internal fun hasFreshResolverCache(configRoot: File): Boolean {
+        val logs = File(configRoot, "logs")
+        val files = logs.listFiles { dir, name ->
+            name.startsWith("resolver_cache_") && name.endsWith(".log")
+        } ?: return false
+        val cutoff = System.currentTimeMillis() - RESOLVER_CACHE_FRESH_MS
+        return files.any { it.lastModified() >= cutoff && it.length() > 0 }
+    }
+
+    /** Seven days — see [hasFreshResolverCache]. */
+    private const val RESOLVER_CACHE_FRESH_MS = 7L * 24 * 60 * 60 * 1000
 }

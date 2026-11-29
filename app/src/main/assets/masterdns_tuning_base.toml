@@ -106,10 +106,16 @@ DNS_RESPONSE_FRAGMENT_TIMEOUT_SECONDS = 60.0
 
 # --- Logging ---
 LOG_LEVEL = "INFO"
-LOG_TO_FILE = false
+# 3.4.35 (field log 8 / the user's scan-behavior request): the engine writes
+# resolver_cache_*.log next to the config every session — the tested resolvers
+# with their MTUs. On the next connect MasterDnsEngine picks STARTUP_MODE
+# "logs" when a fresh cache exists (fast start from the known-good resolvers)
+# and "resolvers" otherwise (full scan). The engine falls back to a full scan
+# by itself when the cache yields no entries.
+LOG_TO_FILE = true
 LOG_BASED_MTU_VERIFY = false
 
 # --- Startup ---
-# "resolvers" keeps the current MSN behavior: full resolver scan. StormDNS's
-# default "ask" is an interactive prompt — fatal for a spawned child.
-STARTUP_MODE = "resolvers"
+# STARTUP_MODE lives in the app's identity block (MasterDnsEngine.kt pins it
+# to "resolvers"); Burnt TOML rejects duplicate keys, so it must NOT be
+# repeated here. The fork's default "ask" is an interactive prompt.

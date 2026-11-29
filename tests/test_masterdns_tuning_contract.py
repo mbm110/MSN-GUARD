@@ -44,9 +44,15 @@ for needle in (
     "ORPHAN_QUEUE_INITIAL_CAPACITY = 128",
     "DNS_RESPONSE_FRAGMENT_STORE_CAPACITY = 512",
     "PING_WATCHDOG_TIMEOUT_SECONDS = 60.0",
-    "STARTUP_MODE = \"resolvers\"",
 ):
     assert needle in BASE, f"tuning base lost: {needle}"
+
+# 1b) field log 8: STARTUP_MODE must exist ONLY in the identity block.
+#     Burnt TOML rejects duplicate keys — a copy in the base made the whole
+#     config unparseable and the engine died at startup with the fork's
+#     interactive prompt.
+base_startup = re.findall(r"(?m)^STARTUP_MODE = ", BASE)
+assert not base_startup, "STARTUP_MODE duplicated in the tuning base (field log 8)"
 
 # 2) stock-only keys must NOT remain (they do nothing on the StormDNS schema
 #    and only mislead) — duplication was split, the MTU scan was split.
@@ -66,16 +72,24 @@ keys = re.findall(r"(?m)^([A-Z_0-9]+) =", BASE)
 dupes = sorted({k for k in keys if keys.count(k) > 1})
 assert not dupes, f"duplicate tuning keys: {dupes}"
 
-# 5) the start path loads the asset and pins STARTUP_MODE as identity
+# 5) the start path loads the asset and pins STARTUP_MODE as identity.
+#    3.4.35: the pin is DYNAMIC — "logs" (fast start from the last session's
+#    proven resolvers) when a fresh cache exists, "resolvers" (full scan)
+#    otherwise. That is the user's requested scan behavior, expressed in the
+#    engine's own mechanism.
 assert 'assets.open("masterdns_tuning_base.toml")' in ENGINE, \
     "engine no longer reads the tuning base asset"
-assert 'appendLine("STARTUP_MODE = \\"resolvers\\"")' in ENGINE, \
-    "engine lost the STARTUP_MODE pin"
+assert "hasFreshResolverCache(root)" in ENGINE, \
+    "engine lost the fresh-cache check that picks the startup mode"
+assert '"logs" else "resolvers"' in ENGINE, \
+    "startup mode no longer degrades to the full scan without a cache"
 assert '"STARTUP_MODE",' in ENGINE, \
     "STARTUP_MODE left the reserved-key set — user TOML could flip the fork into interactive mode"
+assert "LOG_TO_FILE = true" in BASE, \
+    "engine no longer writes the resolver cache the fast start reads"
 
 # 6) ordering: identity block, then tuning base, then advanced override
-identity = ENGINE.index('appendLine("STARTUP_MODE = \\"resolvers\\"")')
+identity = ENGINE.index('appendLine("STARTUP_MODE = \\"${if (hasFreshResolverCache(root))')
 tuned = ENGINE.index("append(tuningBase)")
 adv = ENGINE.index("append(advanced)")
 assert identity < tuned < adv, "TOML section order broke: identity, tuning, advanced"
