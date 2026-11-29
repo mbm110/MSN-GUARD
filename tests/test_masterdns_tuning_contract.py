@@ -1,59 +1,99 @@
-"""3.4.32: the MasterDNS engine must not run on stock engine defaults.
+"""3.4.34: MasterDNS tuning rides the StormDNS fork's schema.
 
-Field log 7: an 8-key TOML left MTU_TEST_PARALLELISM=16 (engine default) and
-the Iranian-carrier resolver scan (0.05% of 7629 answering) built a 4-resolver
-pool while the 30s AUTO_DISABLE window culled it — the reference app (PingNG)
-ships the same engine with a tuned TOML and the user's identical resolvers
-connect fine. The contract: the tuning base asset exists, is actually loaded
-in the start path, identity keys stay outside it, and the ordering is
-identity -> tuning base -> advanced (advanced wins).
+The user's DNS-client settings list (from the WhiteDNS Android client) maps
+to StormDNS's client schema — the MasterDnsVPN fork that splits
+upload/download packet duplication and adds the TX channel, the resolver
+UDP pool, queue capacities, the DNS fragment store, the ping watchdog and a
+separate logs-phase MTU scan. This contract pins: the tuning base carries
+those keys with the user's values, stock-only keys are gone, identity keys
+stay outside the base, TOML ordering is identity -> tuning -> advanced, the
+provenance names the fork, and the binary workflow pins the same commit.
 """
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = (ROOT / "app/src/main/java/com/msnguard/vpn/MasterDnsEngine.kt").read_text()
-BASE = ROOT / "app/src/main/assets/masterdns_tuning_base.toml"
+BASE = (ROOT / "app/src/main/assets/masterdns_tuning_base.toml").read_text()
+PROV = (ROOT / "app/src/main/jniLibs/MASTERDNS_PROVENANCE.txt").read_text()
 
-# 1) the asset exists and carries the decisive knobs — 3.4.33's values
-text = BASE.read_text()
+# 1) the decisive knobs — the user's values on StormDNS keys
 for needle in (
-    "MTU_TEST_PARALLELISM = 50",
+    "MTU_TEST_PARALLELISM_RESOLVERS = 50",
+    "MTU_TEST_RETRIES_RESOLVERS = 3",
+    "MTU_TEST_TIMEOUT_RESOLVERS = 1.5",
+    "MTU_TEST_RETRIES_LOGS = 3",
+    "MTU_TEST_TIMEOUT_LOGS = 1.5",
+    "MTU_TEST_PARALLELISM_LOGS = 32",
     "MAX_DOWNLOAD_MTU = 4000",
+    "MAX_UPLOAD_MTU = 200",
     "MIN_UPLOAD_MTU = 120",
-    "PACKET_DUPLICATION_COUNT = 4",
+    "MIN_DOWNLOAD_MTU = 320",
     "RESOLVER_BALANCING_STRATEGY = 3",
+    "UPLOAD_PACKET_DUPLICATION_COUNT = 4",
+    "DOWNLOAD_PACKET_DUPLICATION_COUNT = 8",
     "UPLOAD_COMPRESSION_TYPE = 3",
     "DOWNLOAD_COMPRESSION_TYPE = 3",
+    "TUNNEL_PROCESS_WORKERS = 4",
     "TUNNEL_PACKET_TIMEOUT_SECONDS = 4.0",
     "DISPATCHER_IDLE_POLL_INTERVAL_SECONDS = 0.03",
     "RX_CHANNEL_SIZE = 1024",
-    "MTU_TEST_RETRIES = 3",
-    "MAX_UPLOAD_MTU = 200",
-    "MIN_DOWNLOAD_MTU = 320",
-    "TUNNEL_PROCESS_WORKERS = 4",
+    "TX_CHANNEL_SIZE = 1024",
+    "RESOLVER_UDP_CONNECTION_POOL_SIZE = 128",
+    "STREAM_QUEUE_INITIAL_CAPACITY = 256",
+    "ORPHAN_QUEUE_INITIAL_CAPACITY = 128",
+    "DNS_RESPONSE_FRAGMENT_STORE_CAPACITY = 512",
+    "PING_WATCHDOG_TIMEOUT_SECONDS = 60.0",
+    "STARTUP_MODE = \"resolvers\"",
 ):
-    assert needle in text, f"tuning base lost: {needle}"
+    assert needle in BASE, f"tuning base lost: {needle}"
 
-# 2) identity keys never live in the base (the app prepends its own)
+# 2) stock-only keys must NOT remain (they do nothing on the StormDNS schema
+#    and only mislead) — duplication was split, the MTU scan was split.
+#    Match the line START so the check does not false-fire on the split keys
+#    (UPLOAD_PACKET_... contains PACKET_DUPLICATION_COUNT as a substring).
+for stale in ("PACKET_DUPLICATION_COUNT =", "MTU_TEST_PARALLELISM =",
+              "MTU_TEST_RETRIES =", "MTU_TEST_TIMEOUT ="):
+    assert not re.search(rf"(?m)^{re.escape(stale)}", BASE), \
+        f"stock-only key still in the StormDNS base: {stale}"
+
+# 3) identity keys never live in the base (the app prepends its own)
 for owned in ("DOMAINS =", "ENCRYPTION_KEY =", "LISTEN_PORT =", "SOCKS5_AUTH ="):
-    assert owned not in text, f"identity key leaked into the tuning base: {owned}"
+    assert owned not in BASE, f"identity key leaked into the tuning base: {owned}"
 
-# 3) the start path actually loads the asset
+# 4) no duplicate keys (last-one-wins would silently mask earlier values)
+keys = re.findall(r"(?m)^([A-Z_0-9]+) =", BASE)
+dupes = sorted({k for k in keys if keys.count(k) > 1})
+assert not dupes, f"duplicate tuning keys: {dupes}"
+
+# 5) the start path loads the asset and pins STARTUP_MODE as identity
 assert 'assets.open("masterdns_tuning_base.toml")' in ENGINE, \
     "engine no longer reads the tuning base asset"
+assert 'appendLine("STARTUP_MODE = \\"resolvers\\"")' in ENGINE, \
+    "engine lost the STARTUP_MODE pin"
+assert '"STARTUP_MODE",' in ENGINE, \
+    "STARTUP_MODE left the reserved-key set — user TOML could flip the fork into interactive mode"
 
-# 4) ordering: identity block, then tuning base, then advanced override
-identity = ENGINE.index('appendLine("SOCKS5_AUTH = false")')
+# 6) ordering: identity block, then tuning base, then advanced override
+identity = ENGINE.index('appendLine("STARTUP_MODE = \\"resolvers\\"")')
 tuned = ENGINE.index("append(tuningBase)")
 adv = ENGINE.index("append(advanced)")
 assert identity < tuned < adv, "TOML section order broke: identity, tuning, advanced"
 
-# 5) the WARP poller must not fabricate zeros while MasterDNS runs (field log
-#    shows warp stats: up=0 down=0 interleaved with a live session)
+# 7) provenance names the StormDNS fork and the pinned commit
+assert "iampedii/StormDNS" in PROV, "provenance does not name the StormDNS fork"
+assert "74385bc9854d4f4aab9cb7d78dc8c90de75860bd" in PROV, "provenance lost the pinned commit"
+
+# 8) the workflow builds that same commit
+WF = (ROOT / ".github/workflows/masterdns-binary.yml").read_text()
+assert "74385bc9854d4f4aab9cb7d78dc8c90de75860bd" in WF, \
+    "binary workflow no longer pins the StormDNS commit"
+
+# 9) the WARP poller must not fabricate zeros while MasterDNS runs
 SERVICE = (ROOT / "app/src/main/java/com/msnguard/vpn/MsnGuardVpnService.kt").read_text()
 warp_poll = SERVICE.split("fun startWarpTrafficPolling", 1)[1]
 lantern_guard = warp_poll.index("if (LanternEngine.isRunning) return@scheduleAtFixedRate")
 mdns_guard = warp_poll.index("if (MasterDnsEngine.isRunning) return@scheduleAtFixedRate")
 assert lantern_guard < mdns_guard, "WARP poller lost its MasterDNS zero-fabrication guard"
 
-print("PASS masterdns tuning base + poller guard contracts")
+print("PASS masterdns StormDNS tuning base contracts")

@@ -1,15 +1,26 @@
-MasterDnsVPN client (MIT)
-Source: https://github.com/masterking32/MasterDnsVPN
-Pinned tag: v2026.11.18.210322-7198b45
-Build: .github/workflows/masterdns-binary.yml (run 46172223734, commit 30bac95)
+StormDNS client (MIT) — MasterDnsVPN fork
+Source: https://github.com/iampedii/StormDNS (branch feat/whitedns-android-client)
+Pinned commit: 74385bc9854d4f4aab9cb7d78dc8c90de75860bd ("Support WhiteDNS auto tune ranges")
+Build: .github/workflows/masterdns-binary.yml
 Architectures: arm64-v8a (ELF64/AArch64), armeabi-v7a (ELF32/ARM)
 
-The executable is the stock upstream client (masterdnsvpn-go/cmd/client),
-cross-compiled as an Android PIE and stripped; NO upstream source was
-modified. It is spawned with ProcessBuilder as an independent local process
-and never dlopen'd — see MasterDnsEngine.kt. The engine opens a local SOCKS5
-listener; its resolver sockets leave through the carrier link because the
-app's own package is excluded from the VPN TUN.
+The executable is the stock StormDNS client (cmd/client), cross-compiled as
+an Android PIE and stripped; NO upstream source was modified. StormDNS is a
+fork of masterking32/MasterDnsVPN (also MIT); its client config schema adds
+the split upload/download packet duplication, TX channel, resolver UDP pool,
+queue capacities, DNS fragment store, ping watchdog and logs-phase MTU scan
+that the user's settings list maps to. The session protocol is
+byte-compatible with stock MasterDnsVPN servers (init payload 10B, verify
+code at [3:7], accept reads the first 7B, compression pair nibbles), so
+existing servers need no change.
 
-Upstream license: MIT (full text in the repository above). Copyright (c) 2026
-Amin Mahmoudi (MasterkinG32).
+The engine is spawned with ProcessBuilder as an independent local process
+and never dlopen'd — see MasterDnsEngine.kt. It opens a local SOCKS5
+listener; its resolver sockets leave through the carrier link because the
+app's own package is excluded from the VPN TUN. STARTUP_MODE is pinned to
+"resolvers" by the app (the fork's default "ask" is an interactive prompt a
+spawned child cannot answer).
+
+Upstream licenses: MIT (full text in the repositories above). MasterDnsVPN
+Copyright (c) 2026 Amin Mahmoudi (MasterkinG32). StormDNS fork by
+nullroute1970 / iampedii, WhiteDNS Android client integration branch.

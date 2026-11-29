@@ -16,14 +16,29 @@ name: MasterDNS binary
 #
 # ## Provenance
 #
-# Upstream: masterking32/MasterDnsVPN — MIT licensed (see the LICENSE file
-# inside the clone). No source modification: the stock client is used as-is.
+# Upstream: iampedii/StormDNS (branch feat/whitedns-android-client) — a fork of
+# masterking32/MasterDnsVPN, both MIT licensed (see the LICENSE file inside the
+# clone). No source modification: the stock client is used as-is.
+#
+# Why the fork and not stock MasterDnsVPN (3.4.34): the user's DNS-client
+# settings list maps to StormDNS's schema — split upload/download packet
+# duplication (UPLOAD_/DOWNLOAD_PACKET_DUPLICATION_COUNT), the TX channel
+# (TX_CHANNEL_SIZE), the resolver UDP pool (RESOLVER_UDP_CONNECTION_POOL_SIZE),
+# stream/orphan queue capacities, the DNS fragment store, the ping watchdog
+# (PING_WATCHDOG_TIMEOUT_SECONDS) and a separate logs-phase MTU scan
+# (MTU_TEST_*_LOGS). None of these keys exist in the stock engine. The session
+# protocol is byte-compatible with the stock MasterDnsVPN SERVER (init payload
+# 10B, verify code at [3:7], accept reads the first 7B, compression pair
+# nibbles) — verified against both sources before the switch — so existing
+# servers need no change.
+#
 # The engine opens a local SOCKS5 listener and runs its resolver traffic over
 # plain carrier UDP; MSN-GUARD excludes its own package from the VPN TUN, so
 # the child process (same UID) is off the tunnel by construction and needs no
 # fd-protect socket.
 #
-# Pinned to a TAG, not a branch: this binary terminates the user's traffic.
+# Pinned to a COMMIT on the fork's client branch, not a moving ref: this
+# binary terminates the user's traffic.
 
 on:
   workflow_dispatch:
@@ -40,16 +55,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Clone the pinned upstream tag
+      - name: Clone the pinned upstream commit
         run: |
           set -euo pipefail
-          # The tag this transport is built from. Bump ONLY with a device test
-          # behind it — see the workflow header comment.
-          TAG="v2026.11.18.210322-7198b45"
-          git clone --depth 1 --branch "$TAG" https://github.com/masterking32/MasterDnsVPN.git masterdns
-          echo "Pinned tag: $TAG"
-          test -f masterdns/LICENSE
-          grep -qi "MIT License" masterdns/LICENSE
+          # The exact commit this transport is built from. Bump ONLY with a
+          # device test behind it — see the workflow header comment.
+          REPO="https://github.com/iampedii/StormDNS.git"
+          PIN="74385bc9854d4f4aab9cb7d78dc8c90de75860bd"
+          git clone --depth 1 "$REPO" masterdns
+          cd masterdns
+          git fetch --depth 1 origin "$PIN"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$PIN"
+          test -f LICENSE
+          grep -qi "MIT License" LICENSE
+          echo "Pinned commit: $(git rev-parse HEAD) ($(git log -1 --format=%s))"
 
       - name: Setup Go
         uses: actions/setup-go@v5

@@ -97,10 +97,13 @@ object MasterDnsEngine {
 
         // Config TOML: identity from the profile, advanced keys filtered of
         // everything the app owns (DOMAINS/KEY/METHOD/LISTEN/AUTH/LOCAL_DNS).
-        // 3.4.32: the tuning base (masterdns_tuning_base.toml, the reference
-        // app's shipped defaults) rides between them — stock engine defaults
-        // starved the resolver scan in the field (parallel=16 vs the
-        // reference's 128). Advanced TOML still wins: it is appended last.
+        // 3.4.32: the tuning base rides between them — stock engine defaults
+        // starved the resolver scan in the field. Advanced TOML still wins.
+        // 3.4.34: the engine is StormDNS (MasterDnsVPN fork). Its default
+        // STARTUP_MODE is "ask" — an interactive 10s prompt that a spawned
+        // child with /dev/null stdin answers only by timing out, delaying
+        // every connect. Pin "resolvers" (the stock behavior) as an identity
+        // key so neither the base nor user TOML can flip it back.
         val advanced = filterReserved(config.advanced)
         val tuningBase = runCatching {
             context.assets.open("masterdns_tuning_base.toml").bufferedReader().use { it.readText() }
@@ -114,6 +117,7 @@ object MasterDnsEngine {
             appendLine("LISTEN_PORT = $PORT")
             appendLine("SOCKS5_AUTH = false")
             appendLine("LOCAL_DNS_ENABLED = false")
+            appendLine("STARTUP_MODE = \"resolvers\"")
             append(tuningBase)
             append(advanced)
         }
@@ -192,6 +196,7 @@ object MasterDnsEngine {
         "DOMAINS", "ENCRYPTION_KEY", "DATA_ENCRYPTION_METHOD",
         "PROTOCOL_TYPE", "LISTEN_IP", "LISTEN_PORT",
         "SOCKS5_AUTH", "SOCKS5_USER", "SOCKS5_PASS", "LOCAL_DNS_ENABLED",
+        "STARTUP_MODE",
     )
 
     /** Drop lines the app owns, so user TOML can never override identity. */

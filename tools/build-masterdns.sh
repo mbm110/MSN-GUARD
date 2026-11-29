@@ -5,14 +5,21 @@
 # reading YAML. Not used on the VPS (no toolchain builds there — standing rule).
 set -euo pipefail
 
-TAG="${1:-v2026.11.18.210322-7198b45}"
+PIN="${1:-74385bc9854d4f4aab9cb7d78dc8c90de75860bd}"
 NDK="${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-git clone --depth 1 --branch "$TAG" https://github.com/masterking32/MasterDnsVPN.git "$work/src"
+# StormDNS (iampedii fork of MasterDnsVPN, branch feat/whitedns-android-client)
+# — schema carries the split upload/download duplication, channels, pools and
+# the ping watchdog. See the workflow header for the session-compatibility
+# proof against stock MasterDnsVPN servers.
+git clone --depth 1 https://github.com/iampedii/StormDNS.git "$work/src"
 cd "$work/src"
+git fetch --depth 1 origin "$PIN"
+git checkout -q FETCH_HEAD
+test "$(git rev-parse HEAD)" = "$PIN"
 
 build() {
   local ABI="$1" GOARCH="$2" GOARM="${3:-}"
