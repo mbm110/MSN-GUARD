@@ -4023,6 +4023,13 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 // 3.3.4 field report: "lantern stats" grows in the log while
                 // Up/Down/Speed sit at 0 on the screen.
                 if (LanternEngine.isRunning) return@scheduleAtFixedRate
+                // 3.4.32: the MasterDNS engine too. Its own poller
+                // (startMasterDnsTrafficPolling) feeds the pipeline with the
+                // uid counters, while this poller's NativeCore snapshot here is
+                // fabricated zeros — no native core runs on that transport.
+                // The field log shows the zero lines interleaved with a live
+                // session; the same trap and same fix as Lantern (3.3.5).
+                if (MasterDnsEngine.isRunning) return@scheduleAtFixedRate
                 // 2.3.18: the screen-off throttle is back, narrower than before.
                 // 2.3.15 removed it because the guards swallowed samples while
                 // `connected` was still being latched — but that is now the only

@@ -97,7 +97,14 @@ object MasterDnsEngine {
 
         // Config TOML: identity from the profile, advanced keys filtered of
         // everything the app owns (DOMAINS/KEY/METHOD/LISTEN/AUTH/LOCAL_DNS).
+        // 3.4.32: the tuning base (masterdns_tuning_base.toml, the reference
+        // app's shipped defaults) rides between them — stock engine defaults
+        // starved the resolver scan in the field (parallel=16 vs the
+        // reference's 128). Advanced TOML still wins: it is appended last.
         val advanced = filterReserved(config.advanced)
+        val tuningBase = runCatching {
+            context.assets.open("masterdns_tuning_base.toml").bufferedReader().use { it.readText() }
+        }.getOrDefault("")
         val toml = buildString {
             appendLine("DOMAINS = [\"${config.domain}\"]")
             appendLine("ENCRYPTION_KEY = ${tomlString(key)}")
@@ -107,6 +114,7 @@ object MasterDnsEngine {
             appendLine("LISTEN_PORT = $PORT")
             appendLine("SOCKS5_AUTH = false")
             appendLine("LOCAL_DNS_ENABLED = false")
+            append(tuningBase)
             append(advanced)
         }
         val configFile = File(root, "client_config.toml").apply { writeText(toml) }
