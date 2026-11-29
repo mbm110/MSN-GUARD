@@ -14,13 +14,23 @@ ROOT = Path(__file__).resolve().parents[1]
 ENGINE = (ROOT / "app/src/main/java/com/msnguard/vpn/MasterDnsEngine.kt").read_text()
 BASE = ROOT / "app/src/main/assets/masterdns_tuning_base.toml"
 
-# 1) the asset exists and carries the reference's decisive knobs
+# 1) the asset exists and carries the decisive knobs — 3.4.33's values
 text = BASE.read_text()
 for needle in (
-    "MTU_TEST_PARALLELISM = 128",
-    "MAX_DOWNLOAD_MTU = 1200",
-    "PACKET_DUPLICATION_COUNT = 3",
+    "MTU_TEST_PARALLELISM = 50",
+    "MAX_DOWNLOAD_MTU = 4000",
+    "MIN_UPLOAD_MTU = 120",
+    "PACKET_DUPLICATION_COUNT = 4",
     "RESOLVER_BALANCING_STRATEGY = 3",
+    "UPLOAD_COMPRESSION_TYPE = 3",
+    "DOWNLOAD_COMPRESSION_TYPE = 3",
+    "TUNNEL_PACKET_TIMEOUT_SECONDS = 4.0",
+    "DISPATCHER_IDLE_POLL_INTERVAL_SECONDS = 0.03",
+    "RX_CHANNEL_SIZE = 1024",
+    "MTU_TEST_RETRIES = 3",
+    "MAX_UPLOAD_MTU = 200",
+    "MIN_DOWNLOAD_MTU = 320",
+    "TUNNEL_PROCESS_WORKERS = 4",
 ):
     assert needle in text, f"tuning base lost: {needle}"
 
