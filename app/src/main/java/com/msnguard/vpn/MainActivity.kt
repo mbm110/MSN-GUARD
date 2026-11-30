@@ -2380,10 +2380,15 @@ class MainActivity : Activity() {
         }
         val fastText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fastText.addView(label(Strings.t("Fast mode"), 15f, INK, TypefaceStyle.MEDIUM))
-        fastText.addView(label(
-            Strings.t("On: scan once, then use saved valid resolvers. Off: scan every time."),
-            12.5f, MUTED,
-        ).apply { topMargin = dp(2) })
+        fastText.addView(
+            label(
+                Strings.t("On: scan once, then use saved valid resolvers. Off: scan every time."),
+                12.5f, MUTED,
+            ),
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(2) },
+        )
         fastRow.addView(fastText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val fastSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
             isChecked = existing?.fastMode ?: true
