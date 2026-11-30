@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""Contract: the DNS page repair (3.4.39) and its blast radius.
+
+Two kinds of check live here:
+
+* Behaviour. The dropdown defect was an off-by-list bug — the right row was
+  visible but position 0 was stored — so grepping for `showDropDown()` would
+  prove nothing. The filter and the pick resolution are modelled below and the
+  stored value is compared with the label on screen, exactly as the user would.
+* Structure. Card radius, icon halo, bar geometry and the add menu are pinned
+  so a later edit cannot quietly bring them back.
+
+Run: python3 tests/test_masterdns_dns_page_contract.py
+"""
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+KOTLIN = ROOT / "app/src/main/java/com/msnguard/vpn"
+UI = (KOTLIN / "MainActivity.kt").read_text()
+TUNING = (KOTLIN / "MasterDnsTuning.kt").read_text()
+ENGINE = (KOTLIN / "MasterDnsEngine.kt").read_text()
+SERVICE = (KOTLIN / "MsnGuardVpnService.kt").read_text()
+CONFIGS = (KOTLIN / "MasterDnsConfigs.kt").read_text()
+GRADLE = (ROOT / "app/build.gradle.kts").read_text()
+TOML = (ROOT / "app/src/main/assets/masterdns_tuning_base.toml").read_text()
+DRAWABLES = ROOT / "app/src/main/res/drawable"
+
+# The four dropdowns and the value each option must store.
+METHOD_LABELS = ["None", "XOR", "ChaCha20", "AES-128-GCM", "AES-192-GCM", "AES-256-GCM"]
+BALANCING = [
+    (1, "Random"), (2, "Round Robin"), (3, "Least Loss"), (4, "Lowest Latency"),
+    (5, "Hybrid Score"), (6, "Loss Then Latency"), (7, "Least Loss Top Random"),
+    (8, "Least Loss Top Round Robin"),
+]
+COMPRESSION = [(0, "OFF"), (1, "ZSTD"), (2, "LZ4"), (3, "ZLIB")]
+LOG_LEVELS = ["DEBUG", "INFO", "WARN", "ERROR"]
+
+
+# --------------------------------------------------------------------------
+# A model of android.widget.ArrayAdapter's ArrayFilter, which is what broke
+# the menu: it keeps a row when the row's text starts with the constraint, or
+# when one of the row's words starts with it.
+# --------------------------------------------------------------------------
+def array_filter(rows, constraint):
+    if not constraint:
+        return list(rows)
+    needle = constraint.lower()
+    kept = []
+    for row in rows:
+        value = row.lower()
+        if value.startswith(needle):
+            kept.append(row)
+            continue
+        # The second pass ArrayFilter runs: any word starting with the needle.
+        if any(word.startswith(needle) for word in re.split(r"[\s_\-]+", value) if word):
+            kept.append(row)
+    return kept
+
+
+def value_at(kind, index):
+    """What the engine is handed for the row at `index` of that dropdown.
+
+    The three numeric dropdowns store `options[pos].first`; LOG_LEVEL stores
+    the label itself.
+    """
+    if kind == "balancing":
+        return BALANCING[index][0]
+    if kind == "compression":
+        return COMPRESSION[index][0]
+    if kind == "log":
+        return LOG_LEVELS[index]
+    return index
+
+
+def stored_old(kind, shown, tapped_row):
+    """Position in the FILTERED list — the defect."""
+    rows = rows_for(kind)
+    return value_at(kind, array_filter(rows, shown).index(tapped_row))
+
+
+def stored_new(kind, shown, tapped_row):
+    """Resolve the tapped row by value against the full list — the fix."""
+    return value_at(kind, rows_for(kind).index(tapped_row))
+
+
+def rows_for(kind):
+    if kind == "method":
+        return list(METHOD_LABELS)
+    if kind == "balancing":
+        return [f"{n} - {name}" for n, name in BALANCING]
+    if kind == "compression":
+        return [f"{n} - {name}" for n, name in COMPRESSION]
+    return list(LOG_LEVELS)
+
+
+def expected_stored(kind, label):
+    if kind == "method":
+        return METHOD_LABELS.index(label)
+    if kind == "balancing":
+        return next(n for n, name in BALANCING if f"{n} - {name}" == label)
+    if kind == "compression":
+        return next(n for n, name in COMPRESSION if f"{n} - {name}" == label)
+    # LOG_LEVEL stores the level itself, not its position.
+    return label
+
+
+class DropdownStoresWhatIsShown(unittest.TestCase):
+    """Fix 1: pick a row that is not the first, store that row."""
+
+    # (dropdown, the row the user sees, the value the engine must receive)
+    CASES = [
+        ("method", "AES-128-GCM", 3),
+        ("method", "AES-256-GCM", 5),
+        ("method", "XOR", 1),
+        ("balancing", "3 - Least Loss", 3),
+        ("balancing", "8 - Least Loss Top Round Robin", 8),
+        ("compression", "3 - ZLIB", 3),
+        ("compression", "2 - LZ4", 2),
+        ("log", "INFO", "INFO"),
+        ("log", "WARN", "WARN"),
+        ("log", "ERROR", "ERROR"),
+    ]
+
+    def test_the_bug_is_real(self):
+        """Without the fix, every non-first row stored the first one."""
+        first = {"method": 0, "balancing": 1, "compression": 0, "log": "DEBUG"}
+        for kind, label, want in self.CASES:
+            if want == expected_stored(kind, rows_for(kind)[0]):
+                continue  # the first row was never the broken case
+            got = stored_old(kind, label, label)
+            self.assertEqual(got, first[kind],
+                             f"{kind} '{label}' should reproduce the position-0 defect")
+            self.assertNotEqual(got, want, f"{kind} '{label}' must be wrong before the fix")
+
+    def test_the_fix_stores_the_visible_row(self):
+        for kind, label, want in self.CASES:
+            self.assertEqual(stored_new(kind, label, label), want, f"{kind} '{label}'")
+            self.assertEqual(expected_stored(kind, label), want)
+
+    def test_default_is_still_the_first_row_of_its_own_list(self):
+        # A new config opens on XOR, which is index 1 of the method list.
+        self.assertEqual(expected_stored("method", "XOR"), 1)
+
+
+class DropdownFilterNeutralised(unittest.TestCase):
+    """The Kotlin side of fix 1."""
+
+    def region(self):
+        start = UI.index("private class FullListAdapter")
+        return UI[start:UI.index("private fun masterDnsAdvanceRow(")]
+
+    def test_adapter_filter_is_a_pass_through(self):
+        region = self.region()
+        self.assertIn("override fun getFilter(): android.widget.Filter = passThrough", region)
+        # performFiltering publishes every row, whatever the constraint.
+        self.assertIn("values = rows; count = rows.size", region)
+        # publishResults must not swap the list (that would re-enter the filter).
+        body = region[region.index("override fun publishResults"):]
+        body = body[:body.index("}") + 1]
+        self.assertNotIn("clear()", body)
+        self.assertNotIn("addAll(", body)
+
+    def test_threshold_is_zero(self):
+        self.assertIn("setThreshold(0)", self.region())
+
+    def test_pick_resolves_by_value_then_updates_the_field(self):
+        region = self.region()
+        self.assertIn("val picked = parent?.getItemAtPosition(pos)?.toString()", region)
+        self.assertIn("val index = picked?.let { labels.indexOf(it) } ?: -1", region)
+        # The menu closes and the field shows the row that was picked.
+        self.assertIn("dismissDropDown()", region)
+        self.assertIn("setText(labels[index], false)", region)
+        self.assertIn("onPick(index)", region)
+        # The old form stored a raw filtered position.
+        self.assertNotIn("setOnItemClickListener { _, _, pos, _ -> onPick(pos) }", region)
+
+    def test_both_open_paths_share_one_listener(self):
+        region = self.region()
+        self.assertIn("val openMenu = View.OnClickListener", region)
+        self.assertIn("field.setOnClickListener(openMenu)", region)
+        self.assertIn("box.setEndIconOnClickListener(openMenu)", region)
+        self.assertEqual(region.count("showDropDown()"), 1, "one call site, shared")
+
+    def test_option_lists_are_unchanged(self):
+        m = re.search(r"masterDnsMethodLabels\(\): List<String> = listOf\(\n(.*?)\n    \)", UI, re.S)
+        self.assertIsNotNone(m)
+        body = (m.group(1) if m else "")
+        for label in METHOD_LABELS[1:]:
+            self.assertIn(f'"{label}"', body)
+        self.assertIn('Strings.t("None")', body)
+        self.assertIn('MasterDnsTuning.LOG_LEVELS', UI)
+        self.assertEqual(LOG_LEVELS, ["DEBUG", "INFO", "WARN", "ERROR"])
+        self.assertIn('val LOG_LEVELS: List<String> = listOf("DEBUG", "INFO", "WARN", "ERROR")', TUNING)
+        for n, name in BALANCING:
+            self.assertIn(f'{n} to "{name}"', TUNING)
+        for n, name in COMPRESSION:
+            self.assertIn(f'{n} to "{name}"', TUNING)
+
+    def test_display_value_is_number_led_and_storage_is_the_number(self):
+        region = UI[UI.index("MasterDnsTuning.Kind.BALANCING, MasterDnsTuning.Kind.COMPRESSION ->"):]
+        region = region[:region.index("else ->")]
+        self.assertIn('"${it.first} - ${Strings.t(it.second)}"', region)
+        self.assertIn("masterDnsAdvanceValues[f.key] = options[pos].first.toString()", region)
+
+
+class EveryFieldReachesTheEngine(unittest.TestCase):
+    """Fix 2: the chain from a widget to the config the engine is spawned with."""
+
+    def test_basic_fields_are_written_into_the_config(self):
+        self.assertIn('DATA_ENCRYPTION_METHOD = ${config.method}', ENGINE)
+        self.assertIn('DOMAINS = [\\"${config.domain}\\"]', ENGINE)
+        self.assertIn('ENCRYPTION_KEY = ${tomlString(key)}', ENGINE)
+        self.assertIn('LISTEN_PORT = $PORT', ENGINE)
+        self.assertIn('const val PORT = 18000', ENGINE)
+
+    def test_method_reaches_the_toml_and_is_range_checked(self):
+        self.assertIn("require(config.method in 0..5)", ENGINE)
+        # The editor cannot store an index the engine would reject.
+        self.assertIn("masterDnsMethodValue !in 0..5", UI)
+        self.assertIn("masterDnsDropdown(masterDnsMethodLabels(), masterDnsMethodValue.coerceIn(0, 5))", UI)
+        self.assertIn("masterDnsMethodValue = pos", UI)
+
+    def test_advance_values_are_collected_then_rendered(self):
+        # Enum dropdowns write the bare number; text/number boxes write on change.
+        self.assertIn("masterDnsAdvanceValues[f.key] = options[pos].first.toString()", UI)
+        self.assertIn("masterDnsAdvanceValues[f.key] = levels[pos]", UI)
+        self.assertIn("masterDnsAdvanceValues[f.key] = s?.toString().orEmpty()", UI)
+        self.assertIn("masterDnsAdvanceValues[f.key] = if (on) \"true\" else \"false\"", UI)
+        self.assertIn("val advanced = MasterDnsTuning.render(fields, masterDnsAdvanceValues, parallelism)", UI)
+        self.assertIn("advanced = MasterDnsEngine.filterReserved(advanced)", UI)
+        self.assertIn("append(advanced)", ENGINE)
+
+    def test_every_key_the_editor_shows_exists_in_the_base(self):
+        base_keys = {
+            line.split("=")[0].strip()
+            for line in TOML.splitlines()
+            if "=" in line and not line.strip().startswith("#")
+        }
+        self.assertGreaterEqual(len(base_keys), 70)
+        for key in ("RESOLVER_BALANCING_STRATEGY", "UPLOAD_COMPRESSION_TYPE",
+                    "DOWNLOAD_COMPRESSION_TYPE", "LOG_LEVEL"):
+            self.assertIn(key, base_keys)
+        # The Advance tab is generated from the base, so the editor can never
+        # invent a key the engine has not heard of.
+        self.assertIn("MasterDnsTuning.parse(tuningToml)", UI)
+
+    def test_parallel_mtu_is_always_written(self):
+        self.assertIn('lines.add("$MTU_PARALLELISM_KEY = $mtuParallelism")', TUNING)
+        self.assertIn("MasterDnsTuning.MTU_PARALLELISM_KEY", UI)
+        self.assertIn("parallelism !in 1..10000", UI)
+
+    def test_fast_switch_drives_startup_mode(self):
+        self.assertIn("masterDnsFastValue = fastSwitch.isChecked", UI)
+        self.assertIn("fastMode = masterDnsFastValue,", UI)
+        self.assertIn('STARTUP_MODE = \\"${if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"}\\"', ENGINE)
+
+    def test_resolvers_land_in_the_file_the_engine_reads(self):
+        self.assertIn('File(root, "client_resolvers.txt")', ENGINE)
+        self.assertIn('"--resolvers", resolversFile.absolutePath', ENGINE)
+        self.assertIn('masterDnsEditorFields["resolvers"]', UI)
+
+    def test_no_base_key_is_silently_dropped(self):
+        # A base key that is also an identity key would be defined twice and the
+        # engine's parser rejects duplicates outright.
+        found = re.search(r"private val RESERVED_KEYS = setOf\((.*?)\)", ENGINE, re.S)
+        self.assertIsNotNone(found)
+        reserved = set((found.group(1) if found else "").replace("\n", " ").replace(" ", "").split(","))
+        reserved = {k.strip('"') for k in reserved if k.strip('"')}
+        self.assertIn("DATA_ENCRYPTION_METHOD", reserved)
+        self.assertIn("STARTUP_MODE", reserved)
+        base_keys = {
+            line.split("=")[0].strip()
+            for line in TOML.splitlines()
+            if "=" in line and not line.strip().startswith("#")
+        }
+        self.assertEqual(base_keys & reserved, set(), "base must not redefine an app-owned key")
+
+    def test_no_duplicate_key_when_a_base_value_is_overridden(self):
+        # mergeTuningBase strips the base copy of anything the user wrote.
+        self.assertIn("fun mergeTuningBase(base: String, advanced: String): String", ENGINE)
+        self.assertIn("name !in overridden", ENGINE)
+
+
+class Card(unittest.TestCase):
+    """Fix 3 + 4: 16dp corner, flat, 12dp side margin, no icon halo."""
+
+    def card(self):
+        start = UI.index("private fun masterDnsCard(")
+        return UI[start:UI.index("private fun masterDnsIconAction(")]
+
+    def test_radius_is_passed_as_a_plain_number(self):
+        self.assertIn("                16,", self.card())
+        self.assertNotIn("                dp(16),", self.card())
+        # The helper converts; callers must not.
+        self.assertIn("cornerRadius = dp(radius).toFloat()", UI)
+
+    def test_card_is_flat_with_no_elevation(self):
+        self.assertNotIn("elevation", self.card())
+
+    def test_side_margin_and_gap(self):
+        self.assertIn("setPadding(dp(12), dp(12), dp(12), dp(96))", UI)
+        self.assertIn(").apply { topMargin = dp(8) })", UI)
+
+    def test_icons_have_no_disc(self):
+        icons = UI[UI.index("private fun masterDnsIconAction("):]
+        icons = icons[:icons.index("private fun masterDnsPill(")]
+        self.assertNotIn("roundedBackground(Sculpt.withAlpha(palette.muted, 0.12f), 999", icons)
+        self.assertIn("background = circleRipple()", icons)
+        self.assertIn("marginStart = dp(2)", icons)
+        self.assertIn("LinearLayout.LayoutParams(dp(30), dp(30))", icons)
+
+    def test_ripple_has_no_fill(self):
+        helper = UI[UI.index("private fun circleRipple()"):]
+        helper = helper[:helper.index("private fun statusDot(")]
+        self.assertIn("null,", helper, "no content layer = transparent")
+
+    def test_the_stadium_pills_were_left_alone(self):
+        # The MAIN/DNS pill and the card's MasterDNS tag are deliberate.
+        self.assertIn("private fun masterDnsPill(", UI)
+        self.assertIn("dp(12), fill, 1)", UI)
+
+
+class BottomBar(unittest.TestCase):
+    """Fix 4: 76dp tall, 26dp corners, add button between the two."""
+
+    def bar(self):
+        start = UI.index("private fun buildMasterDnsBottomBar(")
+        return UI[start:UI.index("private var masterDnsBarDot")]
+
+    def test_geometry(self):
+        bar = self.bar()
+        self.assertIn("setPadding(dp(10), dp(6), dp(10), dp(6))", bar)
+        self.assertIn("roundedBackground(palette.surface, 26,", bar)
+        self.assertIn("minimumHeight = dp(64)", bar)
+        self.assertIn("LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) }", bar)
+        self.assertIn("LinearLayout.LayoutParams(dp(64), dp(64)).apply { marginStart = dp(8) }", bar)
+        # 64dp content + 6dp padding top and bottom.
+        self.assertIn("elevation = dp(8).toFloat()", bar)
+        self.assertNotIn("dp(20), Sculpt.withAlpha(palette.divider, 0.9f)", bar)
+
+    def test_round_button_is_beside_the_surface_not_inside(self):
+        bar = self.bar()
+        surface_add = bar.index("addView(surface, LinearLayout.LayoutParams(0,")
+        add_add = bar.index("addView(add,")
+        button_add = bar.index("addView(masterDnsBarButton,")
+        self.assertLess(surface_add, add_add)
+        self.assertLess(add_add, button_add, "the + sits between the status surface and the dial")
+
+    def test_add_button_is_an_icon_not_a_character(self):
+        bar = self.bar()
+        self.assertIn("setImageResource(R.drawable.ic_add_24dp)", bar)
+        self.assertNotIn('label("+", 22f', bar)
+        self.assertNotIn("dp(36), dp(40)", bar)
+        icon = (DRAWABLES / "ic_add_24dp.xml").read_text()
+        self.assertIn('android:width="24dp"', icon)
+        self.assertIn("M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z", icon)
+
+    def test_dot_is_a_14dp_core_in_a_28dp_halo(self):
+        self.assertIn("LinearLayout.LayoutParams(dp(28), dp(28))", self.bar())
+        dot = UI[UI.index("private fun statusDot("):]
+        dot = dot[:dot.index("private fun dp(value: Int)")]
+        self.assertIn("setLayerInset(1, dp(7), dp(7), dp(7), dp(7))", dot)
+        self.assertIn("Sculpt.withAlpha(color, 0.28f)", dot)
+        self.assertIn("dot.background = statusDot(dotColor)", UI)
+        self.assertNotIn("dot.background = roundedBackground(dotColor, 999", UI)
+
+    def test_status_text_size(self):
+        self.assertIn('label(Strings.t("Not connected"), 12f, palette.ink, TypefaceStyle.MEDIUM)', self.bar())
+
+
+class AddMenu(unittest.TestCase):
+    """Fix 5: a dropdown that closes, not a dialog that stays."""
+
+    def menu(self):
+        start = UI.index("private fun showMasterDnsAddSheet(anchor: View)")
+        return UI[start:UI.index("private fun pasteMasterDnsLink(")]
+
+    def test_no_alert_dialog(self):
+        menu = self.menu()
+        self.assertNotIn("AlertDialog", menu)
+        self.assertNotIn("createSettingsButton", menu)
+
+    def test_it_is_a_modal_anchored_popup(self):
+        menu = self.menu()
+        self.assertIn("android.widget.ListPopupWindow(this)", menu)
+        self.assertIn("setAnchorView(anchor)", menu)
+        self.assertIn("setModal(true)", menu)
+        self.assertIn("roundedBackground(palette.surface, 8,", menu)
+        self.assertIn("row.height = dp(48)", menu)
+
+    def test_it_closes_before_the_action_runs(self):
+        menu = self.menu()
+        click = menu[menu.index("setOnItemClickListener"):]
+        click = click[:click.index("}")]
+        self.assertLess(click.index("popup.dismiss()"), click.index("items[position].second()"))
+
+    def test_three_entries_survive(self):
+        menu = self.menu()
+        for entry in ("Add manually", "Paste a share link", "Import resolvers from a TXT file"):
+            self.assertIn(f'Strings.t("{entry}")', menu)
+        self.assertIn("editMasterDnsConfig(null)", menu)
+        self.assertIn("pasteMasterDnsLink()", menu)
+        self.assertIn("importMasterDnsResolvers()", menu)
+
+    def test_the_anchor_is_the_plus_button(self):
+        bar = UI[UI.index("private fun buildMasterDnsBottomBar("):]
+        bar = bar[:bar.index("private var masterDnsBarDot")]
+        self.assertIn("setOnClickListener { showMasterDnsAddSheet(this) }", bar)
+
+
+class Scope(unittest.TestCase):
+    """Only the DNS page moved."""
+
+    def test_no_second_connection_path(self):
+        page = UI[UI.index("private fun buildMasterDnsBottomBar("):UI.index("private fun pasteMasterDnsLink(")]
+        self.assertNotIn("Builder.establish", page)
+        self.assertNotIn("beginVerification(", page)
+        self.assertNotIn("startService", page)
+
+    def test_socks_port_and_no_http_proxy(self):
+        self.assertIn("const val PORT = 18000", ENGINE)
+        self.assertNotIn("10886", UI)
+        self.assertNotIn("10887", UI)
+        self.assertNotIn("HTTP Proxy", UI)
+
+    def test_engines_untouched(self):
+        for engine in ("BadVpn", "HevSocks", "Zeptun", "Psiphon", "Shard"):
+            hits = [l for l in UI.splitlines() if engine in l and "MasterDns" in l]
+            self.assertEqual(hits, [], f"{engine} must not be touched by the DNS page")
+
+    def test_service_and_bridge_do_not_learn_ui_helpers(self):
+        for helper in ("masterDnsDropdown", "showMasterDnsAddSheet", "masterDnsCard",
+                       "circleRipple", "statusDot", "FullListAdapter"):
+            self.assertNotIn(helper, SERVICE)
+            self.assertNotIn(helper, ENGINE)
+
+    def test_min_sdk_and_no_compose(self):
+        self.assertRegex(GRADLE, r"minSdk = 26\b")
+        self.assertNotIn("androidx.compose", GRADLE)
+
+    def test_no_api_above_26(self):
+        page = UI[UI.index("private fun buildMasterDnsBottomBar("):UI.index("private fun pasteMasterDnsLink(")]
+        for banned in ("setBoxCornerFamily", "registerCarrierPrivileges", "setDynamicColors"):
+            self.assertNotIn(banned, page)
+
+
+class Version(unittest.TestCase):
+    def test_one_version_everywhere(self):
+        self.assertIn("versionCode = 547", GRADLE)
+        self.assertIn('versionName = "3.4.39"', GRADLE)
+        self.assertNotIn("3.4.38", GRADLE)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

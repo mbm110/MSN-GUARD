@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Contract: the MasterDNS editor repair (3.4.38) and its blast radius.
+"""Contract: the MasterDNS editor repair (3.4.39) and its blast radius.
 
 Locks the four defects this build fixes so they cannot silently return, and
 proves the change stayed inside the MasterDNS editor: engine, tunnel, bridge,
@@ -64,8 +64,10 @@ class Dropdowns(unittest.TestCase):
     def test_show_dropdown_is_wired_three_ways(self):
         region = editor_region()
         self.assertIn("END_ICON_DROPDOWN_MENU", region)
-        self.assertIn("setEndIconOnClickListener { field.showDropDown() }", region)
-        self.assertIn("setOnClickListener { showDropDown() }", region)
+        # 3.4.39: field and chevron share one listener so they cannot diverge.
+        self.assertIn("setEndIconOnClickListener(openMenu)", region)
+        self.assertIn("field.setOnClickListener(openMenu)", region)
+        self.assertIn("field.showDropDown()", region)
         self.assertIn("setOnItemClickListener", region)
 
     def test_method_offers_the_engines_six_values(self):

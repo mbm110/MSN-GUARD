@@ -92,7 +92,7 @@ class MasterDnsStep2Contract(unittest.TestCase):
     def test_dns_page_shape(self):
         # Cards: remark + domain + pills + row menu; empty state with add.
         self.assertIn("rebuildMasterDnsCards()", UI)
-        # 3.4.38: the ⋮ text menu became three round icon actions on the card.
+        # 3.4.39: the ⋮ text menu became three round icon actions on the card.
         self.assertIn("masterDnsIconAction(", UI)
         self.assertIn("confirmDeleteMasterDnsConfig(", UI)
         self.assertIn("selectMasterDnsConfig", UI)
@@ -108,7 +108,7 @@ class MasterDnsStep2Contract(unittest.TestCase):
         self.assertIn("pasteMasterDnsLink", UI)
         self.assertIn("importMasterDnsResolvers", UI)
         self.assertIn("MASTERDNS_IMPORT_REQUEST", UI)
-        # 3.4.38: no per-card ping pill. The only latency number is the
+        # 3.4.39: no per-card ping pill. The only latency number is the
         # connection test in the bottom bar, and it rides the tunnel.
         self.assertNotIn("pingMasterDnsCards()", UI)
         self.assertIn("onMasterDnsBarInfoTapped()", UI)

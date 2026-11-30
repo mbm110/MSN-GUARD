@@ -1926,7 +1926,8 @@ class MainActivity : Activity() {
         }
         val content = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(12), dp(24), dp(96))
+            // 12dp side margin: the reference card inset.
+            setPadding(dp(12), dp(12), dp(12), dp(96))
         }
         masterDnsCardBody = content
         rebuildMasterDnsCards()
@@ -1973,7 +1974,7 @@ class MainActivity : Activity() {
         for (config in configs) {
             body.addView(masterDnsCard(config, isActive = config.id == activeId), LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(10) })
+            ).apply { topMargin = dp(8) })
         }
     }
 
@@ -1992,9 +1993,11 @@ class MainActivity : Activity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(12), dp(14))
+            // roundedBackground() converts to pixels itself; passing dp(16)
+            // converted twice, so the card rounded to ~44dp instead of 16.
             background = roundedBackground(
                 if (selected) Sculpt.withAlpha(palette.primary, 0.16f) else palette.surface,
-                dp(16),
+                16,
                 if (selected) palette.primary else Sculpt.withAlpha(palette.divider, 0.9f),
                 if (selected) 2 else 1,
             )
@@ -2042,7 +2045,9 @@ class MainActivity : Activity() {
             setImageResource(iconRes)
             setColorFilter(palette.muted)
             scaleType = ImageView.ScaleType.CENTER
-            background = roundedBackground(Sculpt.withAlpha(palette.muted, 0.12f), 999, android.graphics.Color.TRANSPARENT)
+            // No disc behind the glyph: the reference card's icons sit on the
+            // card itself and only the touch ripple is drawn.
+            background = circleRipple()
             contentDescription = description
             isClickable = true
             isFocusable = true
@@ -2050,7 +2055,7 @@ class MainActivity : Activity() {
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }.let { icon ->
             // The 18dp glyph is the 24dp vector with 3dp of padding per side.
-            icon.layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(6) }
+            icon.layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(2) }
             icon
         }
 
@@ -2113,33 +2118,68 @@ class MainActivity : Activity() {
      * same [visualState] the MAIN dial reads, and the button routes to the same
      * [toggleTunnel] — no second connection path.
      */
+    /**
+     * The DNS page's bar, shaped like the reference: one row padded 10dp/6dp,
+     * a 64dp status surface taking the free width, a 48dp add button and the
+     * 64dp round connect button beside it — not inside it. 64 + 2*6 = 76dp.
+     */
     private fun buildMasterDnsBottomBar(): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(10), dp(16), dp(12))
-        background = roundedBackground(palette.surface, dp(20), Sculpt.withAlpha(palette.divider, 0.9f))
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        // roundedBackground() dp()s the radius; 26 here is 26dp of corner.
+        background = roundedBackground(palette.surface, 26, Sculpt.withAlpha(palette.divider, 0.9f))
+        // The reference lifts only the bar and the round button.
+        elevation = dp(8).toFloat()
 
-        val row = LinearLayout(this@MainActivity).apply {
+        // Status surface: dot + two text lines. It owns the click (the
+        // connection test), so a tap beside the round button does not connect.
+        val surface = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(64)
+            setPadding(dp(12), dp(6), dp(10), dp(6))
+            background = roundedBackground(
+                Sculpt.withAlpha(palette.surfaceVariant, 0.55f), 26, android.graphics.Color.TRANSPARENT,
+            )
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onMasterDnsBarInfoTapped() }
         }
+
+        // 28dp footprint, 14dp core (see statusDot).
         masterDnsBarDot = View(this@MainActivity)
-        row.addView(masterDnsBarDot, LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(10) })
+        surface.addView(masterDnsBarDot, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(10) })
 
         // Status text and the connection-test line share one column.
         val column = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-        masterDnsBarStatus = label(Strings.t("Not connected"), 15f, palette.ink, TypefaceStyle.MEDIUM)
+        masterDnsBarStatus = label(Strings.t("Not connected"), 12f, palette.ink, TypefaceStyle.MEDIUM)
         column.addView(masterDnsBarStatus)
-        masterDnsBarInfo = label("", 12f, palette.muted).apply {
+        masterDnsBarInfo = label("", 11f, palette.muted).apply {
             setSingleLine(true)
             ellipsize = android.text.TextUtils.TruncateAt.END
             visibility = View.GONE
         }
         column.addView(masterDnsBarInfo, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(2) })
-        // Tapping the status block runs the connection test (only when up).
-        column.setOnClickListener { onMasterDnsBarInfoTapped() }
-        row.addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        ).apply { topMargin = dp(1) })
+        surface.addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        addView(surface, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        // Add config: a real 48dp icon button with the 24dp plus glyph, not a
+        // 22sp character in a 36x40 box.
+        val add = ImageView(this@MainActivity).apply {
+            setImageResource(R.drawable.ic_add_24dp)
+            setColorFilter(palette.ink)
+            scaleType = ImageView.ScaleType.CENTER
+            background = circleRipple()
+            contentDescription = Strings.t("Add config")
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showMasterDnsAddSheet(this) }
+        }
+        addView(add, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
 
         // The round play/stop button. Vector icon swapped instantly — no
         // rotation, no morph, no spinner on connect.
@@ -2152,20 +2192,7 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(20), dp(20), dp(20))
             setOnClickListener { toggleTunnel() }
         }
-        // The add-config "+" stays: manual / share-link / TXT import.
-        val add = label("+", 22f, palette.ink, TypefaceStyle.MEDIUM).apply {
-            gravity = Gravity.CENTER
-            isClickable = true
-            isFocusable = true
-            contentDescription = Strings.t("Add config")
-            setOnClickListener { showMasterDnsAddSheet() }
-        }
-        row.addView(add, LinearLayout.LayoutParams(dp(36), dp(40)).apply { marginEnd = dp(8) })
-
-        row.addView(masterDnsBarButton, LinearLayout.LayoutParams(dp(64), dp(64)))
-        addView(row, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ))
+        addView(masterDnsBarButton, LinearLayout.LayoutParams(dp(64), dp(64)).apply { marginStart = dp(8) })
     }
 
     private var masterDnsBarDot: View? = null
@@ -2197,7 +2224,7 @@ class MainActivity : Activity() {
             else -> Triple(Strings.t("Not connected"), palette.danger, R.drawable.ic_play_24dp)
         }
         status.text = label
-        dot.background = roundedBackground(dotColor, 999, android.graphics.Color.TRANSPARENT)
+        dot.background = statusDot(dotColor)
         button.setImageResource(icon)
 
         // The info line is shown only while connected. A stale test result from
@@ -2511,13 +2538,43 @@ class MainActivity : Activity() {
     }
 
     /**
-     * A read-only dropdown that actually opens.
+     * An ArrayAdapter that never narrows its list.
      *
-     * The previous version built an AutoCompleteTextView and an adapter but no
-     * trigger — no end icon, no click listener, no showDropDown() anywhere in
-     * the package — so the field rendered as static text. This wires all three:
-     * Material's own dropdown chevron (which rotates), the field itself, and a
-     * closing menu on pick.
+     * AutoCompleteTextView runs the adapter's Filter on the field's current
+     * text before showing the popup, and ArrayAdapter keeps only the rows whose
+     * text starts with that value. A menu pre-filled with "AES-128-GCM" was
+     * therefore a one-row menu, and the click reported that row's position in
+     * the one-row list — 0 — so picking AES-128-GCM stored 0 (None). This
+     * filter publishes every row, so the popup always offers every choice.
+     */
+    private class FullListAdapter(
+        context: android.content.Context, items: List<String>,
+    ) : android.widget.ArrayAdapter<String>(
+        context, android.R.layout.simple_list_item_1, items.toList(),
+    ) {
+        private val rows: List<String> = items.toList()
+
+        private val passThrough = object : android.widget.Filter() {
+            override fun performFiltering(constraint: CharSequence?): android.widget.Filter.FilterResults =
+                android.widget.Filter.FilterResults().apply { values = rows; count = rows.size }
+
+            override fun publishResults(constraint: CharSequence?, results: android.widget.Filter.FilterResults?) {
+                // Every row is already in the adapter; swapping here would only
+                // re-enter the filter.
+            }
+
+            override fun convertResultToString(resultValue: Any?): CharSequence =
+                resultValue?.toString().orEmpty()
+        }
+
+        override fun getFilter(): android.widget.Filter = passThrough
+    }
+
+    /**
+     * A tappable dropdown: caption outside, outline box, chevron that opens the
+     * menu. The value shown is the full label; [onPick] receives the index into
+     * [labels], resolved from the row the user actually tapped rather than from
+     * a filtered position.
      */
     private fun masterDnsDropdown(
         labels: List<String>, selectedIndex: Int, onPick: (Int) -> Unit,
@@ -2531,21 +2588,38 @@ class MainActivity : Activity() {
             setEndIconTintList(android.content.res.ColorStateList.valueOf(MUTED))
         }
         val field = android.widget.AutoCompleteTextView(this).apply {
-            setAdapter(android.widget.ArrayAdapter(
-                this@MainActivity, android.R.layout.simple_list_item_1, labels))
+            setAdapter(FullListAdapter(this@MainActivity, labels))
             setText(labels.getOrElse(selectedIndex) { "" }, false)
             inputType = InputType.TYPE_NULL
             isCursorVisible = false
             setTextColor(INK)
             textSize = 14f
-            setOnClickListener { showDropDown() }
-            setOnItemClickListener { _, _, pos, _ -> onPick(pos) }
+            // Zero threshold: the popup opens even when the stored value is
+            // empty (no "1 - Random" yet), which the default of 2 blocked.
+            setThreshold(0)
+            setOnItemClickListener { parent, _, pos, _ ->
+                // Store the row the user sees. pos indexes the full list once
+                // the filter is neutralised, but resolving by value keeps the
+                // two in step even if the menu is ever reordered.
+                val picked = parent?.getItemAtPosition(pos)?.toString()
+                val index = picked?.let { labels.indexOf(it) } ?: -1
+                dismissDropDown()
+                if (index >= 0) {
+                    setText(labels[index], false)
+                    onPick(index)
+                }
+            }
         }
         box.addView(field)
-        box.setEndIconOnClickListener { field.showDropDown() }
+        // Field tap and chevron must behave identically: same listener object.
+        val openMenu = View.OnClickListener {
+            field.requestFocus()
+            field.showDropDown()
+        }
+        field.setOnClickListener(openMenu)
+        box.setEndIconOnClickListener(openMenu)
         return box
     }
-
 
     /**
      * One Advance row: title + a control chosen by the key's kind. Booleans
@@ -2661,25 +2735,53 @@ class MainActivity : Activity() {
     }
 
     /**
-     * The add-config sheet: manual editor, paste a share link, or import a
-     * resolvers TXT file (the file's list fills the resolvers field of a new
-     * config; identity fields still need the editor — same as the reference).
+     * The add menu, anchored to the "+" button: a small dropdown, not a dialog.
+     * The three entries are the manual editor, a pasted share link, and a
+     * resolvers TXT import (which fills the editor's list; identity fields
+     * still need the editor).
+     *
+     * The dialog this replaces kept itself on screen — the AlertDialog handle
+     * was dropped and nothing ever dismissed it, so every row ran its action
+     * and left the panel up over the page. A ListPopupWindow closes before the
+     * action runs, and closes on an outside tap or Back on its own.
      */
-    private fun showMasterDnsAddSheet() {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        listOf(
-            Strings.t("Add manually") to { editMasterDnsConfig(null); },
-            Strings.t("Paste a share link") to { pasteMasterDnsLink(); },
-            Strings.t("Import resolvers from a TXT file") to { importMasterDnsResolvers(); },
-        ).forEach { (title, action) ->
-            row.addView(createSettingsButton(title) { action() }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52),
-            ))
+    private fun showMasterDnsAddSheet(anchor: View) {
+        val items = listOf(
+            Strings.t("Add manually") to { editMasterDnsConfig(null) },
+            Strings.t("Paste a share link") to { pasteMasterDnsLink() },
+            Strings.t("Import resolvers from a TXT file") to { importMasterDnsResolvers() },
+        )
+        val adapter = object : android.widget.ArrayAdapter<String>(
+            this, android.R.layout.simple_list_item_1, items.map { it.first },
+        ) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                val row = convertView as? TextView
+                    ?: layoutInflater.inflate(android.R.layout.simple_list_item_1, parent, false) as TextView
+                // 48dp rows, the reference menu's item height.
+                row.height = dp(48)
+                row.gravity = Gravity.CENTER_VERTICAL
+                row.setPadding(dp(16), 0, dp(16), 0)
+                row.setTextColor(palette.ink)
+                row.textSize = 14f
+                row.text = items[position].first
+                return row
+            }
         }
-        android.app.AlertDialog.Builder(this)
-            .setTitle(Strings.t("Add MasterDNS config"))
-            .setView(row)
-            .show()
+        val popup = android.widget.ListPopupWindow(this).apply {
+            setAdapter(adapter)
+            setAnchorView(anchor)
+            setModal(true)
+            setWidth(dp(248))
+            setHeight(android.widget.ListPopupWindow.WRAP_CONTENT)
+            setBackgroundDrawable(
+                roundedBackground(palette.surface, 8, Sculpt.withAlpha(palette.divider, 0.9f)))
+        }
+        popup.setOnItemClickListener { _, _, position, _ ->
+            // Close first, then act: the menu must never outlive the pick.
+            popup.dismiss()
+            anchor.post { items[position].second() }
+        }
+        popup.show()
     }
 
     /** Reads a share link from the clipboard; any of the three families. */
@@ -11668,6 +11770,27 @@ class MainActivity : Activity() {
             cornerRadius = dp(radius).toFloat()
             setStroke(dp(strokeWidth), stroke)
         }
+
+    /** The only background an icon needs: a circular ripple, no fill. */
+    private fun circleRipple(): android.graphics.drawable.RippleDrawable =
+        android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(Sculpt.withAlpha(palette.muted, 0.20f)),
+            null,
+            android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(android.graphics.Color.WHITE)
+            },
+        )
+
+    /**
+     * The bar's status dot: a 14dp core inside a 28dp halo of the same colour,
+     * as one LayerDrawable so the state code only has to pick a colour.
+     */
+    private fun statusDot(color: Int): android.graphics.drawable.LayerDrawable =
+        android.graphics.drawable.LayerDrawable(arrayOf(
+            roundedBackground(Sculpt.withAlpha(color, 0.28f), 999, android.graphics.Color.TRANSPARENT),
+            roundedBackground(color, 999, android.graphics.Color.TRANSPARENT),
+        )).apply { setLayerInset(1, dp(7), dp(7), dp(7), dp(7)) }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 

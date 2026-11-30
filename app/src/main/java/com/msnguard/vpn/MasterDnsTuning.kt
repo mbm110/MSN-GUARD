@@ -54,7 +54,7 @@ object MasterDnsTuning {
     )
 
     val COMPRESSION_OPTIONS: List<Pair<Int, String>> = listOf(
-        0 to "Off",
+        0 to "OFF",
         1 to "ZSTD",
         2 to "LZ4",
         3 to "ZLIB",
