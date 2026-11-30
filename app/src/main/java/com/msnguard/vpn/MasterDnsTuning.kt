@@ -89,6 +89,28 @@ object MasterDnsTuning {
         return out
     }
 
+    /** Textual keys with a fixed, engine-defined set of values. */
+    const val LOG_LEVEL_KEY = "LOG_LEVEL"
+
+    /**
+     * LOG_LEVEL values the engine's own parser recognises
+     * (internal/logger/logger.go, parseLevel): DEBUG, INFO, WARN, ERROR.
+     * WARNING and CRITICAL are accepted as aliases of WARN and ERROR, so the
+     * canonical four are what the page offers.
+     */
+    val LOG_LEVELS: List<String> = listOf("DEBUG", "INFO", "WARN", "ERROR")
+
+    /**
+     * What the page shows for a stored value.
+     *
+     * The tuning base writes TEXT values in TOML quoting (`LOG_LEVEL = "INFO"`)
+     * and parse() keeps the literal byte for byte, so the raw form would put
+     * quotes on screen. Storage is untouched: format() re-adds them on write,
+     * and sameValue() already compares with the quotes trimmed.
+     */
+    fun display(kind: Kind, raw: String): String =
+        if (kind == Kind.TEXT) raw.trim().trim('"') else raw.trim()
+
     private val KEY_RE = Regex("^[A-Z][A-Z0-9_]*$")
 
     private fun kindOf(key: String, value: String): Kind = when {

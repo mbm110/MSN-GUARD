@@ -2246,7 +2246,7 @@ class MainActivity : Activity() {
         masterDnsEditorPage?.let(pageHost::removeView)
         masterDnsEditorFields = mutableMapOf()
         masterDnsAdvanceValues = mutableMapOf()
-        masterDnsMethodValue = existing?.method ?: 3
+        masterDnsMethodValue = existing?.method ?: 1
         masterDnsEditorExisting = existing
 
         val page = FrameLayout(this).apply {
@@ -2259,7 +2259,7 @@ class MainActivity : Activity() {
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(24))
+            setPadding(dp(16), dp(12), dp(16), dp(24))
         }
 
         // Header: back + title.
@@ -2288,84 +2288,91 @@ class MainActivity : Activity() {
         }
         basicTab.setOnClickListener { select(true) }
         advanceTab.setOnClickListener { select(false) }
+        // Plain TabRow: the selected tab is marked by a 2dp underline, not by a
+        // coloured pill. A hairline runs the full width underneath.
         content.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = roundedBackground(SURFACE_VARIANT, 14, DIVIDER)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            addView(basicTab, LinearLayout.LayoutParams(0, dp(40), 1f))
-            addView(advanceTab, LinearLayout.LayoutParams(0, dp(40), 1f))
+            addView(basicTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(advanceTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = dp(14) })
+        content.addView(View(this).apply { setBackgroundColor(DIVIDER) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
         select(true)
 
         // ---- Basic tab ----
         val defaultsResolvers = assets.open("masterdns_client_resolvers.txt")
             .bufferedReader().use { it.readText() }
 
+        /**
+         * A caption that always sits ABOVE the box.
+         *
+         * The previous editor set a TextInputLayout hint AND an EditText hint,
+         * so an empty field drew two labels on top of each other and read as
+         * if it were filled — which is how Save came to reject a Remark that
+         * only ever held a hint. One caption, outside the box, cannot do that.
+         */
+        fun caption(text: String): TextView = label(text, 12f, MUTED, TypefaceStyle.REGULAR)
+
+        /** Caption + control: the layout every field on both tabs now shares. */
+        fun group(title: String, control: View, gapDp: Int = 12): LinearLayout =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(gapDp), 0, 0)
+                addView(caption(title))
+                addView(control, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(4) })
+            }
+
+        /** The bare outline box: 8dp corners, no hint, no extra chrome. */
+        fun outline(): com.google.android.material.textfield.TextInputLayout =
+            com.google.android.material.textfield.TextInputLayout(this).apply {
+                isHintEnabled = false
+                boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+                setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
+                boxStrokeColor = DIVIDER
+            }
+
         fun field(
-            key: String, title: String, initial: String, hint: String,
+            key: String, title: String, initial: String,
             inputType: Int, multiline: Boolean = false,
         ) {
-            val til = com.google.android.material.textfield.TextInputLayout(this).apply {
-                this.hint = title
-                boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
-                setBoxCornerRadii(dp(12).toFloat(), dp(12).toFloat(), dp(12).toFloat(), dp(12).toFloat())
-                boxStrokeColor = DIVIDER
-                setHintTextColor(android.content.res.ColorStateList.valueOf(MUTED))
-                defaultHintTextColor = android.content.res.ColorStateList.valueOf(MUTED)
-            }
-            val edit = com.google.android.material.textfield.TextInputEditText(til.context).apply {
+            val box = outline()
+            val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
                 setText(initial)
-                this.hint = hint
                 setTextColor(INK)
-                setHintTextColor(MUTED)
+                textSize = 14f
                 this.inputType = inputType
                 if (multiline) {
                     minLines = 3
                     gravity = Gravity.TOP or Gravity.START
                 } else setSingleLine(true)
             }
-            til.addView(edit)
+            box.addView(edit)
             masterDnsEditorFields[key] = edit
-            basicBody.addView(til, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(12) })
+            basicBody.addView(group(title, box))
         }
 
-        field("remark", Strings.t("Remark"), existing?.remark ?: "", "My server",
-            InputType.TYPE_CLASS_TEXT)
-        field("domain", Strings.t("Domain"), existing?.domain ?: "", "v.example.com",
-            InputType.TYPE_CLASS_TEXT)
+        field("remark", Strings.t("Remark"), existing?.remark ?: "", InputType.TYPE_CLASS_TEXT)
+        field("domain", Strings.t("Domain"), existing?.domain ?: "", InputType.TYPE_CLASS_TEXT)
         field("key", Strings.t("Encryption key"),
-            existing?.let { MasterDnsConfigs.getKey(this, it.id) } ?: "", "",
+            existing?.let { MasterDnsConfigs.getKey(this, it.id) } ?: "",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
 
-        // Method: a dropdown with the engine's six values, default XOR.
-        val methodLabels = masterDnsMethodLabels()
-        val methodField = android.widget.AutoCompleteTextView(this).apply {
-            setText(methodLabels[masterDnsMethodValue.coerceIn(0, methodLabels.lastIndex)], false)
-            setAdapter(android.widget.ArrayAdapter(this@MainActivity,
-                android.R.layout.simple_list_item_1, methodLabels))
-            inputType = InputType.TYPE_NULL
-            setTextColor(INK)
-            setOnItemClickListener { _, _, pos, _ -> masterDnsMethodValue = pos }
-        }
-        val methodTil = com.google.android.material.textfield.TextInputLayout(this).apply {
-            hint = Strings.t("Method")
-            boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
-            setBoxCornerRadii(dp(12).toFloat(), dp(12).toFloat(), dp(12).toFloat(), dp(12).toFloat())
-            boxStrokeColor = DIVIDER
-            defaultHintTextColor = android.content.res.ColorStateList.valueOf(MUTED)
-        }
-        methodTil.addView(methodField)
-        basicBody.addView(methodTil, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(12) })
+        // Method: a real dropdown, default XOR (index 1) — the model's own
+        // fallback, and what the commit that added this page promised.
+        basicBody.addView(group(
+            Strings.t("Method"),
+            masterDnsDropdown(masterDnsMethodLabels(), masterDnsMethodValue.coerceIn(0, 5)) { pos ->
+                masterDnsMethodValue = pos
+            },
+        ))
 
         // Parallel MTU tests: integer 1..10000, default 50. Owned by Basic.
         field("mtuParallel", Strings.t("Parallel MTU tests"),
             (existing?.let { masterDnsAdvanceOf(it)[MasterDnsTuning.MTU_PARALLELISM_KEY] } ?: "50"),
-            "50", InputType.TYPE_CLASS_NUMBER)
+            InputType.TYPE_CLASS_NUMBER)
         basicBody.addView(label(
             Strings.t("More parallel MTU tests can make the first connection faster, but may put pressure on the phone."),
             12.5f, MUTED,
@@ -2403,7 +2410,7 @@ class MainActivity : Activity() {
         // Resolvers: multi-line, prefilled with the bundled default, plus import.
         field("resolvers", Strings.t("Resolvers"),
             prefillResolvers ?: existing?.resolvers?.takeIf { it.isNotBlank() } ?: defaultsResolvers,
-            "8.8.8.8", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, multiline = true)
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, multiline = true)
         basicBody.addView(createSettingsButton(Strings.t("Import DNS resolvers from TXT")) {
             importMasterDnsResolvers()
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
@@ -2416,15 +2423,22 @@ class MainActivity : Activity() {
         var lastSection = ""
         for (f in fields) {
             if (f.section != lastSection) {
+                val first = lastSection.isEmpty()
                 lastSection = f.section
-                advanceBody.addView(label(f.section.ifBlank { Strings.t("Advance Setting") }, 13f, PRIMARY_TEXT, TypefaceStyle.MEDIUM),
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                        .apply { topMargin = dp(18) })
+                // Section headers are onSurface white and semi-bold, like the
+                // reference — the turquoise title was invented here.
+                advanceBody.addView(label(
+                    f.section.ifBlank { Strings.t("Advance Setting") }, 14f, INK, TypefaceStyle.MEDIUM,
+                ).apply {
+                    typeface = android.graphics.Typeface.create(
+                        android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                    setPadding(dp(16), 0, dp(16), 0)
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = if (first) dp(10) else dp(24) })
             }
-            val shown = userOverrides[f.key] ?: f.defaultRaw
-            advanceBody.addView(masterDnsAdvanceRow(f, shown), LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) })
+            advanceBody.addView(masterDnsAdvanceRow(f, userOverrides[f.key] ?: f.defaultRaw),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = dp(12); marginStart = dp(16); marginEnd = dp(16) })
         }
         advanceBody.addView(label(
             Strings.t("Changes apply on the next connection"), 12.5f, MUTED,
@@ -2442,7 +2456,7 @@ class MainActivity : Activity() {
         page.addView(scroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         page.setOnApplyWindowInsetsListener { _, insets ->
-            content.setPadding(dp(20), insets.systemWindowInsetTop + dp(12), dp(20), insets.systemWindowInsetBottom + dp(24))
+            content.setPadding(dp(16), insets.systemWindowInsetTop + dp(12), dp(16), insets.systemWindowInsetBottom + dp(24))
             insets
         }
         masterDnsEditorPage = page
@@ -2457,7 +2471,7 @@ class MainActivity : Activity() {
 
     /** Edits in progress for the editor; read back by saveMasterDnsConfig. */
     private var masterDnsAdvanceValues: MutableMap<String, String> = mutableMapOf()
-    private var masterDnsMethodValue: Int = 3
+    private var masterDnsMethodValue: Int = 1
     private var masterDnsFastValue: Boolean = true
     private var masterDnsEditorExisting: MasterDnsConfigs.Config? = null
 
@@ -2466,17 +2480,72 @@ class MainActivity : Activity() {
         Strings.t("None"), "XOR", "ChaCha20", "AES-128-GCM", "AES-192-GCM", "AES-256-GCM",
     )
 
-    private fun masterDnsTabButton(title: String): TextView = label(title, 14f, MUTED, TypefaceStyle.MEDIUM).apply {
-        gravity = Gravity.CENTER
-        isClickable = true
-        isFocusable = true
+    /**
+     * One tab: title + a 2dp underline that marks the selection.
+     *
+     * A plain TabRow, not a coloured pill — the pill was invented here and is
+     * not what the reference does.
+     */
+    private fun masterDnsTabButton(title: String): LinearLayout {
+        val text = label(title, 14f, MUTED, TypefaceStyle.MEDIUM).apply {
+            gravity = Gravity.CENTER
+        }
+        val indicator = View(this).apply {
+            setBackgroundColor(palette.primary)
+            visibility = View.INVISIBLE
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+            addView(text, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46)))
+            addView(indicator, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(2)))
+        }
     }
 
-    private fun masterDnsStyleTab(tab: TextView, active: Boolean) {
-        tab.setTextColor(if (active) INK else MUTED)
-        tab.background = if (active) roundedBackground(palette.primary, 10, android.graphics.Color.TRANSPARENT)
-            else roundedBackground(android.graphics.Color.TRANSPARENT, 10, android.graphics.Color.TRANSPARENT)
+    private fun masterDnsStyleTab(tab: LinearLayout, active: Boolean) {
+        (tab.getChildAt(0) as? TextView)?.setTextColor(if (active) INK else MUTED)
+        tab.getChildAt(1)?.visibility = if (active) View.VISIBLE else View.INVISIBLE
     }
+
+    /**
+     * A read-only dropdown that actually opens.
+     *
+     * The previous version built an AutoCompleteTextView and an adapter but no
+     * trigger — no end icon, no click listener, no showDropDown() anywhere in
+     * the package — so the field rendered as static text. This wires all three:
+     * Material's own dropdown chevron (which rotates), the field itself, and a
+     * closing menu on pick.
+     */
+    private fun masterDnsDropdown(
+        labels: List<String>, selectedIndex: Int, onPick: (Int) -> Unit,
+    ): com.google.android.material.textfield.TextInputLayout {
+        val box = com.google.android.material.textfield.TextInputLayout(this).apply {
+            isHintEnabled = false
+            boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+            setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
+            boxStrokeColor = DIVIDER
+            endIconMode = com.google.android.material.textfield.TextInputLayout.END_ICON_DROPDOWN_MENU
+            setEndIconTintList(android.content.res.ColorStateList.valueOf(MUTED))
+        }
+        val field = android.widget.AutoCompleteTextView(this).apply {
+            setAdapter(android.widget.ArrayAdapter(
+                this@MainActivity, android.R.layout.simple_list_item_1, labels))
+            setText(labels.getOrElse(selectedIndex) { "" }, false)
+            inputType = InputType.TYPE_NULL
+            isCursorVisible = false
+            setTextColor(INK)
+            textSize = 14f
+            setOnClickListener { showDropDown() }
+            setOnItemClickListener { _, _, pos, _ -> onPick(pos) }
+        }
+        box.addView(field)
+        box.setEndIconOnClickListener { field.showDropDown() }
+        return box
+    }
+
 
     /**
      * One Advance row: title + a control chosen by the key's kind. Booleans
@@ -2485,62 +2554,106 @@ class MainActivity : Activity() {
      * the TOML until Save, and invalid input is rejected there.
      */
     private fun masterDnsAdvanceRow(f: MasterDnsTuning.Field, shown: String): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        row.addView(label(f.key, 12.5f, INK, TypefaceStyle.MEDIUM))
-        when (f.kind) {
+        // The row title is the key made readable, not the raw KEY_WITH_UNDERSCORES.
+        val title = f.key.replace('_', ' ')
+        val caption = label(title, 12f, MUTED, TypefaceStyle.REGULAR)
+        fun belowCaption() = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(4) }
+
+        return when (f.kind) {
+            // A settings row: title on the left, switch on the right, inside the
+            // same outline box the numeric fields use.
             MasterDnsTuning.Kind.BOOL -> {
+                masterDnsAdvanceValues[f.key] = shown
                 val sw = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
                     isChecked = shown.equals("true", ignoreCase = true)
+                    scaleX = 0.8f
+                    scaleY = 0.8f
+                    trackTintList = android.content.res.ColorStateList(
+                        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                        intArrayOf(palette.primary, SURFACE_VARIANT),
+                    )
                     setOnCheckedChangeListener { _, on ->
                         masterDnsAdvanceValues[f.key] = if (on) "true" else "false"
                     }
                 }
-                masterDnsAdvanceValues[f.key] = shown
-                row.addView(sw)
+                com.google.android.material.textfield.TextInputLayout(this).apply {
+                    isHintEnabled = false
+                    boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+                    setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
+                    boxStrokeColor = DIVIDER
+                    setPadding(dp(16), 0, dp(8), 0)
+                    addView(LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        addView(label(title, 14f, INK, TypefaceStyle.REGULAR),
+                            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                        addView(sw)
+                    })
+                }
             }
             MasterDnsTuning.Kind.BALANCING, MasterDnsTuning.Kind.COMPRESSION -> {
                 val options = if (f.kind == MasterDnsTuning.Kind.BALANCING)
                     MasterDnsTuning.BALANCING_OPTIONS else MasterDnsTuning.COMPRESSION_OPTIONS
-                val labels = options.map { "${it.first} — ${Strings.t(it.second)}" }
-                val current = shown.toIntOrNull()?.let { n -> options.indexOfFirst { it.first == n } } ?: -1
-                masterDnsAdvanceValues[f.key] = shown
-                val dropdown = android.widget.AutoCompleteTextView(this).apply {
-                    setText(labels.getOrElse(current) { shown }, false)
-                    setAdapter(android.widget.ArrayAdapter(this@MainActivity,
-                        android.R.layout.simple_list_item_1, labels))
-                    inputType = InputType.TYPE_NULL
-                    setTextColor(INK)
-                    setOnItemClickListener { _, _, pos, _ ->
+                // "1 — Random" on screen, the bare number in the TOML.
+                val labels = options.map { "${it.first} - ${Strings.t(it.second)}" }
+                val current = shown.trim().toIntOrNull()?.let { n -> options.indexOfFirst { it.first == n } } ?: -1
+                masterDnsAdvanceValues[f.key] = shown.trim()
+                LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(caption)
+                    addView(masterDnsDropdown(labels, current) { pos ->
                         masterDnsAdvanceValues[f.key] = options[pos].first.toString()
-                    }
+                    }, belowCaption())
                 }
-                row.addView(dropdown)
             }
             else -> {
+                val value = MasterDnsTuning.display(f.kind, shown)
+                masterDnsAdvanceValues[f.key] = value
                 val type = if (f.kind == MasterDnsTuning.Kind.TEXT) InputType.TYPE_CLASS_TEXT
                     else InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-                masterDnsAdvanceValues[f.key] = shown
-                val edit = EditText(this).apply {
-                    setText(shown)
-                    setSingleLine(true)
-                    this.inputType = type
-                    setTextColor(INK)
-                    setPadding(dp(12), dp(8), dp(12), dp(8))
-                    background = roundedBackground(SURFACE_VARIANT, 12, DIVIDER)
-                    addTextChangedListener(object : android.text.TextWatcher {
-                        override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                        override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
-                            masterDnsAdvanceValues[f.key] = s?.toString().orEmpty()
-                        }
-                        override fun afterTextChanged(s: android.text.Editable?) {}
-                    })
+                // LOG_LEVEL is one of a fixed set the engine recognises, so it is a
+                // dropdown; the value shown carries no TOML quotes.
+                if (f.key == MasterDnsTuning.LOG_LEVEL_KEY) {
+                    val levels = MasterDnsTuning.LOG_LEVELS
+                    LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        addView(caption)
+                        addView(masterDnsDropdown(levels, levels.indexOf(value)) { pos ->
+                            masterDnsAdvanceValues[f.key] = levels[pos]
+                        }, belowCaption())
+                    }
+                } else {
+                    val box = com.google.android.material.textfield.TextInputLayout(this).apply {
+                        isHintEnabled = false
+                        boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+                        setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
+                        boxStrokeColor = DIVIDER
+                    }
+                    val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                        setText(value)
+                        setSingleLine(true)
+                        this.inputType = type
+                        setTextColor(INK)
+                        textSize = 14f
+                        addTextChangedListener(object : android.text.TextWatcher {
+                            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                                masterDnsAdvanceValues[f.key] = s?.toString().orEmpty()
+                            }
+                            override fun afterTextChanged(s: android.text.Editable?) {}
+                        })
+                    }
+                    box.addView(edit)
+                    LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        addView(caption)
+                        addView(box, belowCaption())
+                    }
                 }
-                row.addView(edit)
             }
         }
-        return row
     }
 
     private fun closeMasterDnsEditor() {
