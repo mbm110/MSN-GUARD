@@ -92,7 +92,9 @@ class MasterDnsStep2Contract(unittest.TestCase):
     def test_dns_page_shape(self):
         # Cards: remark + domain + pills + row menu; empty state with add.
         self.assertIn("rebuildMasterDnsCards()", UI)
-        self.assertIn("showMasterDnsRowMenu", UI)
+        # 3.4.37: the ⋮ text menu became three round icon actions on the card.
+        self.assertIn("masterDnsIconAction(", UI)
+        self.assertIn("confirmDeleteMasterDnsConfig(", UI)
         self.assertIn("selectMasterDnsConfig", UI)
         # Selecting a card selects the transport too — the play button must
         # connect with MasterDNS, not whatever the rail last had.
@@ -106,9 +108,10 @@ class MasterDnsStep2Contract(unittest.TestCase):
         self.assertIn("pasteMasterDnsLink", UI)
         self.assertIn("importMasterDnsResolvers", UI)
         self.assertIn("MASTERDNS_IMPORT_REQUEST", UI)
-        # Per-card ping: UDP DNS probe to the config's first resolver.
-        self.assertIn("dnsPing(", UI)
-        self.assertIn("pingMasterDnsCards()", UI)
+        # 3.4.37: no per-card ping pill. The only latency number is the
+        # connection test in the bottom bar, and it rides the tunnel.
+        self.assertNotIn("pingMasterDnsCards()", UI)
+        self.assertIn("onMasterDnsBarInfoTapped()", UI)
 
     def test_resolver_asset_bundled(self):
         for resolver in ("8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1"):

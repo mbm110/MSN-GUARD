@@ -1,7 +1,7 @@
 # MasterDnsVPN-compatible tuning base — StormDNS engine (3.4.34).
 #
 # The user's DNS-client settings list maps to the StormDNS fork of
-# MasterDnsVPN (github.com/iampedii/StormDNS, feat/whitedns-android-client,
+# MasterDnsVPN (github.com/iampedii/StormDNS @74385bc,
 # MIT): it splits upload/download packet duplication, adds the TX channel,
 # the resolver UDP pool, stream/orphan queue capacities, the DNS fragment
 # store, the ping watchdog, and a separate logs-phase MTU scan. The session

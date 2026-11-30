@@ -21,10 +21,11 @@ class RussianStringsContract(unittest.TestCase):
         keys = [key for key, _ in RUSSIAN_ROWS]
         self.assertEqual(len(keys), len(set(keys)))
         self.assertEqual(set(keys), set(SOURCE_KEYS))
-        # 880 since 3.4.31 (header-toggle step 2): 842 after the pill + the 38
-        # DNS-page/editor/service keys. "DNS" predates the pill. The count pins
-        # accidental deletions, not additions — new strings only ever ADD.
-        self.assertEqual(len(keys), 880)
+        # 899 since 3.4.37 (DNS UI redesign): 880 + the 19 Basic/Advance tab,
+        # validation and connection-test keys. "DNS" predates the pill. The
+        # count pins accidental deletions, not additions — new strings only
+        # ever ADD.
+        self.assertEqual(len(keys), 922)
 
     def test_placeholders_and_russian_copy(self):
         for key, value in RUSSIAN_ROWS:

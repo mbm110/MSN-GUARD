@@ -1,6 +1,7 @@
 """3.4.34: MasterDNS tuning rides the StormDNS fork's schema.
 
-The user's DNS-client settings list (from the WhiteDNS Android client) maps
+The user's DNS-client settings list (captured from a rival client, method
+mined not copied) maps
 to StormDNS's client schema — the MasterDnsVPN fork that splits
 upload/download packet duplication and adds the TX channel, the resolver
 UDP pool, queue capacities, the DNS fragment store, the ping watchdog and a
@@ -89,9 +90,10 @@ assert "LOG_TO_FILE = true" in BASE, \
     "engine no longer writes the resolver cache the fast start reads"
 
 # 6) ordering: identity block, then tuning base, then advanced override
-identity = ENGINE.index('appendLine("STARTUP_MODE = \\"${if (hasFreshResolverCache(root))')
-tuned = ENGINE.index("append(tuningBase)")
-adv = ENGINE.index("append(advanced)")
+identity = ENGINE.index('appendLine("STARTUP_MODE = \\"${if (config.fastMode && hasFreshResolverCache(root))')
+tuned = ENGINE.index("append(mergeTuningBase(tuningBase, advanced))")
+adv = ENGINE.index("append(advanced)", tuned)
+assert "fun mergeTuningBase(" in ENGINE, "duplicate-key guard (mergeTuningBase) is gone"
 assert identity < tuned < adv, "TOML section order broke: identity, tuning, advanced"
 
 # 7) provenance names the StormDNS fork and the pinned commit

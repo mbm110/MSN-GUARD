@@ -1892,9 +1892,6 @@ class MainActivity : Activity() {
                 masterDnsPage?.requestApplyInsets()
             }
             masterDnsPage?.visibility = View.VISIBLE
-            // Resolver RTTs refresh on every entry — a fresh number each time
-            // the page is shown, like the reference's re-probing list.
-            pingMasterDnsCards()
             renderMasterDnsBar()
         } else {
             masterDnsPage?.visibility = View.GONE
@@ -1951,79 +1948,6 @@ class MainActivity : Activity() {
     /** The scroll body of the DNS page; rebuilt when configs change. */
     private var masterDnsCardBody: LinearLayout? = null
 
-    /** Per-card ping results, keyed by config id; not persisted. */
-    private val masterDnsPings = mutableMapOf<String, Long?>()
-    @Volatile private var masterDnsPingInFlight = false
-
-    /**
-     * Measures each config's resolver RTT — the honest per-card latency for
-     * THIS transport: the tunnel's whole data plane rides DNS queries to these
-     * resolvers, so their carrier-side RTT is the number that predicts the
-     * user's experience, unlike other transports where the ping goes through
-     * the tunnel. The app package is excluded from its own TUN, and this probe
-     * runs before any tunnel is up anyway.
-     *
-     * One plain UDP DNS query (A, example.com) to the FIRST resolver of each
-     * config's list, one attempt, 1200ms cap. PingNG's cards show a measured
-     * ms pill; "no ping" while a probe is still outstanding or after a miss.
-     */
-    fun pingMasterDnsCards() {
-        if (masterDnsPingInFlight) return
-        val configs = MasterDnsConfigs.list(this)
-        if (configs.isEmpty()) return
-        masterDnsPingInFlight = true
-        Thread {
-            val results = mutableMapOf<String, Long?>()
-            for (config in configs) {
-                val resolver = config.resolvers.lineSequence()
-                    .map { it.trim() }
-                    .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
-                    ?: continue
-                results[config.id] = dnsPing(resolver)
-            }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                masterDnsPingInFlight = false
-                for ((id, ms) in results) masterDnsPings[id] = ms
-                rebuildMasterDnsCards()
-            }
-        }.apply { isDaemon = true; start() }
-    }
-
-    /** One UDP DNS query to [resolver] ("1.2.3.4" or "1.2.3.4:5353"); RTT ms or null. */
-    private fun dnsPing(resolver: String): Long? = try {
-        val (host, port) = if (resolver.startsWith("[")) {
-            // [2001:db8::1]:53 — v6 literal with optional port
-            val close = resolver.indexOf(']')
-            val h = resolver.substring(1, close)
-            val p = resolver.substringAfterLast(':', "").toIntOrNull() ?: 53
-            h to p
-        } else if (resolver.count { it == ':' } == 1) {
-            resolver.substringBefore(':') to (resolver.substringAfter(':').toIntOrNull() ?: 53)
-        } else {
-            resolver to 53
-        }
-        // Minimal A query for "example.com", one shot, 1200ms cap.
-        val query = byteArrayOf(
-            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            7, 'e'.code.toByte(), 'x'.code.toByte(), 'a'.code.toByte(), 'm'.code.toByte(),
-            'p'.code.toByte(), 'l'.code.toByte(), 'e'.code.toByte(),
-            3, 'c'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
-            0x00, 0x00, 0x01, 0x00, 0x01,
-        )
-        val socket = java.net.DatagramSocket().apply {
-            soTimeout = 1200
-        }
-        val started = android.os.SystemClock.elapsedRealtime()
-        socket.use { s ->
-            s.send(java.net.DatagramPacket(query, query.size, java.net.InetAddress.getByName(host), port))
-            val buf = ByteArray(512)
-            s.receive(java.net.DatagramPacket(buf, buf.size))
-            android.os.SystemClock.elapsedRealtime() - started
-        }
-    } catch (_: Exception) { null }
-
-
     /** Rebuilds the DNS page's card list from storage. */
     private fun rebuildMasterDnsCards() {
         val body = masterDnsCardBody ?: return
@@ -2053,15 +1977,24 @@ class MainActivity : Activity() {
         }
     }
 
-    /** One config card: remark + domain, type pill, ping pill, row menu. */
+    /**
+     * One config card, PingNG-style: name (bold) with three round icon buttons
+     * on the trailing edge, the domain on its own muted line, a MasterDNS tag,
+     * and the selected card gets a bolder fill and border.
+     *
+     * No ping pill here, by design: the only number this transport can show
+     * before a connection is a resolver RTT, not tunnel latency, and it would
+     * go stale the moment the user disconnects. The bottom bar shows the real
+     * connection-test result instead.
+     */
     private fun masterDnsCard(config: MasterDnsConfigs.Config, isActive: Boolean): View {
         val selected = isActive
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(16), dp(14), dp(12), dp(14))
             background = roundedBackground(
-                if (selected) Sculpt.withAlpha(palette.primary, 0.10f) else palette.surface,
-                dp(14),
+                if (selected) Sculpt.withAlpha(palette.primary, 0.16f) else palette.surface,
+                dp(16),
                 if (selected) palette.primary else Sculpt.withAlpha(palette.divider, 0.9f),
                 if (selected) 2 else 1,
             )
@@ -2069,59 +2002,57 @@ class MainActivity : Activity() {
             isFocusable = true
             setOnClickListener { selectMasterDnsConfig(config.id) }
 
-            // Row 1: remark (START) + menu icon (END) — RTL-safe, no LEFT/RIGHT.
+            // Row 1: name (START, bold, white) + three round icon actions (END).
             val titleRow = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            titleRow.addView(label(config.remark.ifBlank { "MasterDNS" }, 15f, palette.ink, TypefaceStyle.MEDIUM).apply {
+            titleRow.addView(label(config.remark.ifBlank { "MasterDNS" }, 16f, palette.ink, TypefaceStyle.MEDIUM).apply {
                 setSingleLine(true)
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            // A plain "⋮" text button — no icon asset dependency.
-            val menuBtn = label("⋮", 20f, palette.faint).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(4), dp(12), dp(4))
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { showMasterDnsRowMenu(config) }
-            }
-            titleRow.addView(menuBtn, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ))
+            titleRow.addView(masterDnsIconAction(R.drawable.ic_share_24dp, Strings.t("Share")) { shareMasterDnsConfig(config) })
+            titleRow.addView(masterDnsIconAction(R.drawable.ic_edit_24dp, Strings.t("Edit")) { editMasterDnsConfig(config) })
+            titleRow.addView(masterDnsIconAction(R.drawable.ic_delete_24dp, Strings.t("Delete")) { confirmDeleteMasterDnsConfig(config) })
             addView(titleRow, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ))
 
-            // Row 2: domain (START) — the only second line, per the request.
-            addView(label(config.domain, 12.5f, palette.muted).apply {
+            // Row 2: the domain, muted, the only secondary line.
+            addView(label(config.domain, 13f, palette.muted).apply {
                 setSingleLine(true)
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(2) })
+            ).apply { topMargin = dp(3) })
 
-            // Row 3: pills — type (blue like the reference) + ping (green).
-            val pillRow = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            pillRow.addView(masterDnsPill("MasterDNS", 0xFF3D8BFF.toInt(), android.graphics.Color.WHITE), LinearLayout.LayoutParams(
+            // Row 3: the transport tag.
+            addView(masterDnsPill("MasterDNS", 0xFF2EC4C0.toInt(), 0xFF06201F.toInt()), LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ))
-            val pingText = when (val ping = masterDnsPings[config.id]) {
-                null -> Strings.t("no ping")
-                else -> "$ping ms"
-            }
-            val pingColor = if (masterDnsPings[config.id] == null) palette.faint else 0xFF3AD07A.toInt()
-            pillRow.addView(masterDnsPill(pingText, pingColor, android.graphics.Color.WHITE), LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = dp(8) })
-            addView(pillRow, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(10) })
         }
     }
+
+    /**
+     * A 30dp round, light-grey icon action (PingNG's compact server action).
+     * The 18dp vector sits centred; the tap target stays at least 30dp.
+     */
+    private fun masterDnsIconAction(iconRes: Int, description: String, onTap: () -> Unit): View =
+        ImageView(this).apply {
+            setImageResource(iconRes)
+            setColorFilter(palette.muted)
+            scaleType = ImageView.ScaleType.CENTER
+            background = roundedBackground(Sculpt.withAlpha(palette.muted, 0.12f), 999, android.graphics.Color.TRANSPARENT)
+            contentDescription = description
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onTap() }
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }.let { icon ->
+            // The 18dp glyph is the 24dp vector with 3dp of padding per side.
+            icon.layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(6) }
+            icon
+        }
 
     /** A small rounded pill with centered text — the reference card's tag style. */
     private fun masterDnsPill(text: String, fill: Int, textColor: Int): TextView =
@@ -2131,20 +2062,13 @@ class MainActivity : Activity() {
             background = roundedBackground(Sculpt.withAlpha(fill, 0.85f), dp(12), fill, 1)
         }
 
-    /** The ⋮ sheet: share / edit / delete. */
-    private fun showMasterDnsRowMenu(config: MasterDnsConfigs.Config) {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        listOf(
-            Strings.t("Share") to { shareMasterDnsConfig(config); },
-            Strings.t("Edit") to { editMasterDnsConfig(config); },
-            Strings.t("Delete") to { deleteMasterDnsConfig(config); },
-        ).forEach { (title, action) ->
-            row.addView(createSettingsButton(title) { action() }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52),
-            ))
-        }
-        android.app.AlertDialog.Builder(this)
-            .setView(row)
+    /** Delete asks first — a config carries a domain and a key the user typed. */
+    private fun confirmDeleteMasterDnsConfig(config: MasterDnsConfigs.Config) {
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(Strings.t("Delete"))
+            .setMessage(config.remark.ifBlank { config.domain })
+            .setNegativeButton(Strings.t("Cancel"), null)
+            .setPositiveButton(Strings.t("Delete")) { _, _ -> deleteMasterDnsConfig(config) }
             .show()
     }
 
@@ -2163,7 +2087,6 @@ class MainActivity : Activity() {
         if ((preferences().getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: "") == config.id) {
             preferences().edit().remove(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG).apply()
         }
-        masterDnsPings.remove(config.id)
         rebuildMasterDnsCards()
     }
 
@@ -2179,52 +2102,135 @@ class MainActivity : Activity() {
     }
 
     /**
-     * The bottom connect bar — the reference's shape: dark rounded bar, a
-     * status line with a red dot when disconnected, a round play button on the
-     * end. The state is SHARED with the main screen: it reads the same
-     * [visualState]/[isTunnelActive] the dial does, and the button routes to
-     * the same [toggleTunnel].
+     * The bottom connect bar. Three faces, one state machine:
+     *   CONNECTED   -> green dot,  "Connected",     stop icon  (+ result line)
+     *   CONNECTING  -> red dot,    "Connecting…",   play icon  (no spin)
+     *   otherwise   -> red dot,    "Not connected", play icon
+     *
+     * "Connected" waits for the real verification gate (beginVerification):
+     * a tunnel that is up but still being proven shows "Connecting…", never
+     * "Not connected", because the user did press connect. The state is the
+     * same [visualState] the MAIN dial reads, and the button routes to the same
+     * [toggleTunnel] — no second connection path.
      */
     private fun buildMasterDnsBottomBar(): View = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(16), dp(10), dp(16), dp(10))
-        background = roundedBackground(palette.surface, dp(18), Sculpt.withAlpha(palette.divider, 0.9f))
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(10), dp(16), dp(12))
+        background = roundedBackground(palette.surface, dp(20), Sculpt.withAlpha(palette.divider, 0.9f))
 
-        val dot = View(this@MainActivity).apply {
-            background = roundedBackground(palette.danger, 999, android.graphics.Color.TRANSPARENT)
+        val row = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        addView(dot, LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(8) })
-        masterDnsBarStatus = label(Strings.t("Not connected"), 13f, palette.muted)
-        addView(masterDnsBarStatus, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        masterDnsBarDot = View(this@MainActivity)
+        row.addView(masterDnsBarDot, LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(10) })
 
-        // The add-config "+" — the reference's import menu collapsed into the
-        // bar. Opens a sheet with the three entry paths.
-        val add = label("+", 20f, palette.ink, TypefaceStyle.MEDIUM).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(2), 0, dp(2))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { showMasterDnsAddSheet() }
+        // Status text and the connection-test line share one column.
+        val column = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+        masterDnsBarStatus = label(Strings.t("Not connected"), 15f, palette.ink, TypefaceStyle.MEDIUM)
+        column.addView(masterDnsBarStatus)
+        masterDnsBarInfo = label("", 12f, palette.muted).apply {
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            visibility = View.GONE
         }
-        addView(add, LinearLayout.LayoutParams(dp(40), ViewGroup.LayoutParams.MATCH_PARENT).apply { marginEnd = dp(6) })
+        column.addView(masterDnsBarInfo, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(2) })
+        // Tapping the status block runs the connection test (only when up).
+        column.setOnClickListener { onMasterDnsBarInfoTapped() }
+        row.addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        val play = label("▶", 18f, palette.primaryContainer, TypefaceStyle.MEDIUM).apply {
-            gravity = Gravity.CENTER
+        // The round play/stop button. Vector icon swapped instantly — no
+        // rotation, no morph, no spinner on connect.
+        masterDnsBarButton = ImageView(this@MainActivity).apply {
+            scaleType = ImageView.ScaleType.CENTER
+            setColorFilter(android.graphics.Color.WHITE)
             background = roundedBackground(palette.primary, 999, android.graphics.Color.TRANSPARENT)
             isClickable = true
             isFocusable = true
+            setPadding(dp(20), dp(20), dp(20), dp(20))
             setOnClickListener { toggleTunnel() }
         }
-        addView(play, LinearLayout.LayoutParams(dp(44), dp(44)))
+        // The add-config "+" stays: manual / share-link / TXT import.
+        val add = label("+", 22f, palette.ink, TypefaceStyle.MEDIUM).apply {
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            contentDescription = Strings.t("Add config")
+            setOnClickListener { showMasterDnsAddSheet() }
+        }
+        row.addView(add, LinearLayout.LayoutParams(dp(36), dp(40)).apply { marginEnd = dp(8) })
+
+        row.addView(masterDnsBarButton, LinearLayout.LayoutParams(dp(64), dp(64)))
+        addView(row, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
     }
 
+    private var masterDnsBarDot: View? = null
     private var masterDnsBarStatus: TextView? = null
+    private var masterDnsBarInfo: TextView? = null
+    private var masterDnsBarButton: ImageView? = null
 
-    /** Repaints the DNS page's status bar from the shared connection state. */
+    /** Last successful connection test: "Connection succeeded in N ms · IP". */
+    @Volatile private var masterDnsLastTest: String? = null
+
+    /**
+     * Repaints the DNS bar from the shared connection state. Called on every
+     * connection state change (see renderStatusLed), so the bar cannot drift
+     * from the MAIN dial.
+     */
     private fun renderMasterDnsBar() {
-        val bar = masterDnsBarStatus ?: return
-        bar.text = if (isTunnelActive()) Strings.t("Connected") else Strings.t("Not connected")
+        val status = masterDnsBarStatus ?: return
+        val dot = masterDnsBarDot ?: return
+        val button = masterDnsBarButton ?: return
+        val info = masterDnsBarInfo ?: return
+
+        val isConnected = visualState == OrbitDialView.State.CONNECTED ||
+            visualState == OrbitDialView.State.DEGRADED
+        val connecting = visualState == OrbitDialView.State.CONNECTING || verifyInFlight
+
+        val (label, dotColor, icon) = when {
+            isConnected && !verifyInFlight -> Triple(Strings.t("Connected"), connected, R.drawable.ic_stop_24dp)
+            connecting -> Triple(Strings.t("Connecting…"), palette.danger, R.drawable.ic_play_24dp)
+            else -> Triple(Strings.t("Not connected"), palette.danger, R.drawable.ic_play_24dp)
+        }
+        status.text = label
+        dot.background = roundedBackground(dotColor, 999, android.graphics.Color.TRANSPARENT)
+        button.setImageResource(icon)
+
+        // The info line is shown only while connected. A stale test result from
+        // a previous session is never displayed once the tunnel is down.
+        if (isConnected && !verifyInFlight) {
+            info.visibility = if (masterDnsLastTest == null) View.GONE else View.VISIBLE
+            info.text = masterDnsLastTest.orEmpty()
+        } else {
+            masterDnsLastTest = null
+            info.visibility = View.GONE
+        }
+    }
+
+    /**
+     * Runs the connection test on tap while connected: one request through the
+     * tunnel via the same [pingAnyEndpoint] the MAIN page uses, then shows the
+     * measured time and the exit IP. Nothing runs while disconnected.
+     */
+    private fun onMasterDnsBarInfoTapped() {
+        if (!(visualState == OrbitDialView.State.CONNECTED || visualState == OrbitDialView.State.DEGRADED)) return
+        if (verifyInFlight) return
+        Thread {
+            val result = pingAnyEndpoint()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                masterDnsLastTest = if (result != null) {
+                    Strings.tf("Connection succeeded in %s ms", result.second.toLong())
+                } else {
+                    Strings.t("Connection failed")
+                }
+                renderMasterDnsBar()
+            }
+        }.apply { isDaemon = true; start() }
     }
 
     /**
@@ -2239,6 +2245,9 @@ class MainActivity : Activity() {
     private fun editMasterDnsConfig(existing: MasterDnsConfigs.Config?, prefillResolvers: String? = null) {
         masterDnsEditorPage?.let(pageHost::removeView)
         masterDnsEditorFields = mutableMapOf()
+        masterDnsAdvanceValues = mutableMapOf()
+        masterDnsMethodValue = existing?.method ?: 3
+        masterDnsEditorExisting = existing
 
         val page = FrameLayout(this).apply {
             setBackgroundColor(CANVAS)
@@ -2250,100 +2259,283 @@ class MainActivity : Activity() {
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(16), dp(24), dp(24))
+            setPadding(dp(20), dp(12), dp(20), dp(24))
         }
+
+        // Header: back + title.
         content.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(createHeaderBackButton { closeMasterDnsEditor() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(createHeaderBackButton { closeMasterDnsEditor() }, LinearLayout.LayoutParams(dp(44), dp(44)))
             addView(label(
                 if (existing == null) Strings.t("Add config") else Strings.t("Edit config"),
-                22f, INK, TypefaceStyle.MEDIUM,
+                20f, INK, TypefaceStyle.MEDIUM,
             ).apply { setPadding(dp(4), 0, 0, 0) })
         })
 
-        fun fieldCard(title: String, description: String, initial: String, hint: String, singleLine: Boolean, key: String, inputType: Int) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(18), dp(15), dp(18), dp(15))
-                background = Sculpt.sculptedBackground(
-                    resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+        // Basic / Advance segmented tabs. Only one body is visible at a time.
+        val basicBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val advanceBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val basicTab = masterDnsTabButton(Strings.t("Basic Setting"))
+        val advanceTab = masterDnsTabButton(Strings.t("Advance Setting"))
+        fun select(basic: Boolean) {
+            basicBody.visibility = if (basic) View.VISIBLE else View.GONE
+            advanceBody.visibility = if (basic) View.GONE else View.VISIBLE
+            masterDnsStyleTab(basicTab, basic)
+            masterDnsStyleTab(advanceTab, !basic)
+        }
+        basicTab.setOnClickListener { select(true) }
+        advanceTab.setOnClickListener { select(false) }
+        content.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = roundedBackground(SURFACE_VARIANT, 14, DIVIDER)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            addView(basicTab, LinearLayout.LayoutParams(0, dp(40), 1f))
+            addView(advanceTab, LinearLayout.LayoutParams(0, dp(40), 1f))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(14) })
+        select(true)
+
+        // ---- Basic tab ----
+        val defaultsResolvers = assets.open("masterdns_client_resolvers.txt")
+            .bufferedReader().use { it.readText() }
+
+        fun field(
+            key: String, title: String, initial: String, hint: String,
+            inputType: Int, multiline: Boolean = false,
+        ) {
+            val til = com.google.android.material.textfield.TextInputLayout(this).apply {
+                this.hint = title
+                boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+                setBoxCornerRadii(dp(12).toFloat(), dp(12).toFloat(), dp(12).toFloat(), dp(12).toFloat())
+                boxStrokeColor = DIVIDER
+                setHintTextColor(android.content.res.ColorStateList.valueOf(MUTED))
+                defaultHintTextColor = android.content.res.ColorStateList.valueOf(MUTED)
             }
-            card.addView(OrbitSectionHeader(this, palette, title))
-            card.addView(label(description, 13f, MUTED), LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(6); bottomMargin = dp(10) })
-            val field = EditText(this).apply {
+            val edit = com.google.android.material.textfield.TextInputEditText(til.context).apply {
                 setText(initial)
                 this.hint = hint
                 setTextColor(INK)
                 setHintTextColor(MUTED)
-                if (singleLine) setSingleLine(true)
                 this.inputType = inputType
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = roundedBackground(SURFACE_VARIANT, 14, DIVIDER)
+                if (multiline) {
+                    minLines = 3
+                    gravity = Gravity.TOP or Gravity.START
+                } else setSingleLine(true)
             }
-            masterDnsEditorFields[key] = field
-            card.addView(field, LinearLayout.LayoutParams(
+            til.addView(edit)
+            masterDnsEditorFields[key] = edit
+            basicBody.addView(til, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ))
-            content.addView(card, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(14) })
+            ).apply { topMargin = dp(12) })
         }
 
-        val defaultsResolvers = assets.open("masterdns_client_resolvers.txt")
+        field("remark", Strings.t("Remark"), existing?.remark ?: "", "My server",
+            InputType.TYPE_CLASS_TEXT)
+        field("domain", Strings.t("Domain"), existing?.domain ?: "", "v.example.com",
+            InputType.TYPE_CLASS_TEXT)
+        field("key", Strings.t("Encryption key"),
+            existing?.let { MasterDnsConfigs.getKey(this, it.id) } ?: "", "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+
+        // Method: a dropdown with the engine's six values, default XOR.
+        val methodLabels = masterDnsMethodLabels()
+        val methodField = android.widget.AutoCompleteTextView(this).apply {
+            setText(methodLabels[masterDnsMethodValue.coerceIn(0, methodLabels.lastIndex)], false)
+            setAdapter(android.widget.ArrayAdapter(this@MainActivity,
+                android.R.layout.simple_list_item_1, methodLabels))
+            inputType = InputType.TYPE_NULL
+            setTextColor(INK)
+            setOnItemClickListener { _, _, pos, _ -> masterDnsMethodValue = pos }
+        }
+        val methodTil = com.google.android.material.textfield.TextInputLayout(this).apply {
+            hint = Strings.t("Method")
+            boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+            setBoxCornerRadii(dp(12).toFloat(), dp(12).toFloat(), dp(12).toFloat(), dp(12).toFloat())
+            boxStrokeColor = DIVIDER
+            defaultHintTextColor = android.content.res.ColorStateList.valueOf(MUTED)
+        }
+        methodTil.addView(methodField)
+        basicBody.addView(methodTil, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(12) })
+
+        // Parallel MTU tests: integer 1..10000, default 50. Owned by Basic.
+        field("mtuParallel", Strings.t("Parallel MTU tests"),
+            (existing?.let { masterDnsAdvanceOf(it)[MasterDnsTuning.MTU_PARALLELISM_KEY] } ?: "50"),
+            "50", InputType.TYPE_CLASS_NUMBER)
+        basicBody.addView(label(
+            Strings.t("More parallel MTU tests can make the first connection faster, but may put pressure on the phone."),
+            12.5f, MUTED,
+        ), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(6) })
+
+        // Fast: a real switch, wired to STARTUP_MODE by MasterDnsEngine.
+        val fastRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        val fastText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fastText.addView(label(Strings.t("Fast mode"), 15f, INK, TypefaceStyle.MEDIUM))
+        fastText.addView(label(
+            Strings.t("On: scan once, then use saved valid resolvers. Off: scan every time."),
+            12.5f, MUTED,
+        ).apply { topMargin = dp(2) })
+        fastRow.addView(fastText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val fastSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+            isChecked = existing?.fastMode ?: true
+            setOnCheckedChangeListener { _, on -> masterDnsFastValue = on }
+        }
+        masterDnsFastValue = fastSwitch.isChecked
+        fastRow.addView(fastSwitch)
+        basicBody.addView(fastRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+
+        // Resolvers: multi-line, prefilled with the bundled default, plus import.
+        field("resolvers", Strings.t("Resolvers"),
+            prefillResolvers ?: existing?.resolvers?.takeIf { it.isNotBlank() } ?: defaultsResolvers,
+            "8.8.8.8", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, multiline = true)
+        basicBody.addView(createSettingsButton(Strings.t("Import DNS resolvers from TXT")) {
+            importMasterDnsResolvers()
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
+
+        // ---- Advance tab (generated from the engine's tuning base) ----
+        val tuningToml = assets.open(MasterDnsTuning.TUNING_BASE_ASSET)
             .bufferedReader().use { it.readText() }
+        val fields = MasterDnsTuning.parse(tuningToml)
+        val userOverrides = existing?.let { masterDnsAdvanceOf(it) } ?: emptyMap()
+        var lastSection = ""
+        for (f in fields) {
+            if (f.section != lastSection) {
+                lastSection = f.section
+                advanceBody.addView(label(f.section.ifBlank { Strings.t("Advance Setting") }, 13f, PRIMARY_TEXT, TypefaceStyle.MEDIUM),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        .apply { topMargin = dp(18) })
+            }
+            val shown = userOverrides[f.key] ?: f.defaultRaw
+            advanceBody.addView(masterDnsAdvanceRow(f, shown), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) })
+        }
+        advanceBody.addView(label(
+            Strings.t("Changes apply on the next connection"), 12.5f, MUTED,
+        ), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(14) })
 
-        fieldCard(
-            Strings.t("Name"), Strings.t("A short label for this config"),
-            existing?.remark ?: "", "My server", singleLine = true, key = "remark",
-            InputType.TYPE_CLASS_TEXT,
-        )
-        fieldCard(
-            Strings.t("Domain"), Strings.t("The tunnel domain delegated to your server (NS record)"),
-            existing?.domain ?: "", "v.example.com", singleLine = true, key = "domain",
-            InputType.TYPE_CLASS_TEXT,
-        )
-        fieldCard(
-            Strings.t("Encryption key"), Strings.t("Must match the server's encrypt_key.txt"),
-            existing?.let { MasterDnsConfigs.getKey(this, it.id) } ?: "",
-            "", singleLine = true, key = "key",
-            InputType.TYPE_CLASS_TEXT,
-        )
-        fieldCard(
-            Strings.t("Method"), Strings.t("Must match the server's DATA_ENCRYPTION_METHOD — default 1 (XOR)"),
-            (existing?.method ?: 1).toString(), "1", singleLine = true, key = "method",
-            InputType.TYPE_CLASS_NUMBER,
-        )
-        fieldCard(
-            Strings.t("Resolvers"), Strings.t("One per line: 8.8.8.8, 1.1.1.1:5353, 192.168.1.0/30, [v6]:53"),
-            prefillResolvers
-                ?: existing?.resolvers?.takeIf { it.isNotBlank() }
-                ?: defaultsResolvers,
-            "8.8.8.8", singleLine = false, key = "resolvers",
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
-        )
-        fieldCard(
-            Strings.t("Advanced TOML"), Strings.t("Optional overrides — identity fields are managed by the app"),
-            existing?.advanced ?: "", "", singleLine = false, key = "advanced",
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
-        )
+        content.addView(basicBody)
+        content.addView(advanceBody)
 
-        // Save
+        // Save: one button for both tabs.
         content.addView(createSettingsButton(Strings.t("Save")) { saveMasterDnsConfig(existing) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(18) })
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(22) })
 
         scroll.addView(content)
         page.addView(scroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         page.setOnApplyWindowInsetsListener { _, insets ->
-            content.setPadding(dp(24), insets.systemWindowInsetTop + dp(16), dp(24), insets.systemWindowInsetBottom + dp(24))
+            content.setPadding(dp(20), insets.systemWindowInsetTop + dp(12), dp(20), insets.systemWindowInsetBottom + dp(24))
             insets
         }
         masterDnsEditorPage = page
         pageHost.addView(page)
         page.requestApplyInsets()
         animatePageOpen(page)
+    }
+
+    /** Values of the advanced TOML stored on a config, keyed by TOML key. */
+    private fun masterDnsAdvanceOf(config: MasterDnsConfigs.Config): Map<String, String> =
+        MasterDnsTuning.overrides(config.advanced)
+
+    /** Edits in progress for the editor; read back by saveMasterDnsConfig. */
+    private var masterDnsAdvanceValues: MutableMap<String, String> = mutableMapOf()
+    private var masterDnsMethodValue: Int = 3
+    private var masterDnsFastValue: Boolean = true
+    private var masterDnsEditorExisting: MasterDnsConfigs.Config? = null
+
+    /** The six DATA_ENCRYPTION_METHOD values, Basic's dropdown source. */
+    private fun masterDnsMethodLabels(): List<String> = listOf(
+        Strings.t("None"), "XOR", "ChaCha20", "AES-128-GCM", "AES-192-GCM", "AES-256-GCM",
+    )
+
+    private fun masterDnsTabButton(title: String): TextView = label(title, 14f, MUTED, TypefaceStyle.MEDIUM).apply {
+        gravity = Gravity.CENTER
+        isClickable = true
+        isFocusable = true
+    }
+
+    private fun masterDnsStyleTab(tab: TextView, active: Boolean) {
+        tab.setTextColor(if (active) INK else MUTED)
+        tab.background = if (active) roundedBackground(palette.primary, 10, android.graphics.Color.TRANSPARENT)
+            else roundedBackground(android.graphics.Color.TRANSPARENT, 10, android.graphics.Color.TRANSPARENT)
+    }
+
+    /**
+     * One Advance row: title + a control chosen by the key's kind. Booleans
+     * become a switch, the two enum keys a dropdown, the rest a number/text
+     * box. The change lands in [masterDnsAdvanceValues]; nothing is written to
+     * the TOML until Save, and invalid input is rejected there.
+     */
+    private fun masterDnsAdvanceRow(f: MasterDnsTuning.Field, shown: String): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        row.addView(label(f.key, 12.5f, INK, TypefaceStyle.MEDIUM))
+        when (f.kind) {
+            MasterDnsTuning.Kind.BOOL -> {
+                val sw = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+                    isChecked = shown.equals("true", ignoreCase = true)
+                    setOnCheckedChangeListener { _, on ->
+                        masterDnsAdvanceValues[f.key] = if (on) "true" else "false"
+                    }
+                }
+                masterDnsAdvanceValues[f.key] = shown
+                row.addView(sw)
+            }
+            MasterDnsTuning.Kind.BALANCING, MasterDnsTuning.Kind.COMPRESSION -> {
+                val options = if (f.kind == MasterDnsTuning.Kind.BALANCING)
+                    MasterDnsTuning.BALANCING_OPTIONS else MasterDnsTuning.COMPRESSION_OPTIONS
+                val labels = options.map { "${it.first} — ${Strings.t(it.second)}" }
+                val current = shown.toIntOrNull()?.let { n -> options.indexOfFirst { it.first == n } } ?: -1
+                masterDnsAdvanceValues[f.key] = shown
+                val dropdown = android.widget.AutoCompleteTextView(this).apply {
+                    setText(labels.getOrElse(current) { shown }, false)
+                    setAdapter(android.widget.ArrayAdapter(this@MainActivity,
+                        android.R.layout.simple_list_item_1, labels))
+                    inputType = InputType.TYPE_NULL
+                    setTextColor(INK)
+                    setOnItemClickListener { _, _, pos, _ ->
+                        masterDnsAdvanceValues[f.key] = options[pos].first.toString()
+                    }
+                }
+                row.addView(dropdown)
+            }
+            else -> {
+                val type = if (f.kind == MasterDnsTuning.Kind.TEXT) InputType.TYPE_CLASS_TEXT
+                    else InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                masterDnsAdvanceValues[f.key] = shown
+                val edit = EditText(this).apply {
+                    setText(shown)
+                    setSingleLine(true)
+                    this.inputType = type
+                    setTextColor(INK)
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    background = roundedBackground(SURFACE_VARIANT, 12, DIVIDER)
+                    addTextChangedListener(object : android.text.TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                        override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                            masterDnsAdvanceValues[f.key] = s?.toString().orEmpty()
+                        }
+                        override fun afterTextChanged(s: android.text.Editable?) {}
+                    })
+                }
+                row.addView(edit)
+            }
+        }
+        return row
     }
 
     private fun closeMasterDnsEditor() {
@@ -2420,44 +2612,64 @@ class MainActivity : Activity() {
         editMasterDnsConfig(null, prefillResolvers = cleaned)
     }
 
+    /**
+     * Validates and stores the editor's state from BOTH tabs.
+     *
+     * The order matters: every check runs before anything is written, so a
+     * rejected save never leaves a half-updated config behind. Inputs the
+     * engine would choke on are refused here rather than at spawn time, where
+     * the failure would only show up as a dead tunnel.
+     */
     private fun saveMasterDnsConfig(existing: MasterDnsConfigs.Config?) {
         val remark = masterDnsEditorFields["remark"]?.text?.toString()?.trim().orEmpty()
         val domain = masterDnsEditorFields["domain"]?.text?.toString()?.trim().orEmpty()
         val key = masterDnsEditorFields["key"]?.text?.toString()?.trim().orEmpty()
-        val method = masterDnsEditorFields["method"]?.text?.toString()?.trim()?.toIntOrNull() ?: 1
         val resolvers = masterDnsEditorFields["resolvers"]?.text?.toString()?.trim().orEmpty()
-        val advanced = masterDnsEditorFields["advanced"]?.text?.toString()?.trim().orEmpty()
+        val mtuText = masterDnsEditorFields["mtuParallel"]?.text?.toString()?.trim().orEmpty()
 
-        if (domain.isEmpty() || domain.any { it.isWhitespace() || it == '"' || it == '\\' }) {
-            toastShort(Strings.t("Enter a valid domain"))
-            return
+        if (remark.isEmpty()) { toastShort(Strings.t("Name is required")); return }
+        if (domain.isEmpty()) { toastShort(Strings.t("Domain is required")); return }
+        if (domain.any { it.isWhitespace() || it == '"' || it == '\\' } || domain.contains('/')) {
+            toastShort(Strings.t("Domain must not contain spaces, quotes or backslashes")); return
         }
-        if (key.isEmpty()) {
-            toastShort(Strings.t("Enter the encryption key"))
-            return
-        }
-        if (method !in 0..5) {
-            toastShort(Strings.t("Method must be 0 to 5"))
-            return
-        }
+        if (key.isEmpty()) { toastShort(Strings.t("Key is required")); return }
+        if (masterDnsMethodValue !in 0..5) { toastShort(Strings.t("Method must be 0 to 5")); return }
         if (resolvers.lineSequence().none { it.trim().isNotEmpty() && !it.trim().startsWith("#") }) {
-            toastShort(Strings.t("Enter at least one resolver"))
+            toastShort(Strings.t("Enter at least one resolver")); return
+        }
+
+        val parallelism = mtuText.toIntOrNull()
+        if (parallelism == null || parallelism !in 1..10000) {
+            toastShort(Strings.t("MTU_TEST_PARALLELISM must be between 1 and 10000")); return
+        }
+
+        // Advance: every non-empty value must render, or nothing is saved.
+        val tuningToml = assets.open(MasterDnsTuning.TUNING_BASE_ASSET)
+            .bufferedReader().use { it.readText() }
+        val fields = MasterDnsTuning.parse(tuningToml)
+        MasterDnsTuning.firstInvalid(fields, masterDnsAdvanceValues)?.let { bad ->
+            toastShort(Strings.tf("Invalid value for %s", bad.key))
             return
         }
+        val advanced = MasterDnsTuning.render(fields, masterDnsAdvanceValues, parallelism)
 
         val config = MasterDnsConfigs.Config(
             id = existing?.id ?: java.util.UUID.randomUUID().toString(),
-            remark = remark.ifBlank { "MasterDNS" },
+            remark = remark,
             domain = domain,
-            method = method,
+            method = masterDnsMethodValue,
             resolvers = resolvers,
             advanced = MasterDnsEngine.filterReserved(advanced),
-            fastMode = existing?.fastMode ?: false,
+            fastMode = masterDnsFastValue,
         )
         MasterDnsConfigs.upsert(this, config)
         MasterDnsConfigs.putKey(this, config.id, key)
+        // A new config becomes the selected one — the user just created it to
+        // connect with it.
+        if (existing == null) selectMasterDnsConfig(config.id)
         closeMasterDnsEditor()
         rebuildMasterDnsCards()
+        toastShort(Strings.t("Saved"))
     }
 
     /** Status LED colour + glow for the header chip. */

@@ -156,8 +156,14 @@ object MasterDnsEngine {
             // full-scan all resolvers ("resolvers"). The engine's
             // BootstrapFromLogs falls back to a full scan by itself when the
             // cache yields nothing, so a stale/empty cache degrades safely.
-            appendLine("STARTUP_MODE = \"${if (hasFreshResolverCache(root)) "logs" else "resolvers"}\"")
-            append(tuningBase)
+            //
+            // 3.4.37: the Fast switch is real. Fast ON is the behavior above.
+            // Fast OFF forces "resolvers", i.e. a full MTU scan on every
+            // connect — that is what its help text promises, and until now the
+            // flag was stored but never read, so the switch lied.
+            appendLine("STARTUP_MODE = \"${if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"}\"")
+            append(mergeTuningBase(tuningBase, advanced))
+            appendLine()
             append(advanced)
         }
         val configFile = File(root, "client_config.toml").apply { writeText(toml) }
@@ -237,6 +243,29 @@ object MasterDnsEngine {
         "SOCKS5_AUTH", "SOCKS5_USER", "SOCKS5_PASS", "LOCAL_DNS_ENABLED",
         "STARTUP_MODE",
     )
+
+    /** True for the keys the app owns — they are never user-editable. */
+    fun isReserved(key: String): Boolean = key in RESERVED_KEYS
+
+    /**
+     * Returns the tuning base with every key the user overrode removed.
+     *
+     * The engine's config parser rejects a TOML that defines one key twice. The
+     * user's Advance block is appended after the base, so an override of a base
+     * key would otherwise make the whole file invalid and the engine would not
+     * start at all. Dropping the base copy keeps exactly one definition per key,
+     * and the user's value is the one that takes effect.
+     */
+    fun mergeTuningBase(base: String, advanced: String): String {
+        val overridden = advanced.lineSequence()
+            .map { it.substringBefore('=').trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .toSet()
+        return base.lineSequence().filter { line ->
+            val name = line.substringBefore('=').trim()
+            name.isEmpty() || line.trimStart().startsWith("#") || name !in overridden
+        }.joinToString("\n")
+    }
 
     /** Drop lines the app owns, so user TOML can never override identity. */
     fun filterReserved(advanced: String): String =

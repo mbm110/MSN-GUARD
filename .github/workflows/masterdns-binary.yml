@@ -16,7 +16,7 @@ name: MasterDNS binary
 #
 # ## Provenance
 #
-# Upstream: iampedii/StormDNS (branch feat/whitedns-android-client) — a fork of
+# Upstream: iampedii/StormDNS @74385bc — a fork of
 # masterking32/MasterDnsVPN, both MIT licensed (see the LICENSE file inside the
 # clone). No source modification: the stock client is used as-is.
 #

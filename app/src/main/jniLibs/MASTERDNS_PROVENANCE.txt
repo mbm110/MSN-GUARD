@@ -1,6 +1,6 @@
 StormDNS client (MIT) — MasterDnsVPN fork
-Source: https://github.com/iampedii/StormDNS (branch feat/whitedns-android-client)
-Pinned commit: 74385bc9854d4f4aab9cb7d78dc8c90de75860bd ("Support WhiteDNS auto tune ranges")
+Source: https://github.com/iampedii/StormDNS @74385bc
+Pinned commit: 74385bc9854d4f4aab9cb7d78dc8c90de75860bd ("stormdns tuning: auto tune ranges")
 Build: .github/workflows/masterdns-binary.yml
 Architectures: arm64-v8a (ELF64/AArch64), armeabi-v7a (ELF32/ARM)
 
@@ -23,4 +23,4 @@ spawned child cannot answer).
 
 Upstream licenses: MIT (full text in the repositories above). MasterDnsVPN
 Copyright (c) 2026 Amin Mahmoudi (MasterkinG32). StormDNS fork by
-nullroute1970 / iampedii, WhiteDNS Android client integration branch.
+nullroute1970 / iampedii, StormDNS Android client fork (MIT).

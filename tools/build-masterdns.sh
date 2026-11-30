@@ -11,7 +11,7 @@ TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-# StormDNS (iampedii fork of MasterDnsVPN, branch feat/whitedns-android-client)
+# StormDNS (iampedii fork of MasterDnsVPN, branch 74385bc)
 # — schema carries the split upload/download duplication, channels, pools and
 # the ping watchdog. See the workflow header for the session-compatibility
 # proof against stock MasterDnsVPN servers.

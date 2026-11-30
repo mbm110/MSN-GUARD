@@ -25,6 +25,9 @@ object MasterDnsConfigs {
     private const val PREF_KEY = "masterdns_configs"
     /** Prefix for each config's encryption key inside SecureStore. */
     private const val KEY_PREFIX = "masterdns_key_"
+    /** Schema marker written by 3.4.37+. Its absence = a pre-3.4.37 entry. */
+    private const val SCHEMA_KEY = "schema"
+    private const val SCHEMA_VERSION = 2
 
     /** Pinging state is not persisted; only the configs themselves are. */
     data class Config(
@@ -62,7 +65,15 @@ object MasterDnsConfigs {
                     method = o.optInt("method", 1),
                     resolvers = o.optString("resolvers"),
                     advanced = o.optString("advanced"),
-                    fastMode = o.optBoolean("fast", false),
+                    // 3.4.37: the Fast switch is now real (the engine reads
+                    // STARTUP_MODE from it). Entries written before this build
+                    // carry "fast" = false ONLY because the old editor hardcoded
+                    // it — the engine ignored the flag and always behaved as
+                    // fast=on. Honoring that stale false would silently turn
+                    // every upgraded config into a full 7000-resolver scan, so
+                    // a schema-less entry migrates to true. From schema 2 on,
+                    // the stored value is the user's actual choice.
+                    fastMode = if (o.has(SCHEMA_KEY)) o.optBoolean("fast", true) else true,
                 ))
             }
             out
@@ -82,6 +93,7 @@ object MasterDnsConfigs {
                 put("resolvers", c.resolvers)
                 put("advanced", c.advanced)
                 put("fast", c.fastMode)
+                put(SCHEMA_KEY, SCHEMA_VERSION)
             })
         }
         storage(context).edit().putString(PREF_KEY, arr.toString()).apply()
