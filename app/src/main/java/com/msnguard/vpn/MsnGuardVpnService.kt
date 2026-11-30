@@ -3784,7 +3784,16 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 startMasterDnsTrafficPolling()
                 startWatchdog()
             } catch (e: Exception) {
+                // 3.4.36 (field log 11): the second connect failed and its
+                // engine output had already scrolled out of the exported
+                // log's window — the failure was undiagnosable from the
+                // device. Snapshot the engine's OWN last lines into
+                // ConnectionLog before teardown so the next field report
+                // names the real refusal instead of an empty tail.
                 ConnectionLog.record("MasterDNS start failed: ${e.message}")
+                MasterDnsEngine.lastEngineLines().forEach {
+                    ConnectionLog.record("MasterDNS: $it")
+                }
                 MasterDnsEngine.stop()
                 failAndStop(e.message ?: "MasterDNS start failed")
             }

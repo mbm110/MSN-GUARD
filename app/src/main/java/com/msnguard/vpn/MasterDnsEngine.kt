@@ -50,15 +50,48 @@ object MasterDnsEngine {
         logLines.joinToString("\n")
     }
 
+    /**
+     * The engine's own last lines, for the service's failure snapshot.
+     *
+     * [MsnGuardVpnService] records these into ConnectionLog when a connect
+     * fails, so the field log names the engine's actual refusal instead of
+     * an empty tail (field log 11: the second connect's evidence had
+     * already scrolled out of the export window). Clamped lines only —
+     * see [record]'s per-line budget.
+     */
+    fun lastEngineLines(count: Int = 8): List<String> = synchronized(logLock) {
+        if (logLines.isEmpty()) emptyList() else logLines.takeLast(count)
+    }
+
     fun clearLog() = synchronized(logLock) { logLines.clear() }
 
     private fun record(line: String) {
-        ConnectionLog.record("MasterDNS: $line")
+        // 3.4.36 (field log 11): the engine's WD_RESOLVERS lines carry the
+        // FULL active pool — measured at 18,000 chars on a 700-resolver
+        // session, eleven of them in one log export. Fed whole into
+        // ConnectionLog they pushed the log screen's render into ANR
+        // territory ("MSN-GUARD isn't responding" whenever the user opened
+        // Log while MasterDNS ran; every other transport was fine because
+        // nothing else emits monster lines). The diagnostic value of a
+        // machine list this size is ~zero — the count matters, the roster
+        // does not — so clamp every engine line to a small budget before it
+        // reaches either buffer. Only MasterDNS output passes through here.
+        val clamped = if (line.length > MAX_LOG_LINE) {
+            line.substring(0, MAX_LOG_LINE) + "…(+" + (line.length - MAX_LOG_LINE) + " chars)"
+        } else line
+        ConnectionLog.record("MasterDNS: $clamped")
         synchronized(logLock) {
-            logLines.addLast(line)
+            logLines.addLast(clamped)
             while (logLines.size > 400) logLines.removeFirst()
         }
     }
+
+    /**
+     * Per-engine-line budget for the bounded log. 2 KB keeps a full resolver
+     * table header readable while the multi-thousand-char pool rosters get
+     * summarized to their head + count. See [record].
+     */
+    internal const val MAX_LOG_LINE = 2_000
 
     /** Stop an in-flight startup immediately (user cancelled the connect). */
     fun cancelStartup() {
