@@ -2453,6 +2453,8 @@ class MainActivity : Activity() {
         masterDnsProfileRefresh = null
         masterDnsAdvanceRebuild = null
         masterDnsProfileDropdown = null
+        rebuildCottenSection = null
+        masterDnsCottenNumberFields.clear()
         masterDnsMethodValue = existing?.method ?: 1
         // An import is the user's own list, so it always opens as Custom.
         masterDnsResolverSource = if (!prefillResolvers.isNullOrBlank()) {
@@ -2580,6 +2582,38 @@ class MainActivity : Activity() {
             basicBody.addView(group(title, box))
             return edit
         }
+
+        // DNS engine (3.4.46): the first field of the Basic tab. Choosing an
+        // engine rebuilds only the section below it, so the form stays open and
+        // nothing typed above is lost. The other engine's settings are kept.
+        masterDnsEngineValue = existing?.engine ?: MasterDnsConfigs.ENGINE_STORM
+        masterDnsCotten = existing?.cotten ?: CottenDnsSettings.DEFAULTS
+        masterDnsCottenNumberFields.clear()
+        val engineLabels = listOf(Strings.t("StormDNS"), Strings.t("CottenDNS"))
+        val engineBox = masterDnsDropdown(
+            engineLabels,
+            MasterDnsConfigs.engines.indexOf(masterDnsEngineValue).coerceAtLeast(0),
+        ) { pos ->
+            val chosen = MasterDnsConfigs.engines.getOrElse(pos) { MasterDnsConfigs.ENGINE_STORM }
+            if (chosen != masterDnsEngineValue) {
+                masterDnsEngineValue = chosen
+                basicBody.post { rebuildCottenSection?.invoke() }
+            }
+        }
+        basicBody.addView(group(Strings.t("DNS engine"), engineBox))
+
+        // Container for the CottenDNS settings: empty for StormDNS, rebuilt in
+        // place when the engine or any Cotten control changes.
+        val cottenHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        basicBody.addView(cottenHost)
+        rebuildCottenSection = {
+            cottenHost.removeAllViews()
+            masterDnsCottenNumberFields.clear()
+            if (masterDnsEngineValue == MasterDnsConfigs.ENGINE_COTTEN) {
+                cottenHost.addView(buildCottenSection(onRebuild = { rebuildCottenSection?.invoke() }))
+            }
+        }
+        rebuildCottenSection?.invoke()
 
         field("remark", Strings.t("Remark"), existing?.remark ?: "", InputType.TYPE_CLASS_TEXT)
         field("domain", Strings.t("Domain"), existing?.domain ?: "", InputType.TYPE_CLASS_TEXT)
@@ -2830,6 +2864,12 @@ class MainActivity : Activity() {
     /** Set while an editor is open: rebuilds the Advance rows from the live values. */
     private var masterDnsAdvanceRebuild: (() -> Unit)? = null
     private var masterDnsProfileDropdown: com.google.android.material.textfield.TextInputLayout? = null
+    /**
+     * Rebuilds the CottenDNS section in place (3.4.46). Set while the editor is
+     * open and cleared with the other editor hooks, because a lambda pointing at
+     * a detached page would leak it.
+     */
+    private var rebuildCottenSection: (() -> Unit)? = null
 
     /** Edits in progress for the editor; read back by saveMasterDnsConfig. */
     private var masterDnsAdvanceValues: MutableMap<String, String> = mutableMapOf()
@@ -2837,6 +2877,313 @@ class MainActivity : Activity() {
     /** Which resolver list the open editor would save (3.4.45). */
     private var masterDnsResolverSource: String = MasterDnsResolvers.DEFAULT_SOURCE
     private var masterDnsFastValue: Boolean = true
+    /** Which engine the open editor would save (3.4.46). */
+    private var masterDnsEngineValue: String = MasterDnsConfigs.ENGINE_STORM
+    /** CottenDNS settings in progress; the section rewrites this as controls move. */
+    private var masterDnsCotten: CottenDnsSettings = CottenDnsSettings.DEFAULTS
+    /** Numeric CottenMax inputs of the open editor, keyed by their settings name. */
+    private val masterDnsCottenNumberFields: MutableMap<String, EditText> = mutableMapOf()
+    /** The range each numeric input must satisfy, so save can reject by name. */
+    private val masterDnsCottenRanges: MutableMap<String, IntRange> = mutableMapOf()
+
+    /**
+     * Bounds for every numeric CottenDNS input, in the engine's own words (see
+     * the Go client's validateCottenMaxClient). The editor draws each range into
+     * its caption and save rejects by name from this same table, so a control
+     * can never advertise a range the validator does not enforce.
+     */
+    private val cottenNumberRanges: Map<String, IntRange> = linkedMapOf(
+        "lowReductionPercent" to 10..90,
+        "failoverAfterMs" to 100..60000,
+        "safeQName" to 64..253,
+        "maxQName" to 64..253,
+        "maxAnswer" to 512..1232,
+        "maxPathWindow" to 1..1024,
+        "maxInflight" to 1..4096,
+        "fecDataShards" to 2..16,
+        "fecParityShards" to 1..4,
+        "sessionIdleMs" to 1000..90000,
+        "holdMs" to 0..1500,
+        "discoverySampleRanges" to 0..4096,
+        "discoveryWant" to 1..4096,
+        "discoveryConcurrency" to 1..64,
+        "discoveryPaceMs" to 1..60000,
+        "dnsPaddingBlockSize" to 0..4096,
+        "backgroundScanParallelism" to 1..100,
+        "resolverDoTPort" to 1..65535,
+        "resolverDoHPort" to 1..65535,
+    )
+
+    /**
+     * Builds the CottenDNS settings (3.4.46). It is a member, not a local, so
+     * the engine dropdown can rebuild it in place. Every control writes into
+     * [masterDnsCotten] and then calls [onRebuild], which redraws the gates
+     * (CottenMax block, rate-limit block) from the new state.
+     */
+    private fun buildCottenSection(onRebuild: () -> Unit): LinearLayout {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun caption(text: String): TextView = label(text, 12f, MUTED, TypefaceStyle.REGULAR)
+        fun group(title: String, control: View): LinearLayout =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(12), 0, 0)
+                addView(caption(title))
+                addView(control, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(4) })
+            }
+        fun outline(): com.google.android.material.textfield.TextInputLayout =
+            com.google.android.material.textfield.TextInputLayout(this).apply {
+                isHintEnabled = false
+                boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+                setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
+                boxStrokeColor = DIVIDER
+            }
+        fun numberInput(key: String, title: String, value: Int): LinearLayout {
+            val range = cottenNumberRanges[key]
+            val box = outline()
+            val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                setText(value.toString())
+                setTextColor(INK)
+                textSize = 14f
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+                setSingleLine(true)
+            }
+            box.addView(edit)
+            masterDnsCottenNumberFields[key] = edit
+            // Clamp-free: the value is validated on save with the range in the hint,
+            // so the user sees exactly what the engine will accept.
+            edit.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                    val n = s?.toString()?.toIntOrNull() ?: return
+                    masterDnsCotten = withCottenNumber(masterDnsCotten, key, n)
+                }
+                override fun afterTextChanged(s: android.text.Editable?) {}
+            })
+            val wrap = group(title, box)
+            if (range != null) {
+                wrap.addView(caption(Strings.tf("Range %s to %s", range.first, range.last)).apply {
+                    setPadding(0, dp(2), 0, 0)
+                })
+            }
+            return wrap
+        }
+        fun dropdown(title: String, labels: List<String>, values: List<String>, current: String,
+                     onPick: (String) -> Unit): LinearLayout {
+            val idx = values.indexOf(current).coerceAtLeast(0)
+            return group(title, masterDnsDropdown(labels, idx) { pos ->
+                onPick(values.getOrElse(pos) { values[0] })
+                // Detach on the next loop pass: the click arrives from the
+                // dropdown popup, and pulling its parent apart inside the
+                // callback is a use-after-detach on the menu view.
+                root.post { onRebuild() }
+            })
+        }
+        fun toggle(title: String, value: Boolean, onPick: (Boolean) -> Unit): LinearLayout {
+            val labels = listOf(Strings.t("Off"), Strings.t("On"))
+            return dropdown(title, labels, listOf("false", "true"), value.toString()) { v ->
+                onPick(v == "true")
+            }
+        }
+        val c = masterDnsCotten
+
+        // --- Mode: the one switch that opens the CottenMax block.
+        root.addView(dropdown(
+            Strings.t("CottenDNS mode"),
+            listOf(Strings.t("Legacy"), Strings.t("CottenMax")),
+            CottenDnsSettings.tunnelModes, c.tunnelMode,
+        ) { v -> masterDnsCotten = masterDnsCotten.copy(tunnelMode = v) })
+
+        // --- Basic CottenDNS fields (labels above the controls, as elsewhere).
+        root.addView(dropdown(
+            Strings.t("Config preset"),
+            listOf(Strings.t("Use the default preset"), Strings.t("Speed"), Strings.t("Survival"),
+                   Strings.t("TCP survival"), Strings.t("Master/Storm compatibility")),
+            CottenDnsSettings.configPresets, c.configPreset,
+        ) { v -> masterDnsCotten = masterDnsCotten.copy(configPreset = v) })
+
+        root.addView(dropdown(
+            Strings.t("Transport"),
+            listOf(Strings.t("Preset"), Strings.t("Auto"), Strings.t("UDP"), Strings.t("TCP"),
+                   Strings.t("DoT"), Strings.t("DoH"), Strings.t("DoH3"), Strings.t("DoQ")),
+            CottenDnsSettings.transportModes, c.transportMode,
+        ) { v -> masterDnsCotten = masterDnsCotten.copy(transportMode = v) })
+
+        root.addView(dropdown(
+            Strings.t("Delivery"),
+            listOf(Strings.t("Preset"), Strings.t("TXT only"), Strings.t("TXT + CNAME"),
+                   Strings.t("TXT + HTTPS"), Strings.t("TXT + AAAA"), Strings.t("All record types")),
+            CottenDnsSettings.deliveryModes, c.deliveryMode,
+        ) { v -> masterDnsCotten = masterDnsCotten.copy(deliveryMode = v) })
+
+        root.addView(dropdown(
+            Strings.t("QNAME shaping"),
+            listOf(Strings.t("Preset"), Strings.t("Off"), Strings.t("Moderate"), Strings.t("Aggressive")),
+            CottenDnsSettings.qnameModes, c.qnameMode,
+        ) { v -> masterDnsCotten = masterDnsCotten.copy(qnameMode = v) })
+
+        root.addView(dropdown(
+            Strings.t("IP mode"),
+            listOf(Strings.t("Preset"), Strings.t("Auto"), Strings.t("IPv4 + IPv6"),
+                   Strings.t("IPv4 only"), Strings.t("IPv6 only")),
+            CottenDnsSettings.ipModes, c.ipMode,
+        ) { v -> masterDnsCotten = masterDnsCotten.copy(ipMode = v) })
+
+        root.addView(dropdown(
+            Strings.t("Query rate limit"),
+            CottenDnsSettings.rateLimits.map { if (it == "off") Strings.t("Off") else it },
+            CottenDnsSettings.rateLimits, c.queryRateLimit,
+        ) { v -> masterDnsCotten = masterDnsCotten.copy(queryRateLimit = v) })
+
+        // Scope only matters when a rate limit is on; hidden otherwise.
+        if (c.queryRateLimit != CottenDnsSettings.RATE_OFF) {
+            root.addView(dropdown(
+                Strings.t("Rate scope"),
+                listOf(Strings.t("Total"), Strings.t("Per resolver"), Strings.t("Per domain")),
+                CottenDnsSettings.rateScopes, c.queryRateScope,
+            ) { v -> masterDnsCotten = masterDnsCotten.copy(queryRateScope = v) })
+        }
+
+        root.addView(dropdown(
+            Strings.t("Timing mask"),
+            listOf(Strings.t("Off"), Strings.t("Light"), Strings.t("Strong")),
+            CottenDnsSettings.timingMasks, c.timingMask,
+        ) { v -> masterDnsCotten = masterDnsCotten.copy(timingMask = v) })
+
+        root.addView(numberInput("backgroundScanParallelism",
+            Strings.t("Background scan parallelism"), c.backgroundScanParallelism))
+
+        root.addView(group(Strings.t("TLS server name"),
+            outline().also { box ->
+                val e = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                    setText(c.resolverTlsServerName); setTextColor(INK); textSize = 14f; setSingleLine(true)
+                    addTextChangedListener(object : android.text.TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {}
+                        override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {
+                            masterDnsCotten = masterDnsCotten.copy(resolverTlsServerName = s?.toString().orEmpty())
+                        }
+                        override fun afterTextChanged(s: android.text.Editable?) {}
+                    })
+                }
+                box.addView(e)
+            }))
+
+        root.addView(group(Strings.t("TLS pin"),
+            outline().also { box ->
+                val e = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                    setText(c.resolverTlsPin); setTextColor(INK); textSize = 14f; setSingleLine(true)
+                    addTextChangedListener(object : android.text.TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {}
+                        override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {
+                            masterDnsCotten = masterDnsCotten.copy(resolverTlsPin = s?.toString().orEmpty())
+                        }
+                        override fun afterTextChanged(s: android.text.Editable?) {}
+                    })
+                }
+                box.addView(e)
+            }))
+
+        root.addView(numberInput("dnsPaddingBlockSize", Strings.t("DNS padding block size"), c.max.dnsPaddingBlockSize))
+
+        // --- CottenMax block: shown only in CottenMax mode and not in the
+        //     Master/Storm compatibility preset (that preset forces legacy shape).
+        if (c.showsMaxOptions) {
+            root.addView(caption(Strings.t("Advanced CottenMax settings")).apply {
+                setPadding(0, dp(16), 0, 0)
+            })
+            root.addView(dropdown(
+                Strings.t("Traffic profile"),
+                listOf(Strings.t("Full"), Strings.t("Low")),
+                CottenMaxOptions.trafficProfileAllowed, c.max.trafficProfile,
+            ) { v -> masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(trafficProfile = v)) })
+            root.addView(numberInput("lowReductionPercent", Strings.t("Low-traffic reduction %"), c.max.lowReductionPercent))
+            root.addView(numberInput("failoverAfterMs", Strings.t("Failover after (ms)"), c.max.failoverAfterMs))
+            root.addView(numberInput("safeQName", Strings.t("Safe QNAME length"), c.max.safeQName))
+            root.addView(numberInput("maxQName", Strings.t("Max QNAME length"), c.max.maxQName))
+            root.addView(numberInput("maxAnswer", Strings.t("Max answer size"), c.max.maxAnswer))
+            root.addView(numberInput("maxPathWindow", Strings.t("Max path window"), c.max.maxPathWindow))
+            root.addView(numberInput("maxInflight", Strings.t("Max in-flight packets"), c.max.maxInflight))
+            root.addView(toggle(Strings.t("Download FEC"), c.max.fecDownloadEnabled) { v ->
+                masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(fecDownloadEnabled = v))
+            })
+            root.addView(numberInput("fecDataShards", Strings.t("FEC data shards"), c.max.fecDataShards))
+            root.addView(numberInput("fecParityShards", Strings.t("FEC parity shards"), c.max.fecParityShards))
+            root.addView(numberInput("sessionIdleMs", Strings.t("Session idle (ms)"), c.max.sessionIdleMs))
+            root.addView(numberInput("holdMs", Strings.t("Hold (ms)"), c.max.holdMs))
+            root.addView(group(Strings.t("Standby domains"),
+                outline().also { box ->
+                    val e = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                        setText(c.max.standbyDomains); setTextColor(INK); textSize = 14f; setSingleLine(true)
+                        addTextChangedListener(object : android.text.TextWatcher {
+                            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {}
+                            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {
+                                masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(standbyDomains = s?.toString().orEmpty()))
+                            }
+                            override fun afterTextChanged(s: android.text.Editable?) {}
+                        })
+                    }
+                    box.addView(e)
+                }))
+            root.addView(toggle(Strings.t("Resolver discovery"), c.max.discoveryEnabled) { v ->
+                masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(discoveryEnabled = v))
+            })
+            root.addView(numberInput("discoverySampleRanges", Strings.t("Discovery sample ranges"), c.max.discoverySampleRanges))
+            root.addView(numberInput("discoveryWant", Strings.t("Discovery resolvers wanted"), c.max.discoveryWant))
+            root.addView(numberInput("discoveryConcurrency", Strings.t("Discovery concurrency"), c.max.discoveryConcurrency))
+            root.addView(numberInput("discoveryPaceMs", Strings.t("Discovery pace (ms)"), c.max.discoveryPaceMs))
+            root.addView(toggle(Strings.t("Label count jitter"), c.max.labelCountJitter) { v ->
+                masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(labelCountJitter = v))
+            })
+            root.addView(toggle(Strings.t("QNAME loss guard"), c.max.qnameLossGuard) { v ->
+                masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(qnameLossGuard = v))
+            })
+            root.addView(toggle(Strings.t("Fall back to DoH from DoH3"), c.max.doh3FallbackToDoh) { v ->
+                masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(doh3FallbackToDoh = v))
+            })
+        }
+
+        // --- Gate hint: CottenMax cannot run with a hard rate budget (engine rule).
+        if (c.hasUnsupportedMaxRateBudget) {
+            root.addView(caption(Strings.t("CottenMax can not run with a hard query rate limit. Set the rate limit to Off or use Legacy.")).apply {
+                setTextColor(ERROR_TEXT)
+                setPadding(0, dp(12), 0, 0)
+            })
+        }
+        return root
+    }
+
+    /** Writes one numeric input back into the settings it belongs to. */
+    private fun withCottenNumber(
+        settings: CottenDnsSettings, key: String, value: Int,
+    ): CottenDnsSettings {
+        if (key == "backgroundScanParallelism") {
+            return settings.copy(backgroundScanParallelism = value)
+        }
+        if (key == "resolverDoTPort") return settings.copy(resolverDoTPort = value)
+        if (key == "resolverDoHPort") return settings.copy(resolverDoHPort = value)
+        val m = settings.max
+        val next = when (key) {
+            "lowReductionPercent" -> m.copy(lowReductionPercent = value)
+            "failoverAfterMs" -> m.copy(failoverAfterMs = value)
+            "safeQName" -> m.copy(safeQName = value)
+            "maxQName" -> m.copy(maxQName = value)
+            "maxAnswer" -> m.copy(maxAnswer = value)
+            "maxPathWindow" -> m.copy(maxPathWindow = value)
+            "maxInflight" -> m.copy(maxInflight = value)
+            "fecDataShards" -> m.copy(fecDataShards = value)
+            "fecParityShards" -> m.copy(fecParityShards = value)
+            "sessionIdleMs" -> m.copy(sessionIdleMs = value)
+            "holdMs" -> m.copy(holdMs = value)
+            "discoverySampleRanges" -> m.copy(discoverySampleRanges = value)
+            "discoveryWant" -> m.copy(discoveryWant = value)
+            "discoveryConcurrency" -> m.copy(discoveryConcurrency = value)
+            "discoveryPaceMs" -> m.copy(discoveryPaceMs = value)
+            "dnsPaddingBlockSize" -> m.copy(dnsPaddingBlockSize = value)
+            else -> return settings
+        }
+        return settings.copy(max = next)
+    }
     private var masterDnsEditorExisting: MasterDnsConfigs.Config? = null
 
     /** The six DATA_ENCRYPTION_METHOD values, Basic's dropdown source. */
@@ -3337,6 +3684,23 @@ class MainActivity : Activity() {
         }
         val advanced = MasterDnsTuning.render(fields, masterDnsAdvanceValues, parallelism)
 
+        // CottenDNS (3.4.46): the engine's own bounds, checked by name before
+        // anything is written. The Storm path above is untouched.
+        val cotten = masterDnsCotten.normalized()
+        if (masterDnsEngineValue == MasterDnsConfigs.ENGINE_COTTEN) {
+            if (cotten.hasUnsupportedMaxRateBudget) {
+                toastShort(Strings.t("CottenMax can not run with a hard query rate limit. Set the rate limit to Off or use Legacy.")); return
+            }
+            for ((key, range) in cottenNumberRanges) {
+                val edit = masterDnsCottenNumberFields[key] ?: continue
+                val n = edit.text?.toString()?.trim()?.toIntOrNull()
+                if (n == null || n !in range) {
+                    toastShort(Strings.tf("Enter a number between %s and %s for %s", range.first, range.last, key))
+                    return
+                }
+            }
+        }
+
         val config = MasterDnsConfigs.Config(
             id = existing?.id ?: java.util.UUID.randomUUID().toString(),
             remark = remark,
@@ -3346,6 +3710,8 @@ class MainActivity : Activity() {
             advanced = MasterDnsEngine.filterReserved(advanced),
             fastMode = masterDnsFastValue,
             resolverSource = source,
+            engine = masterDnsEngineValue,
+            cotten = cotten,
         )
         MasterDnsConfigs.upsert(this, config)
         MasterDnsConfigs.putKey(this, config.id, key)

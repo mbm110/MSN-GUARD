@@ -37,6 +37,8 @@ object MasterDnsEngine {
 
     @Volatile private var process: Process? = null
     @Volatile private var activeId: String? = null
+    /** Engine behind [activeId]; picks the stop grace in [stop]. */
+    @Volatile private var activeEngine: String? = null
     private val cancelled = AtomicBoolean(false)
     /** Log tail for the UI's Log tab; bounded ring. */
     private val logLines = ArrayDeque<String>()
@@ -112,12 +114,23 @@ object MasterDnsEngine {
         require(key.isNotBlank()) { "MasterDNS encryption key is empty" }
         require(config.method in 0..5) { "Invalid MasterDNS method" }
 
-        val binary = File(context.applicationInfo.nativeLibraryDir, "libstormdns.so")
+        // 3.4.46: the engine field picks the binary AND the runtime directory.
+        // Separate roots matter: each engine keeps its own resolver cache, and a
+        // profile that switched engines must not boot from the other one's
+        // proven-resolver log.
+        val engine = config.engine.takeIf { it in MasterDnsConfigs.engines }
+            ?: MasterDnsConfigs.ENGINE_STORM
+        val isCotten = engine == MasterDnsConfigs.ENGINE_COTTEN
+        val binaryName = if (isCotten) "libcottendns_client.so" else "libstormdns.so"
+        val binary = File(context.applicationInfo.nativeLibraryDir, binaryName)
         check(binary.isFile && binary.canExecute()) {
-            "MasterDNS core is missing for this APK ABI (libstormdns.so)"
+            "DNS core is missing for this APK ABI ($binaryName)"
         }
 
-        val root = File(context.filesDir, "masterdns/${config.id}").apply { mkdirs() }
+        val root = File(
+            context.filesDir,
+            if (isCotten) "cottendns/${config.id}" else "masterdns/${config.id}",
+        ).apply { mkdirs() }
 
         // Resolvers: the config's own text when its source is Custom, else the
         // built-in list that source names (3.4.45). A pre-3.4.45 entry with a
@@ -138,7 +151,21 @@ object MasterDnsEngine {
         // child with /dev/null stdin answers only by timing out, delaying
         // every connect. Pin "resolvers" (the stock behavior) as an identity
         // key so neither the base nor user TOML can flip it back.
-        val advanced = filterReserved(config.advanced)
+        // The Cotten block is app-owned: it is rendered from the profile's own
+        // settings, so a stale Advance line naming one of its keys would be a
+        // second definition of the same key — which the engine's TOML parser
+        // rejects outright. Dropping those lines keeps exactly one source of
+        // truth (the editor) and one definition per key.
+        val cottenBlock = if (isCotten) config.cotten.normalized().tomlBlock(config.domain) else ""
+        val cottenKeys = cottenBlock.lineSequence()
+            .map { it.substringBefore('=').trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .toSet()
+        val advanced = filterReserved(config.advanced).let { text ->
+            if (cottenKeys.isEmpty()) text else text.lineSequence()
+                .filter { it.substringBefore('=').trim() !in cottenKeys }
+                .joinToString("\n")
+        }
         val tuningBase = runCatching {
             context.assets.open("masterdns_tuning_base.toml").bufferedReader().use { it.readText() }
         }.getOrDefault("")
@@ -163,13 +190,19 @@ object MasterDnsEngine {
             // connect — that is what its help text promises, and until now the
             // flag was stored but never read, so the switch lied.
             appendLine("STARTUP_MODE = \"${if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"}\"")
-            append(mergeTuningBase(tuningBase, advanced))
+            // The base is filtered against BOTH override sources, so neither a
+            // user line nor a Cotten key can end up defined twice.
+            append(mergeTuningBase(tuningBase, advanced + "\n" + cottenBlock))
             appendLine()
             append(advanced)
+            if (cottenBlock.isNotEmpty()) {
+                appendLine()
+                append(cottenBlock)
+            }
         }
         val configFile = File(root, "client_config.toml").apply { writeText(toml) }
 
-        record("Starting engine: domain=${config.domain}, method=${config.method}")
+        record("Starting engine: ${if (isCotten) "CottenDNS" else "StormDNS"}, domain=${config.domain}, method=${config.method}")
 
         val proc = ProcessBuilder(
             binary.absolutePath,
@@ -182,6 +215,7 @@ object MasterDnsEngine {
         }.start()
         process = proc
         activeId = config.id
+        activeEngine = engine
 
         // Reader thread: mirror output into the bounded log and watch for the
         // session-ready marker.
@@ -229,11 +263,16 @@ object MasterDnsEngine {
     fun stop() {
         process?.let { running ->
             running.destroy()
-            runCatching { running.waitFor(700, TimeUnit.MILLISECONDS) }
+            // The Cotten client flushes its last window on SIGTERM; a longer
+            // grace lets that finish. Storm keeps the shorter stop it shipped
+            // with, so a disconnect stays as quick as it was.
+            val grace = if (activeEngine == MasterDnsConfigs.ENGINE_COTTEN) 1500L else 700L
+            runCatching { running.waitFor(grace, TimeUnit.MILLISECONDS) }
             if (running.isAlive) running.destroyForcibly()
         }
         process = null
         activeId = null
+        activeEngine = null
     }
 
     // ---- TOML helpers ----

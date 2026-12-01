@@ -91,7 +91,7 @@ assert "LOG_TO_FILE = true" in BASE, \
 
 # 6) ordering: identity block, then tuning base, then advanced override
 identity = ENGINE.index('appendLine("STARTUP_MODE = \\"${if (config.fastMode && hasFreshResolverCache(root))')
-tuned = ENGINE.index("append(mergeTuningBase(tuningBase, advanced))")
+tuned = ENGINE.index("append(mergeTuningBase(tuningBase, advanced + \"\\n\" + cottenBlock))")  # 3.4.46: Cotten keys join the override set
 adv = ENGINE.index("append(advanced)", tuned)
 assert "fun mergeTuningBase(" in ENGINE, "duplicate-key guard (mergeTuningBase) is gone"
 assert identity < tuned < adv, "TOML section order broke: identity, tuning, advanced"

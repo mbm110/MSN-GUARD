@@ -1092,7 +1092,7 @@ class SettingProfile(unittest.TestCase):
 
     def test_profile_never_reaches_the_engine(self):
         # The engine still receives only the advanced TOML.
-        self.assertIn("append(mergeTuningBase(tuningBase, advanced))", ENGINE)
+        self.assertIn("append(mergeTuningBase(tuningBase, advanced + \"\\n\" + cottenBlock))", ENGINE)  # 3.4.46
         self.assertIn("append(advanced)", ENGINE)
         self.assertIn("filterReserved(advanced)", UI)
         # The profile is derived, so it is never written into the saved config.
@@ -1164,8 +1164,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 553", GRADLE)
-        self.assertIn('versionName = "3.4.45"', GRADLE)
+        self.assertIn("versionCode = 554", GRADLE)
+        self.assertIn('versionName = "3.4.46"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

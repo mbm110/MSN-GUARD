@@ -27,7 +27,12 @@ object MasterDnsConfigs {
     private const val KEY_PREFIX = "masterdns_key_"
     /** Schema marker written by 3.4.37+. Its absence = a pre-3.4.37 entry. */
     private const val SCHEMA_KEY = "schema"
-    private const val SCHEMA_VERSION = 2
+    /** 3 (3.4.46): entries carry an [Config.engine] and a CottenDNS block. */
+    private const val SCHEMA_VERSION = 3
+
+    const val ENGINE_STORM = "storm"
+    const val ENGINE_COTTEN = "cotten"
+    val engines = listOf(ENGINE_STORM, ENGINE_COTTEN)
 
     /** Pinging state is not persisted; only the configs themselves are. */
     data class Config(
@@ -52,6 +57,15 @@ object MasterDnsConfigs {
         val advanced: String,
         /** PingNG's "Fast mode": reuse the last valid resolver cache. */
         val fastMode: Boolean,
+        /**
+         * Which DNS engine serves this profile (3.4.46): [ENGINE_STORM] or
+         * [ENGINE_COTTEN]. Only this field decides which engine runs; both
+         * settings blocks are always stored, so switching never discards the
+         * other engine's choices.
+         */
+        val engine: String = ENGINE_STORM,
+        /** CottenDNS tuning, kept even while the engine is Storm. */
+        val cotten: CottenDnsSettings = CottenDnsSettings.DEFAULTS,
     )
 
     private fun storage(context: Context) = context.profiled()
@@ -89,6 +103,10 @@ object MasterDnsConfigs {
                     // a schema-less entry migrates to true. From schema 2 on,
                     // the stored value is the user's actual choice.
                     fastMode = if (o.has(SCHEMA_KEY)) o.optBoolean("fast", true) else true,
+                    // 3.4.46: no "engine" means an entry written before the
+                    // CottenDNS engine existed — it is a StormDNS profile.
+                    engine = o.optString("engine").takeIf { it in engines } ?: ENGINE_STORM,
+                    cotten = CottenDnsSettings.fromJson(o.optJSONObject("cotten")),
                 ))
             }
             out
@@ -109,6 +127,8 @@ object MasterDnsConfigs {
                 put("source", c.resolverSource)
                 put("advanced", c.advanced)
                 put("fast", c.fastMode)
+                put("engine", c.engine)
+                put("cotten", c.cotten.toJson())
                 put(SCHEMA_KEY, SCHEMA_VERSION)
             })
         }
@@ -164,8 +184,10 @@ object MasterDnsConfigs {
     fun decodeShareLink(link: String): Config? {
         val text = link.trim()
         return when {
-            text.startsWith("masterdns://", ignoreCase = true) ->
-                decodePlain(text.removePrefix("masterdns://"))
+            text.startsWith(SCHEME_STORM, ignoreCase = true) ->
+                decodePlain(text.removePrefix(SCHEME_STORM))
+            text.startsWith(SCHEME_COTTEN, ignoreCase = true) ->
+                decodePlain(text.removePrefix(SCHEME_COTTEN))
             text.startsWith("PingNG-MasterDNS://", ignoreCase = true) ->
                 decodePingNg(text.removePrefix("PingNG-MasterDNS://"))
             text.startsWith("pmd://", ignoreCase = true) ->
@@ -173,6 +195,10 @@ object MasterDnsConfigs {
             else -> null
         }
     }
+
+    /** Scheme a share link carries: Storm keeps masterdns://, Cotten is cottendns://. */
+    const val SCHEME_STORM = "masterdns://"
+    const val SCHEME_COTTEN = "cottendns://"
 
     fun encodeShareLink(config: Config, key: String): String {
         val json = JSONObject().apply {
@@ -184,12 +210,18 @@ object MasterDnsConfigs {
             // to travel or the recipient would silently land on the default.
             put("source", config.resolverSource)
             put("key", key)
+            // 3.4.46: the engine and its settings travel with the profile. A
+            // Storm link omits the block, so an older app reads it unchanged.
+            if (config.engine == ENGINE_COTTEN) {
+                put("engine", ENGINE_COTTEN)
+                put("cotten", config.cotten.toJson())
+            }
         }
         val b64 = android.util.Base64.encodeToString(
             json.toString().toByteArray(Charsets.UTF_8),
             android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP,
         )
-        return "masterdns://$b64"
+        return (if (config.engine == ENGINE_COTTEN) SCHEME_COTTEN else SCHEME_STORM) + b64
     }
 
     private fun decodePlain(payload: String): Config? = try {
@@ -211,6 +243,8 @@ object MasterDnsConfigs {
             ),
             advanced = "",
             fastMode = json.optBoolean("fast", false),
+            engine = json.optString("engine").takeIf { it in engines } ?: ENGINE_STORM,
+            cotten = CottenDnsSettings.fromJson(json.optJSONObject("cotten")),
         )
     } catch (_: Exception) { null }
 
