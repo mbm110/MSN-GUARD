@@ -562,8 +562,13 @@ class EditorOpensFast(unittest.TestCase):
         self.assertIn("postDelayed({ buildAdvanceChunk() }, PAGE_ANIMATION_MS)", e)
 
     def test_assets_are_read_once(self):
-        self.assertIn("masterDnsDefaultResolvers: String by lazy", UI)
-        self.assertIn("val defaultsResolvers = masterDnsDefaultResolvers", UI)
+        # The ~74-field tuning base is still parsed once and reused.
+        self.assertIn("masterDnsTuningFields: List<MasterDnsTuning.Field> by lazy", UI)
+        # 3.4.45: the resolver list is no longer prefilled into the editor at
+        # all. The engine opens the selected asset at connect time, so nothing
+        # 7629 lines long is ever copied into a view or a preference.
+        self.assertIn("MasterDnsResolvers.read(context, config.resolverSource)", ENGINE)
+        self.assertNotIn("masterDnsDefaultResolvers", UI)
 
 
 class AddMenuReuse(unittest.TestCase):
@@ -1159,8 +1164,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 552", GRADLE)
-        self.assertIn('versionName = "3.4.44"', GRADLE)
+        self.assertIn("versionCode = 553", GRADLE)
+        self.assertIn('versionName = "3.4.45"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

@@ -28,7 +28,8 @@ CONFIGS = (APP / "MasterDnsConfigs.kt").read_text()
 STATUS = (APP / "TunnelStatus.kt").read_text()
 STRINGS = (APP / "Strings.kt").read_text()
 RUSSIAN = (APP / "RussianStrings.kt").read_text()
-ASSETS = (ROOT / "app/src/main/assets/masterdns_client_resolvers.txt").read_text()
+ASSETS_7629 = (ROOT / "app/src/main/assets/resolvers_7629.txt").read_text()
+ASSETS_4785 = (ROOT / "app/src/main/assets/resolvers_4785.txt").read_text()
 
 
 class MasterDnsStep2Contract(unittest.TestCase):
@@ -113,9 +114,14 @@ class MasterDnsStep2Contract(unittest.TestCase):
         self.assertNotIn("pingMasterDnsCards()", UI)
         self.assertIn("onMasterDnsBarInfoTapped()", UI)
 
-    def test_resolver_asset_bundled(self):
-        for resolver in ("8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1"):
-            self.assertIn(resolver, ASSETS)
+    def test_resolver_assets_bundled(self):
+        # 3.4.45: two lists ship, each named for its own line count.
+        self.assertIn("1.0.0.1", ASSETS_7629)
+        self.assertIn("223.5.5.5", ASSETS_7629)
+        self.assertEqual(len(ASSETS_7629.splitlines()), 7629)
+        self.assertEqual(len(ASSETS_4785.splitlines()), 4785)
+        # The old 18-line sample is gone: nothing baked a default into the editor.
+        self.assertFalse((ROOT / "app/src/main/assets/masterdns_client_resolvers.txt").exists())
 
     def test_mtu_method_exists(self):
         self.assertIn("MASTERDNS(KEY_MASTERDNS", (APP / "MtuConfig.kt").read_text())

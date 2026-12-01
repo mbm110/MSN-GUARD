@@ -41,6 +41,13 @@ object MasterDnsConfigs {
         val method: Int,
         /** Resolvers, one per line, in the engine's accepted formats. */
         val resolvers: String,
+        /**
+         * Which list reaches the engine (3.4.45): one of
+         * [MasterDnsResolvers.sources]. When it names a built-in, [resolvers]
+         * is empty by design — the text comes from assets, so a config never
+         * carries a megabyte of copied resolver lines.
+         */
+        val resolverSource: String = MasterDnsResolvers.DEFAULT_SOURCE,
         /** Advanced TOML overrides (reserved keys filtered on save). */
         val advanced: String,
         /** PingNG's "Fast mode": reuse the last valid resolver cache. */
@@ -64,6 +71,14 @@ object MasterDnsConfigs {
                     domain = o.optString("domain"),
                     method = o.optInt("method", 1),
                     resolvers = o.optString("resolvers"),
+                    // 3.4.45: entries written before this field existed have
+                    // no "source". A filled box is their custom text (kept as
+                    // it is); an empty one means they never chose a list, so
+                    // they take the default built-in.
+                    resolverSource = MasterDnsResolvers.normalize(
+                        o.optString("source").takeIf { it.isNotBlank() },
+                        o.optString("resolvers"),
+                    ),
                     advanced = o.optString("advanced"),
                     // 3.4.37: the Fast switch is now real (the engine reads
                     // STARTUP_MODE from it). Entries written before this build
@@ -91,6 +106,7 @@ object MasterDnsConfigs {
                 put("domain", c.domain)
                 put("method", c.method)
                 put("resolvers", c.resolvers)
+                put("source", c.resolverSource)
                 put("advanced", c.advanced)
                 put("fast", c.fastMode)
                 put(SCHEMA_KEY, SCHEMA_VERSION)

@@ -2445,11 +2445,6 @@ class MainActivity : Activity() {
         )
     }
 
-    /** The bundled resolver list, read once instead of on every editor open. */
-    private val masterDnsDefaultResolvers: String by lazy {
-        assets.open("masterdns_client_resolvers.txt").bufferedReader().use { it.readText() }
-    }
-
     private fun editMasterDnsConfig(existing: MasterDnsConfigs.Config?, prefillResolvers: String? = null) {
         masterDnsEditorPage?.let(pageHost::removeView)
         masterDnsEditorFields = mutableMapOf()
@@ -2459,6 +2454,12 @@ class MainActivity : Activity() {
         masterDnsAdvanceRebuild = null
         masterDnsProfileDropdown = null
         masterDnsMethodValue = existing?.method ?: 1
+        // An import is the user's own list, so it always opens as Custom.
+        masterDnsResolverSource = if (!prefillResolvers.isNullOrBlank()) {
+            MasterDnsResolvers.SOURCE_CUSTOM
+        } else {
+            MasterDnsResolvers.normalize(existing?.resolverSource, existing?.resolvers.orEmpty())
+        }
         masterDnsEditorExisting = existing
 
         val page = FrameLayout(this).apply {
@@ -2518,7 +2519,6 @@ class MainActivity : Activity() {
         select(true)
 
         // ---- Basic tab ----
-        val defaultsResolvers = masterDnsDefaultResolvers
 
         /**
          * A caption that always sits ABOVE the box.
@@ -2553,7 +2553,7 @@ class MainActivity : Activity() {
         fun field(
             key: String, title: String, initial: String,
             inputType: Int, multiline: Boolean = false,
-        ) {
+        ): com.google.android.material.textfield.TextInputEditText {
             val box = outline()
             val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
                 setText(initial)
@@ -2578,6 +2578,7 @@ class MainActivity : Activity() {
                 })
             }
             basicBody.addView(group(title, box))
+            return edit
         }
 
         field("remark", Strings.t("Remark"), existing?.remark ?: "", InputType.TYPE_CLASS_TEXT)
@@ -2633,10 +2634,69 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
 
-        // Resolvers: multi-line, prefilled with the bundled default, plus import.
-        field("resolvers", Strings.t("Resolvers"),
-            prefillResolvers ?: existing?.resolvers?.takeIf { it.isNotBlank() } ?: defaultsResolvers,
+        // Resolver source: which list actually reaches the engine. The two
+        // built-ins live in assets and leave the box empty; typing, pasting or
+        // importing flips this to Custom, so exactly one of the two is ever
+        // authoritative. Same dropdown component as Method, chevron included.
+        val resolverSourceLabels = MasterDnsResolvers.sources.map { Strings.t(MasterDnsResolvers.labelKey(it)) }
+        var resolverBox: com.google.android.material.textfield.TextInputLayout? = null
+        var resolverEdit: com.google.android.material.textfield.TextInputEditText? = null
+        var resolverGuard = false
+
+        /** Placeholder inside the empty box names the built-in list it stands for. */
+        fun applyResolverHint() {
+            val edit = resolverEdit ?: return
+            edit.hint = MasterDnsResolvers.hintKey(masterDnsResolverSource)?.let { Strings.t(it) } ?: ""
+            edit.setHintTextColor(MUTED)
+        }
+
+        /** Puts the dropdown label back in step after a text-driven switch. */
+        fun syncResolverLabel() {
+            val index = MasterDnsResolvers.sources.indexOf(masterDnsResolverSource).coerceAtLeast(0)
+            (resolverBox?.getChildAt(0) as? android.widget.AutoCompleteTextView)
+                ?.setText(resolverSourceLabels[index], false)
+        }
+
+        val resolverSourceDropdown = masterDnsDropdown(
+            resolverSourceLabels,
+            MasterDnsResolvers.sources.indexOf(masterDnsResolverSource).coerceAtLeast(0),
+        ) { pos ->
+            masterDnsResolverSource =
+                MasterDnsResolvers.sources.getOrElse(pos) { MasterDnsResolvers.DEFAULT_SOURCE }
+            // Picking a built-in discards whatever the box held: the list it
+            // stands for comes from assets, and keeping both would leave two
+            // answers to the same question.
+            if (MasterDnsResolvers.isBuiltIn(masterDnsResolverSource)) {
+                resolverGuard = true
+                resolverEdit?.setText("")
+                resolverGuard = false
+            }
+            applyResolverHint()
+        }
+        resolverBox = resolverSourceDropdown
+        basicBody.addView(group(Strings.t("Resolver source"), resolverSourceDropdown))
+
+        // Resolvers: multi-line, and empty while a built-in list is selected.
+        val resolverField = field("resolvers", Strings.t("Resolvers"),
+            if (masterDnsResolverSource == MasterDnsResolvers.SOURCE_CUSTOM) {
+                prefillResolvers ?: existing?.resolvers.orEmpty()
+            } else "",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, multiline = true)
+        resolverEdit = resolverField
+        applyResolverHint()
+        resolverField.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                // A programmatic clear (picking a built-in) is not the user typing.
+                if (resolverGuard) return
+                if (s.isNullOrBlank()) return
+                if (masterDnsResolverSource == MasterDnsResolvers.SOURCE_CUSTOM) return
+                masterDnsResolverSource = MasterDnsResolvers.SOURCE_CUSTOM
+                syncResolverLabel()
+                applyResolverHint()
+            }
+        })
         basicBody.addView(createSettingsButton(Strings.t("Import DNS resolvers from TXT")) {
             importMasterDnsResolvers()
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
@@ -2774,6 +2834,8 @@ class MainActivity : Activity() {
     /** Edits in progress for the editor; read back by saveMasterDnsConfig. */
     private var masterDnsAdvanceValues: MutableMap<String, String> = mutableMapOf()
     private var masterDnsMethodValue: Int = 1
+    /** Which resolver list the open editor would save (3.4.45). */
+    private var masterDnsResolverSource: String = MasterDnsResolvers.DEFAULT_SOURCE
     private var masterDnsFastValue: Boolean = true
     private var masterDnsEditorExisting: MasterDnsConfigs.Config? = null
 
@@ -3241,7 +3303,11 @@ class MainActivity : Activity() {
         val remark = masterDnsEditorFields["remark"]?.text?.toString()?.trim().orEmpty()
         val domain = masterDnsEditorFields["domain"]?.text?.toString()?.trim().orEmpty()
         val key = masterDnsEditorFields["key"]?.text?.toString()?.trim().orEmpty()
-        val resolvers = masterDnsEditorFields["resolvers"]?.text?.toString()?.trim().orEmpty()
+        // The box is the whole answer only when the source is Custom; a
+        // built-in list is read from assets by the engine at connect time.
+        val source = masterDnsResolverSource
+        val customResolvers = source == MasterDnsResolvers.SOURCE_CUSTOM
+        val boxResolvers = masterDnsEditorFields["resolvers"]?.text?.toString()?.trim().orEmpty()
         val mtuText = masterDnsEditorFields["mtuParallel"]?.text?.toString()?.trim().orEmpty()
 
         if (remark.isEmpty()) { toastShort(Strings.t("Name is required")); return }
@@ -3251,7 +3317,9 @@ class MainActivity : Activity() {
         }
         if (key.isEmpty()) { toastShort(Strings.t("Key is required")); return }
         if (masterDnsMethodValue !in 0..5) { toastShort(Strings.t("Method must be 0 to 5")); return }
-        if (resolvers.lineSequence().none { it.trim().isNotEmpty() && !it.trim().startsWith("#") }) {
+        if (customResolvers &&
+            boxResolvers.lineSequence().none { it.trim().isNotEmpty() && !it.trim().startsWith("#") }
+        ) {
             toastShort(Strings.t("Enter at least one resolver")); return
         }
 
@@ -3274,9 +3342,10 @@ class MainActivity : Activity() {
             remark = remark,
             domain = domain,
             method = masterDnsMethodValue,
-            resolvers = resolvers,
+            resolvers = if (customResolvers) boxResolvers else "",
             advanced = MasterDnsEngine.filterReserved(advanced),
             fastMode = masterDnsFastValue,
+            resolverSource = source,
         )
         MasterDnsConfigs.upsert(this, config)
         MasterDnsConfigs.putKey(this, config.id, key)

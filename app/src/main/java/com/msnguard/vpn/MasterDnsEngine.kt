@@ -119,10 +119,11 @@ object MasterDnsEngine {
 
         val root = File(context.filesDir, "masterdns/${config.id}").apply { mkdirs() }
 
-        // Resolvers: the config's list, or the bundled default file.
+        // Resolvers: the config's own text when its source is Custom, else the
+        // built-in list that source names (3.4.45). A pre-3.4.45 entry with a
+        // filled box lands on Custom; one with an empty box on the default.
         val resolvers = config.resolvers.takeIf { it.isNotBlank() }
-            ?: context.assets.open("masterdns_client_resolvers.txt")
-                .bufferedReader().use { it.readText() }
+            ?: MasterDnsResolvers.read(context, config.resolverSource)
         require(resolvers.lineSequence().any { it.trim().isNotEmpty() && !it.trim().startsWith("#") }) {
             "MasterDNS needs at least one resolver"
         }
