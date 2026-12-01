@@ -157,6 +157,13 @@ class PerConfigAndMigration(unittest.TestCase):
         self.assertIn("resolverSource = MasterDnsResolvers.normalize(", CONFIGS)
         self.assertIn("MasterDnsResolvers.normalize(existing?.resolverSource, existing?.resolvers.orEmpty())", UI)
 
+    def test_choice_travels_with_a_share_link(self):
+        # A built-in config has no text to send, so the source has to travel too.
+        share = CONFIGS.split("fun encodeShareLink", 1)[1].split("private fun decodePlain", 1)[0]
+        self.assertIn('put("source", config.resolverSource)', share)
+        plain = CONFIGS.split("private fun decodePlain", 1)[1].split("private fun decodePingNg", 1)[0]
+        self.assertIn("MasterDnsResolvers.normalize(", plain)
+
     def test_pre_feature_entries_migrate_by_their_box(self):
         start = RESOLVERS.index("fun normalize(")
         body = code_only(RESOLVERS[start:])

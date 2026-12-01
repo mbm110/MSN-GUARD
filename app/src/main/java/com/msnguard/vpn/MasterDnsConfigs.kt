@@ -180,6 +180,9 @@ object MasterDnsConfigs {
             put("domain", config.domain)
             put("method", config.method)
             put("resolvers", config.resolvers)
+            // 3.4.45: a built-in config carries no text, so the choice itself has
+            // to travel or the recipient would silently land on the default.
+            put("source", config.resolverSource)
             put("key", key)
         }
         val b64 = android.util.Base64.encodeToString(
@@ -202,6 +205,10 @@ object MasterDnsConfigs {
             domain = domain,
             method = json.optInt("method", 1).coerceIn(0, 5),
             resolvers = json.optString("resolvers"),
+            resolverSource = MasterDnsResolvers.normalize(
+                json.optString("source").takeIf { it.isNotBlank() },
+                json.optString("resolvers"),
+            ),
             advanced = "",
             fastMode = json.optBoolean("fast", false),
         )
