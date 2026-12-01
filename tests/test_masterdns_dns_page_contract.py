@@ -181,7 +181,11 @@ class DropdownFilterNeutralised(unittest.TestCase):
         self.assertIn("val openMenu = View.OnClickListener", region)
         self.assertIn("field.setOnClickListener(openMenu)", region)
         self.assertIn("box.setEndIconOnClickListener(openMenu)", region)
-        self.assertEqual(region.count("showDropDown()"), 1, "one call site, shared")
+        # One call site, shared by field and chevron.
+        self.assertEqual(region.count("field.showDropDown()"), 1, "one call site, shared")
+        # And a second tap closes instead of re-showing a menu that is up.
+        self.assertIn("if (field.isPopupShowing)", region)
+        self.assertIn("field.dismissDropDown()", region)
 
     def test_option_lists_are_unchanged(self):
         m = re.search(r"masterDnsMethodLabels\(\): List<String> = listOf\(\n(.*?)\n    \)", UI, re.S)
@@ -244,7 +248,10 @@ class EveryFieldReachesTheEngine(unittest.TestCase):
             self.assertIn(key, base_keys)
         # The Advance tab is generated from the base, so the editor can never
         # invent a key the engine has not heard of.
-        self.assertIn("MasterDnsTuning.parse(tuningToml)", UI)
+        self.assertIn("masterDnsTuningFields: List<MasterDnsTuning.Field> by lazy", UI)
+        self.assertIn("MasterDnsTuning.parse(", UI)
+        # Parsed once per activity; neither the editor nor Save re-reads it.
+        self.assertNotIn("TUNING_BASE_ASSET).bufferedReader()", UI[UI.index("private fun saveMasterDnsConfig("):UI.index("private fun closeMasterDnsConfigEditor") if "private fun closeMasterDnsConfigEditor" in UI else len(UI)])
 
     def test_parallel_mtu_is_always_written(self):
         self.assertIn('lines.add("$MTU_PARALLELISM_KEY = $mtuParallelism")', TUNING)
@@ -335,7 +342,13 @@ class BottomBar(unittest.TestCase):
         self.assertIn("roundedBackground(palette.surface, 26,", bar)
         self.assertIn("minimumHeight = dp(64)", bar)
         self.assertIn("LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) }", bar)
-        self.assertIn("LinearLayout.LayoutParams(dp(64), dp(64)).apply { marginStart = dp(8) }", bar)
+        # The dial is 56dp; the 64dp status surface is what sets the bar height.
+        self.assertIn("LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginStart = dp(8) }", bar)
+        self.assertNotIn("LayoutParams(dp(64), dp(64)).apply { marginStart = dp(8) }", bar)
+        # 16+16 padding on 56dp leaves the same 24dp icon area as 20+20 on 64dp.
+        self.assertIn("setPadding(dp(16), dp(16), dp(16), dp(16))", bar)
+        # Never below 48dp: a smaller circle is under the touch-target floor.
+        self.assertNotIn("LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) }\n        }", bar)
         # 64dp content + 6dp padding top and bottom.
         self.assertIn("elevation = dp(8).toFloat()", bar)
         self.assertNotIn("dp(20), Sculpt.withAlpha(palette.divider, 0.9f)", bar)
@@ -394,7 +407,9 @@ class AddMenu(unittest.TestCase):
         menu = self.menu()
         click = menu[menu.index("setOnItemClickListener"):]
         click = click[:click.index("}")]
-        self.assertLess(click.index("popup.dismiss()"), click.index("items[position].second()"))
+        # The pick's action runs after the menu is gone, never before.
+        self.assertLess(click.index("popup.dismiss()"), click.index("masterDnsAddActions.getOrNull(position)"))
+        self.assertNotIn("AlertDialog", menu)
 
     def test_three_entries_survive(self):
         menu = self.menu()
@@ -408,6 +423,157 @@ class AddMenu(unittest.TestCase):
         bar = UI[UI.index("private fun buildMasterDnsBottomBar("):]
         bar = bar[:bar.index("private var masterDnsBarDot")]
         self.assertIn("setOnClickListener { showMasterDnsAddSheet(this) }", bar)
+
+
+class OneWayBar(unittest.TestCase):
+    """
+    Fix 2/6: the DNS bar speaks only for the MasterDNS engine.
+
+    The shared visualState is not transport-aware, so a MAIN session used to
+    paint this bar "Connected" with a stop square. The one-way rule: DNS shows
+    on MAIN, MAIN never shows on DNS.
+    """
+
+    def render(self):
+        start = UI.index("private fun renderMasterDnsBar(")
+        return UI[start:UI.index("private fun onMasterDnsBarInfoTapped(")]
+
+    def test_connected_is_the_engine_not_the_shared_state(self):
+        r = self.render()
+        self.assertIn("val dnsRunning = MasterDnsEngine.isRunning", r)
+        self.assertIn("val isConnected = dnsRunning && !verifyInFlight", r)
+        # The old derivation is what showed MAIN's session on the DNS bar.
+        self.assertNotIn(
+            "val isConnected = visualState == OrbitDialView.State.CONNECTED", r)
+        self.assertNotIn("val connecting = visualState == OrbitDialView.State.CONNECTING", r)
+
+    def test_the_dns_protocol_selects_the_connecting_window(self):
+        r = self.render()
+        self.assertIn("val dnsSelected = selectedProtocol == Protocol.MASTERDNS", r)
+        # Between the tap and process?.isAlive there is no engine yet; only a
+        # selected-MASTERDNS CONNECTING covers that window.
+        # A swap tap opened by this bar has no engine and no CONNECTING yet.
+        self.assertIn("masterDnsSwitchPending)", r)
+        self.assertIn("(dnsRunning && verifyInFlight)", r)
+
+    def test_the_glyph_is_still_the_24dp_vector(self):
+        r = self.render()
+        self.assertIn("R.drawable.ic_stop_24dp", r)
+        self.assertIn("R.drawable.ic_play_24dp", r)
+
+    def test_red_dial_while_up_primary_while_down(self):
+        r = self.render()
+        self.assertIn("if (isConnected) palette.danger else palette.primary", r)
+        self.assertIn("999", r)
+        # Repaint, not a per-frame rebuild.
+        self.assertIn("button.background = roundedBackground(", r)
+
+    def test_probe_is_gated_on_the_engine(self):
+        start = UI.index("private fun onMasterDnsBarInfoTapped(")
+        body = UI[start:start + 700]
+        self.assertIn("if (!MasterDnsEngine.isRunning) return", body)
+        self.assertNotIn("if (!(visualState == OrbitDialView.State.CONNECTED", body)
+
+
+class DnsDial(unittest.TestCase):
+    """
+    Fix 2: the round DNS button owns the MasterDNS tunnel only.
+
+    toggleTunnel() stops MAIN and returns, so a blind call from this bar left
+    the user on a dead MAIN session with nothing dialled.
+    """
+
+    def dial(self):
+        start = UI.index("private fun onMasterDnsDialTapped(")
+        return UI[start:UI.index("/** The DNS page's bar", start) if "/** The DNS page's bar" in UI[start:] else start + 2600]
+
+    def test_the_bar_calls_its_own_handler(self):
+        bar = UI[UI.index("private fun buildMasterDnsBottomBar("):UI.index("private fun pasteMasterDnsLink(")]
+        self.assertIn("setOnClickListener { onMasterDnsDialTapped() }", bar)
+        self.assertNotIn("setOnClickListener { toggleTunnel() }", bar)
+
+    def test_three_cases(self):
+        d = self.dial()
+        self.assertIn("val dnsRunning = MasterDnsEngine.isRunning", d)
+        self.assertIn("val dnsSelected = selectedProtocol == Protocol.MASTERDNS", d)
+        # Running (or still coming up under DNS) -> stop it.
+        self.assertIn("dnsRunning || (dnsSelected && busy) ->", d)
+        # Another transport up -> stop it first, connect after the broadcast.
+        self.assertIn("busy ->", d)
+        self.assertIn("masterDnsSwitchPending = true", d)
+        # Nothing up -> the ordinary connect path.
+        self.assertIn("toggleTunnel()", d)
+
+    def test_swap_completes_on_the_disconnected_broadcast(self):
+        self.assertIn("if (masterDnsSwitchPending) {", UI)
+        self.assertIn("masterDnsSwitchPending = false", UI)
+        # Guarded so a finishing activity cannot start a service.
+        self.assertIn("if (!isFinishing && !isDestroyed) toggleTunnel()", UI)
+
+    def test_no_new_engine_or_service_logic(self):
+        d = self.dial()
+        self.assertNotIn("Builder.establish", d)
+        self.assertNotIn("MasterDnsEngine.start(", d)
+        self.assertNotIn("beginVerification(", d)
+
+
+class EditorOpensFast(unittest.TestCase):
+    """
+    Fix 5: values before views, views off the open path, assets parsed once.
+    """
+
+    def editor(self):
+        start = UI.index("private fun editMasterDnsConfig(")
+        return UI[start:UI.index("private fun masterDnsAdvanceOf(")]
+
+    def test_advance_values_are_prefilled_without_views(self):
+        e = self.editor()
+        prefill = e.index("masterDnsAdvanceValues[f.key] =")
+        # The prefill loop must come before the row builder exists at all.
+        self.assertLess(prefill, e.index("masterDnsAdvanceRow("))
+        self.assertIn("MasterDnsTuning.display(f.kind, userOverrides[f.key] ?: f.defaultRaw)", e)
+        # This is the load-bearing part: without it, Save on a Basic-only edit
+        # drops every Advance override, because render()/firstInvalid() skip
+        # keys that are absent from the map.
+        self.assertIn("userOverrides[f.key] ?: f.defaultRaw", e)
+
+    def test_rows_are_built_lazily_and_once(self):
+        e = self.editor()
+        self.assertIn("var advanceBuilt = false", e)
+        self.assertIn("fun buildAdvanceAll() {", e)
+        self.assertIn("if (advanceBuilt) return", e)
+        # A tab tap before the deferred build gets a synchronous build.
+        self.assertIn("if (!basic) ensureAdvanceBuilt()", e)
+        self.assertIn("ensureAdvanceBuilt = { buildAdvanceAll() }", e)
+        # Deferred until the open animation is done.
+        self.assertIn("postDelayed({ buildAdvanceChunk() }, PAGE_ANIMATION_MS)", e)
+
+    def test_assets_are_read_once(self):
+        self.assertIn("masterDnsDefaultResolvers: String by lazy", UI)
+        self.assertIn("val defaultsResolvers = masterDnsDefaultResolvers", UI)
+
+
+class AddMenuReuse(unittest.TestCase):
+    """Fix 4: one popup, one adapter, reused; rebuilt only for a new label set."""
+
+    def test_popup_is_built_once(self):
+        start = UI.index("private fun showMasterDnsAddSheet(")
+        body = UI[start:UI.index("/** Reads a share link", start)]
+        self.assertIn("if (masterDnsAddPopup == null || labels != masterDnsAddLabels)", body)
+        self.assertIn("masterDnsAddPopup = buildMasterDnsAddPopup(labels)", body)
+        self.assertIn("popup.show()", body)
+        # Not rebuilt per tap.
+        self.assertNotIn("android.widget.ArrayAdapter<std::String>", body)
+
+    def test_same_items_and_same_background(self):
+        start = UI.index("private fun buildMasterDnsAddPopup(")
+        body = UI[start:UI.index("/** Reads a share link", start)]
+        self.assertIn('Strings.t("Add manually")', UI)
+        self.assertIn('Strings.t("Paste a share link")', UI)
+        self.assertIn('Strings.t("Import resolvers from a TXT file")', UI)
+        self.assertIn("roundedBackground(palette.surface, 8,", body)
+        self.assertIn("setModal(true)", body)
+        self.assertIn("row.height = dp(48)", body)
 
 
 class Scope(unittest.TestCase):

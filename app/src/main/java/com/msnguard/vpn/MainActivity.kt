@@ -507,6 +507,15 @@ class MainActivity : Activity() {
                     } else {
                         showDisconnected()
                     }
+                    // Second half of a transport swap started on the DNS bar.
+                    // The service tears the old transport down before it
+                    // broadcasts, so the ordinary connect path is clear here.
+                    if (masterDnsSwitchPending) {
+                        masterDnsSwitchPending = false
+                        window.decorView.post {
+                            if (!isFinishing && !isDestroyed) toggleTunnel()
+                        }
+                    }
                 }
             }
         }
@@ -2121,7 +2130,8 @@ class MainActivity : Activity() {
     /**
      * The DNS page's bar, shaped like the reference: one row padded 10dp/6dp,
      * a 64dp status surface taking the free width, a 48dp add button and the
-     * 64dp round connect button beside it — not inside it. 64 + 2*6 = 76dp.
+     * 56dp round connect button beside it — not inside it. The surface sets the
+     * height (64 + 2*6 = 76dp), so shrinking the dial does not shrink the bar.
      */
     private fun buildMasterDnsBottomBar(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -2189,10 +2199,12 @@ class MainActivity : Activity() {
             background = roundedBackground(palette.primary, 999, android.graphics.Color.TRANSPARENT)
             isClickable = true
             isFocusable = true
-            setPadding(dp(20), dp(20), dp(20), dp(20))
-            setOnClickListener { toggleTunnel() }
+            // 56dp with 16dp padding leaves the same 24dp icon area the 64dp
+            // circle had, so the glyph inside does not change size.
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setOnClickListener { onMasterDnsDialTapped() }
         }
-        addView(masterDnsBarButton, LinearLayout.LayoutParams(dp(64), dp(64)).apply { marginStart = dp(8) })
+        addView(masterDnsBarButton, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginStart = dp(8) })
     }
 
     private var masterDnsBarDot: View? = null
@@ -2202,6 +2214,49 @@ class MainActivity : Activity() {
 
     /** Last successful connection test: "Connection succeeded in N ms · IP". */
     @Volatile private var masterDnsLastTest: String? = null
+
+    /**
+     * Set when the DNS dial's tap was only the first half of a transport swap:
+     * another tunnel had to stop before MasterDNS could start. The DISCONNECTED
+     * broadcast clears it and runs the connect.
+     */
+    @Volatile private var masterDnsSwitchPending: Boolean = false
+
+    /**
+     * The DNS bar's round button.
+     *
+     * It owns the MasterDNS tunnel only. Calling toggleTunnel() here was wrong:
+     * that function's stop branch disconnects the MAIN session and returns, so
+     * a tap while MAIN was up stopped MAIN and went no further. The three cases
+     * below reuse the existing disconnect and connect paths — no new engine
+     * logic, and the service's currentProtocol still decides what stops.
+     */
+    private fun onMasterDnsDialTapped() {
+        val dnsRunning = MasterDnsEngine.isRunning
+        val dnsSelected = selectedProtocol == Protocol.MASTERDNS
+        val busy = TunnelStatus.isActive() || visualState == OrbitDialView.State.CONNECTING
+        when {
+            // DNS is up, or still coming up under the DNS protocol: stop it.
+            dnsRunning || (dnsSelected && busy) -> {
+                masterDnsSwitchPending = false
+                stopForMasterDnsDial()
+            }
+            // Another transport is up or on its way: stop it, then come back
+            // here on the DISCONNECTED broadcast to connect DNS.
+            busy -> {
+                masterDnsSwitchPending = true
+                stopForMasterDnsDial()
+            }
+            // Nothing is running: the ordinary connect path already dials
+            // whatever the rail says, and picking a DNS card set MASTERDNS.
+            else -> {
+                masterDnsSwitchPending = false
+                toggleTunnel()
+            }
+        }
+    }
+
+    private fun stopForMasterDnsDial() = disconnectTunnelFromUi()
 
     /**
      * Repaints the DNS bar from the shared connection state. Called on every
@@ -2214,18 +2269,43 @@ class MainActivity : Activity() {
         val button = masterDnsBarButton ?: return
         val info = masterDnsBarInfo ?: return
 
-        val isConnected = visualState == OrbitDialView.State.CONNECTED ||
-            visualState == OrbitDialView.State.DEGRADED
-        val connecting = visualState == OrbitDialView.State.CONNECTING || verifyInFlight
+        // This bar speaks for the MasterDNS tunnel and nothing else.
+        //
+        // It used to read the shared visualState, which is not transport-aware:
+        // showConnected paints CONNECTED for whichever transport came up, and
+        // the service sends STATUS_CONNECTED for MasterDNS through the same
+        // channel. So a MAIN session made this bar say "Connected" with a stop
+        // square. The engine process is the only DNS-owned fact, so that is what
+        // it reads now. The relationship is deliberately one-way: DNS shows up
+        // on MAIN (showConnectionProgress / showConnected / beginVerification
+        // are untouched), but MAIN never shows up here.
+        val dnsRunning = MasterDnsEngine.isRunning
+        val dnsSelected = selectedProtocol == Protocol.MASTERDNS
+        val isConnected = dnsRunning && !verifyInFlight
+        // The engine is started by the service after the TUN is up, so between
+        // the tap and process?.isAlive there is a window where dnsRunning is
+        // still false; visualState CONNECTING covers it while DNS is selected.
+        // masterDnsSwitchPending covers the swap window the tap opened: MAIN is
+        // down, the DNS connect has not been issued yet, so neither dnsRunning
+        // nor CONNECTING is true and the bar would flash "Not connected".
+        val connecting = (dnsRunning && verifyInFlight) ||
+            (dnsSelected && (visualState == OrbitDialView.State.CONNECTING || masterDnsSwitchPending))
 
         val (label, dotColor, icon) = when {
-            isConnected && !verifyInFlight -> Triple(Strings.t("Connected"), connected, R.drawable.ic_stop_24dp)
+            isConnected -> Triple(Strings.t("Connected"), connected, R.drawable.ic_stop_24dp)
             connecting -> Triple(Strings.t("Connecting…"), palette.danger, R.drawable.ic_play_24dp)
             else -> Triple(Strings.t("Not connected"), palette.danger, R.drawable.ic_play_24dp)
         }
         status.text = label
         dot.background = statusDot(dotColor)
         button.setImageResource(icon)
+        // Red while it is up — the same danger accent the app already uses for
+        // stop and failure, not the DNS tab's own red. Repaints only on a state
+        // change, so the extra drawable is not a per-frame cost.
+        button.background = roundedBackground(
+            if (isConnected) palette.danger else palette.primary,
+            999, android.graphics.Color.TRANSPARENT,
+        )
 
         // The info line is shown only while connected. A stale test result from
         // a previous session is never displayed once the tunnel is down.
@@ -2244,7 +2324,10 @@ class MainActivity : Activity() {
      * measured time and the exit IP. Nothing runs while disconnected.
      */
     private fun onMasterDnsBarInfoTapped() {
-        if (!(visualState == OrbitDialView.State.CONNECTED || visualState == OrbitDialView.State.DEGRADED)) return
+        // Gated on the engine, like the bar itself: otherwise tapping the DNS
+        // bar while MAIN is up ran the probe through the MAIN tunnel and
+        // reported its result on the DNS bar.
+        if (!MasterDnsEngine.isRunning) return
         if (verifyInFlight) return
         Thread {
             val result = pingAnyEndpoint()
@@ -2268,6 +2351,18 @@ class MainActivity : Activity() {
      */
     private var masterDnsEditorPage: View? = null
     private var masterDnsEditorFields: MutableMap<String, EditText> = mutableMapOf()
+
+    /** The tuning base, parsed once: ~74 fields read and compiled from assets. */
+    private val masterDnsTuningFields: List<MasterDnsTuning.Field> by lazy {
+        MasterDnsTuning.parse(
+            assets.open(MasterDnsTuning.TUNING_BASE_ASSET).bufferedReader().use { it.readText() },
+        )
+    }
+
+    /** The bundled resolver list, read once instead of on every editor open. */
+    private val masterDnsDefaultResolvers: String by lazy {
+        assets.open("masterdns_client_resolvers.txt").bufferedReader().use { it.readText() }
+    }
 
     private fun editMasterDnsConfig(existing: MasterDnsConfigs.Config?, prefillResolvers: String? = null) {
         masterDnsEditorPage?.let(pageHost::removeView)
@@ -2307,11 +2402,16 @@ class MainActivity : Activity() {
         }
         val basicTab = masterDnsTabButton(Strings.t("Basic Setting"))
         val advanceTab = masterDnsTabButton(Strings.t("Advance Setting"))
+        // Filled in once the Advance builder exists further down; a tap that
+        // arrives before the deferred build runs builds the tab synchronously.
+        var ensureAdvanceBuilt: () -> Unit = {}
+
         fun select(basic: Boolean) {
             basicBody.visibility = if (basic) View.VISIBLE else View.GONE
             advanceBody.visibility = if (basic) View.GONE else View.VISIBLE
             masterDnsStyleTab(basicTab, basic)
             masterDnsStyleTab(advanceTab, !basic)
+            if (!basic) ensureAdvanceBuilt()
         }
         basicTab.setOnClickListener { select(true) }
         advanceTab.setOnClickListener { select(false) }
@@ -2328,8 +2428,7 @@ class MainActivity : Activity() {
         select(true)
 
         // ---- Basic tab ----
-        val defaultsResolvers = assets.open("masterdns_client_resolvers.txt")
-            .bufferedReader().use { it.readText() }
+        val defaultsResolvers = masterDnsDefaultResolvers
 
         /**
          * A caption that always sits ABOVE the box.
@@ -2443,34 +2542,82 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
 
         // ---- Advance tab (generated from the engine's tuning base) ----
-        val tuningToml = assets.open(MasterDnsTuning.TUNING_BASE_ASSET)
-            .bufferedReader().use { it.readText() }
-        val fields = MasterDnsTuning.parse(tuningToml)
+        val fields = masterDnsTuningFields
         val userOverrides = existing?.let { masterDnsAdvanceOf(it) } ?: emptyMap()
-        var lastSection = ""
+
+        // Values BEFORE views, and this order is load-bearing.
+        //
+        // saveMasterDnsConfig reads this map; MasterDnsTuning.render() skips a
+        // key that is absent (raw.isEmpty() -> continue) and firstInvalid()
+        // ignores it too. Until now the map only filled up as a side effect of
+        // the eager row builder writing each key, so deferring those rows
+        // without this loop would have made "edit the Remark on Basic and Save"
+        // silently discard every Advance override on the config.
         for (f in fields) {
-            if (f.section != lastSection) {
-                val first = lastSection.isEmpty()
-                lastSection = f.section
-                // Section headers are onSurface white and semi-bold, like the
-                // reference — the turquoise title was invented here.
-                advanceBody.addView(label(
-                    f.section.ifBlank { Strings.t("Advance Setting") }, 14f, INK, TypefaceStyle.MEDIUM,
-                ).apply {
-                    typeface = android.graphics.Typeface.create(
-                        android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-                    setPadding(dp(16), 0, dp(16), 0)
-                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                    .apply { topMargin = if (first) dp(10) else dp(24) })
-            }
-            advanceBody.addView(masterDnsAdvanceRow(f, userOverrides[f.key] ?: f.defaultRaw),
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                    .apply { topMargin = dp(12); marginStart = dp(16); marginEnd = dp(16) })
+            masterDnsAdvanceValues[f.key] =
+                MasterDnsTuning.display(f.kind, userOverrides[f.key] ?: f.defaultRaw)
         }
-        advanceBody.addView(label(
-            Strings.t("Changes apply on the next connection"), 12.5f, MUTED,
-        ), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            .apply { topMargin = dp(14) })
+
+        // ~74 rows is several hundred views. Building them all while the page
+        // is still opening was the visible delay; they are appended in chunks
+        // after the open animation, or in one go if the user gets there first.
+        var advanceBuilt = false
+        var builtUpTo = 0
+        var lastSection = ""
+
+        fun appendAdvanceUpTo(limit: Int) {
+            while (builtUpTo < limit) {
+                val f = fields[builtUpTo]
+                if (f.section != lastSection) {
+                    val first = lastSection.isEmpty()
+                    lastSection = f.section
+                    // Section headers are onSurface white and semi-bold, like the
+                    // reference — the turquoise title was invented here.
+                    advanceBody.addView(label(
+                        f.section.ifBlank { Strings.t("Advance Setting") }, 14f, INK, TypefaceStyle.MEDIUM,
+                    ).apply {
+                        typeface = android.graphics.Typeface.create(
+                            android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                        setPadding(dp(16), 0, dp(16), 0)
+                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        .apply { topMargin = if (first) dp(10) else dp(24) })
+                }
+                advanceBody.addView(masterDnsAdvanceRow(f, userOverrides[f.key] ?: f.defaultRaw),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        .apply { topMargin = dp(12); marginStart = dp(16); marginEnd = dp(16) })
+                builtUpTo++
+            }
+        }
+
+        fun addAdvanceFooter() {
+            advanceBody.addView(label(
+                Strings.t("Changes apply on the next connection"), 12.5f, MUTED,
+            ), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(14) })
+        }
+
+        fun buildAdvanceAll() {
+            if (advanceBuilt) return
+            appendAdvanceUpTo(fields.size)
+            advanceBuilt = true
+            addAdvanceFooter()
+        }
+
+        fun buildAdvanceChunk() {
+            // The editor may have closed while the chunk chain was running.
+            if (advanceBuilt || !advanceBody.isAttachedToWindow) return
+            appendAdvanceUpTo(minOf(builtUpTo + 12, fields.size))
+            if (builtUpTo >= fields.size) {
+                advanceBuilt = true
+                addAdvanceFooter()
+            } else {
+                advanceBody.post { buildAdvanceChunk() }
+            }
+        }
+
+        // A tab tap that lands before the deferred build gets the tab built
+        // synchronously instead of an empty page.
+        ensureAdvanceBuilt = { buildAdvanceAll() }
 
         content.addView(basicBody)
         content.addView(advanceBody)
@@ -2490,6 +2637,9 @@ class MainActivity : Activity() {
         pageHost.addView(page)
         page.requestApplyInsets()
         animatePageOpen(page)
+        // Build the hidden tab once the open animation is over, so the editor
+        // appears at once and that cost lands behind an already-painted page.
+        advanceBody.postDelayed({ buildAdvanceChunk() }, PAGE_ANIMATION_MS)
     }
 
     /** Values of the advanced TOML stored on a config, keyed by TOML key. */
@@ -2611,10 +2761,16 @@ class MainActivity : Activity() {
             }
         }
         box.addView(field)
-        // Field tap and chevron must behave identically: same listener object.
+        // Field tap and chevron must behave identically — including the second
+        // tap. showDropDown() on an already-open menu does nothing, so a second
+        // chevron tap used to leave it up; an open menu now closes instead.
         val openMenu = View.OnClickListener {
-            field.requestFocus()
-            field.showDropDown()
+            if (field.isPopupShowing) {
+                field.dismissDropDown()
+            } else {
+                field.requestFocus()
+                field.showDropDown()
+            }
         }
         field.setOnClickListener(openMenu)
         box.setEndIconOnClickListener(openMenu)
@@ -2745,14 +2901,39 @@ class MainActivity : Activity() {
      * and left the panel up over the page. A ListPopupWindow closes before the
      * action runs, and closes on an outside tap or Back on its own.
      */
+    private var masterDnsAddPopup: android.widget.ListPopupWindow? = null
+    private var masterDnsAddAnchor: View? = null
+    private var masterDnsAddLabels: List<String> = emptyList()
+    private var masterDnsAddActions: List<() -> Unit> = emptyList()
+
     private fun showMasterDnsAddSheet(anchor: View) {
-        val items = listOf(
-            Strings.t("Add manually") to { editMasterDnsConfig(null) },
-            Strings.t("Paste a share link") to { pasteMasterDnsLink() },
-            Strings.t("Import resolvers from a TXT file") to { importMasterDnsResolvers() },
+        masterDnsAddActions = listOf(
+            { editMasterDnsConfig(null) },
+            { pasteMasterDnsLink() },
+            { importMasterDnsResolvers() },
         )
+        val labels = listOf(
+            Strings.t("Add manually"),
+            Strings.t("Paste a share link"),
+            Strings.t("Import resolvers from a TXT file"),
+        )
+        // Built once, reused after that. The first tap paid for the adapter, the
+        // first row inflation, the popup window and its measure/layout; every
+        // later tap only re-anchors and shows. Rebuilt only when the label set
+        // changes (the app can switch fa/zh/ru at runtime), never per tap.
+        if (masterDnsAddPopup == null || labels != masterDnsAddLabels) {
+            masterDnsAddLabels = labels
+            masterDnsAddPopup = buildMasterDnsAddPopup(labels)
+        }
+        val popup = masterDnsAddPopup ?: return
+        masterDnsAddAnchor = anchor
+        popup.setAnchorView(anchor)
+        popup.show()
+    }
+
+    private fun buildMasterDnsAddPopup(labels: List<String>): android.widget.ListPopupWindow {
         val adapter = object : android.widget.ArrayAdapter<String>(
-            this, android.R.layout.simple_list_item_1, items.map { it.first },
+            this, android.R.layout.simple_list_item_1, labels,
         ) {
             override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
                 val row = convertView as? TextView
@@ -2763,13 +2944,12 @@ class MainActivity : Activity() {
                 row.setPadding(dp(16), 0, dp(16), 0)
                 row.setTextColor(palette.ink)
                 row.textSize = 14f
-                row.text = items[position].first
+                row.text = labels.getOrNull(position).orEmpty()
                 return row
             }
         }
         val popup = android.widget.ListPopupWindow(this).apply {
             setAdapter(adapter)
-            setAnchorView(anchor)
             setModal(true)
             setWidth(dp(248))
             setHeight(android.widget.ListPopupWindow.WRAP_CONTENT)
@@ -2779,9 +2959,10 @@ class MainActivity : Activity() {
         popup.setOnItemClickListener { _, _, position, _ ->
             // Close first, then act: the menu must never outlive the pick.
             popup.dismiss()
-            anchor.post { items[position].second() }
+            val action = masterDnsAddActions.getOrNull(position)
+            masterDnsAddAnchor?.post { action?.invoke() }
         }
-        popup.show()
+        return popup
     }
 
     /** Reads a share link from the clipboard; any of the three families. */
@@ -2864,9 +3045,8 @@ class MainActivity : Activity() {
         }
 
         // Advance: every non-empty value must render, or nothing is saved.
-        val tuningToml = assets.open(MasterDnsTuning.TUNING_BASE_ASSET)
-            .bufferedReader().use { it.readText() }
-        val fields = MasterDnsTuning.parse(tuningToml)
+        // Parsed once per activity (masterDnsTuningFields), not re-read here.
+        val fields = masterDnsTuningFields
         MasterDnsTuning.firstInvalid(fields, masterDnsAdvanceValues)?.let { bad ->
             toastShort(Strings.tf("Invalid value for %s", bad.key))
             return
@@ -10334,6 +10514,12 @@ class MainActivity : Activity() {
             .start()
     }
 
+    /** Stop whatever tunnel is up or coming up. The single stop sequence. */
+    private fun disconnectTunnelFromUi() {
+        startService(Intent(this, MsnGuardVpnService::class.java).setAction(MsnGuardVpnService.ACTION_DISCONNECT))
+        showDisconnected(Strings.t("Disconnecting"))
+    }
+
     private fun toggleTunnel() {
         // Cancelling mid-connect must work. Previously this only asked
         // TunnelStatus.isActive(), which is false while Psiphon is still
@@ -10343,8 +10529,7 @@ class MainActivity : Activity() {
         // the UI sat on "Connecting" until the tunnel came up on its own or the
         // user force-stopped the app.
         if (TunnelStatus.isActive() || visualState == OrbitDialView.State.CONNECTING) {
-            startService(Intent(this, MsnGuardVpnService::class.java).setAction(MsnGuardVpnService.ACTION_DISCONNECT))
-            showDisconnected(Strings.t("Disconnecting"))
+            disconnectTunnelFromUi()
             return
         }
 
