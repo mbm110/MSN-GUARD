@@ -25,6 +25,9 @@ SERVICE = (KOTLIN / "MsnGuardVpnService.kt").read_text()
 CONFIGS = (KOTLIN / "MasterDnsConfigs.kt").read_text()
 SOURCE = (KOTLIN / "Strings.kt").read_text()
 RUSSIAN = (KOTLIN / "RussianStrings.kt").read_text()
+PROFILE_SRC = (KOTLIN / "MasterDnsProfiles.kt").read_text()
+ENGINE = (KOTLIN / "MasterDnsEngine.kt").read_text()
+CONFIGS = (KOTLIN / "MasterDnsConfigs.kt").read_text()
 GRADLE = (ROOT / "app/build.gradle.kts").read_text()
 TOML = (ROOT / "app/src/main/assets/masterdns_tuning_base.toml").read_text()
 DRAWABLES = ROOT / "app/src/main/res/drawable"
@@ -699,6 +702,156 @@ class ExitLine(unittest.TestCase):
         self.assertIn('exitNodeCard.render(\n                coreExitIp,', UI)
 
 
+class ExitLineRetries(unittest.TestCase):
+    """
+    Fix (a): the exit line must not stay hidden because a lookup was lost.
+    """
+
+    def test_http_country_is_stored(self):
+        # The HTTP path learns the country; before this it only painted the card
+        # and left coreExitCountry empty, so the DNS line never appeared.
+        seg = UI[UI.index('val (ip, country) = result.getOrElse'):]
+        seg = seg[:seg.index("updateNotificationHealth(ip = ip)") if "updateNotificationHealth(ip = ip)" in seg else 2000]
+        self.assertIn("if (IpFormatter.isRealCountry(country)) coreExitCountry = country", seg)
+        self.assertLess(
+            seg.index("if (IpFormatter.isRealCountry(country)) coreExitCountry = country"),
+            seg.index("renderMasterDnsBar()"),
+            "store before repaint",
+        )
+
+    def test_failed_lookup_is_retried(self):
+        body = UI[UI.index("private fun resolveExitCountry("):]
+        body = body[:body.index("private fun fetchCountryFor(") if "private fun fetchCountryFor(" in body else 2600]
+        self.assertIn("if (country.isNullOrBlank() || !IpFormatter.isRealCountry(country))", body)
+        self.assertIn("countryRetryAttempt < COUNTRY_RETRIES", body)
+        self.assertIn("postDelayed(countryRetryRunnable, COUNTRY_RETRY_DELAY_MS)", body)
+        # Bounded, not an endless loop.
+        self.assertIn("private val COUNTRY_RETRIES = 4", UI)
+
+    def test_retry_uses_the_address_that_is_still_up(self):
+        runnable = UI[UI.index("private val countryRetryRunnable"):]
+        runnable = runnable[:runnable.index("private fun resolveExitCountry(")]
+        self.assertIn("coreExitCountry.isBlank() && coreExitIp.isNotBlank()", runnable)
+        self.assertIn("isTunnelActive()", runnable)
+        self.assertIn("resolveExitCountry(coreExitIp)", runnable)
+
+    def test_rebroadcast_of_the_same_ip_keeps_the_country(self):
+        rx = UI[UI.index("intent.getStringExtra(MsnGuardVpnService.EXTRA_EXIT_IP)"):]
+        rx = rx[:1200]
+        self.assertIn("if (ip != coreExitIp) coreExitCountry = \"\"", rx)
+        # The old unconditional clear is gone.
+        self.assertNotIn("coreExitIp = ip\n                    coreExitCountry = \"\"", rx)
+
+    def test_bar_is_a_retrigger_in_show_home_tab_too(self):
+        tab = UI[UI.index("private fun showHomeTab("):]
+        tab = tab[:tab.index("private fun renderMasterDnsBar(")]
+        self.assertIn("renderMasterDnsBar()", tab)
+        self.assertIn("coreExitCountry.isBlank() && coreExitIp.isNotBlank()", tab)
+        self.assertIn("resolveExitCountry(coreExitIp)", tab)
+
+
+class SettingProfile(unittest.TestCase):
+    """Fix (b): the profile picker above the Advance tab."""
+
+    def profiles(self):
+        # Code only: the file's own doc comment names the keys it must NOT use.
+        return code_only(PROFILE_SRC)
+
+    def test_normal_map_is_exactly_the_22_keys(self):
+        body = self.profiles()
+        pairs = dict(re.findall(r'"([A-Z][A-Z0-9_]*)" to "([^"]+)"', body))
+        # 20 literal keys plus LOG_LEVEL, which points at the shared const.
+        self.assertEqual(len(pairs), 20, "20 literal Advance keys")
+        self.assertIn("MasterDnsTuning.LOG_LEVEL_KEY to \"WARN\"", body)
+        expected = {
+            "MIN_UPLOAD_MTU": "40", "MIN_DOWNLOAD_MTU": "300",
+            "MAX_UPLOAD_MTU": "140", "MAX_DOWNLOAD_MTU": "3000",
+            "MTU_TEST_TIMEOUT_RESOLVERS": "2.5", "MTU_TEST_RETRIES_LOGS": "5",
+            "MTU_TEST_TIMEOUT_LOGS": "2.5", "TUNNEL_PACKET_TIMEOUT_SECONDS": "10.0",
+            "DISPATCHER_IDLE_POLL_INTERVAL_SECONDS": "0.020", "TX_CHANNEL_SIZE": "2048",
+            "RX_CHANNEL_SIZE": "2048", "RESOLVER_UDP_CONNECTION_POOL_SIZE": "64",
+            "STREAM_QUEUE_INITIAL_CAPACITY": "128", "ORPHAN_QUEUE_INITIAL_CAPACITY": "32",
+            "DNS_RESPONSE_FRAGMENT_STORE_CAPACITY": "256",
+            "UPLOAD_PACKET_DUPLICATION_COUNT": "3",
+            "DOWNLOAD_PACKET_DUPLICATION_COUNT": "7",
+            "UPLOAD_COMPRESSION_TYPE": "2", "DOWNLOAD_COMPRESSION_TYPE": "2",
+            "PING_WATCHDOG_TIMEOUT_SECONDS": "300",
+        }
+        self.assertEqual(pairs, expected)
+        # The Basic parallelism key is the 22nd and lives elsewhere.
+        self.assertIn('const val NORMAL_PARALLELISM = "100"', body)
+        self.assertIn('const val FAST_PARALLELISM = "50"', body)
+
+    def test_no_reserved_or_foreign_keys(self):
+        body = self.profiles()
+        for forbidden in ("LISTEN_IP", "LISTEN_PORT", "SOCKS5_AUTH", "LOCAL_DNS_ENABLED",
+                          "HTTP_PROXY", "WARMUP", "KEEPALIVE"):
+            self.assertNotIn(forbidden, body)
+
+    def test_fast_is_the_base_defaults(self):
+        body = self.profiles()
+        # FAST carries no values of its own: it is "every value equals its default".
+        self.assertIn("else field.defaultRaw", body)
+        self.assertIn("fields.all { matches(it, values[it.key], it.defaultRaw) }", body)
+
+    def test_picker_is_first_and_eager(self):
+        editor = UI[UI.index("private fun editMasterDnsConfig("):]
+        editor = editor[:editor.index("private fun masterDnsAdvanceOf(")]
+        self.assertIn("masterDnsProfilePicker(", editor)
+        # Added before the chunked row builder can have produced anything.
+        self.assertLess(
+            editor.index("advanceBody.addView(masterDnsProfilePicker("),
+            editor.index("var advanceBuilt = false"),
+        )
+        self.assertIn('Strings.t("Setting profile")', UI)
+
+    def test_rows_read_live_values_and_rebuild(self):
+        editor = UI[UI.index("private fun editMasterDnsConfig("):]
+        editor = editor[:editor.index("private fun masterDnsAdvanceOf(")]
+        # A rebuild must show the new profile, so rows read the live map.
+        self.assertIn("masterDnsAdvanceRow(f, masterDnsAdvanceValues[f.key] ?: f.defaultRaw)", editor)
+        self.assertNotIn("masterDnsAdvanceRow(f, userOverrides[f.key] ?: f.defaultRaw)", editor)
+        # Rebuild keeps the picker (child 0) and resets the build bookkeeping.
+        self.assertIn("while (advanceBody.childCount > 1) advanceBody.removeViewAt(advanceBody.childCount - 1)", editor)
+        self.assertIn("lastSection = \"\"", editor)
+
+    def test_picking_normal_fills_every_key_and_the_basic_field(self):
+        apply = UI[UI.index("private fun applyMasterDnsProfile("):]
+        apply = apply[:apply.index("private fun refreshMasterDnsProfileLabel(")]
+        self.assertIn("for (f in fields) {", apply)
+        self.assertIn("masterDnsAdvanceValues[f.key] = MasterDnsProfiles.valueFor(kind, f)", apply)
+        # The Basic tab owns parallelism; it is set through its own EditText.
+        self.assertIn('masterDnsEditorFields["mtuParallel"]?.setText(parallelism)', apply)
+        self.assertIn("masterDnsAdvanceRebuild?.invoke()", apply)
+
+    def test_custom_is_shown_but_not_selectable(self):
+        picker = UI[UI.index("private fun masterDnsProfilePicker("):]
+        picker = picker[:picker.index("private fun applyMasterDnsProfile(")]
+        self.assertIn('Strings.t("Custom")', picker)
+        self.assertIn("else -> Unit", picker)
+
+    def test_every_edit_rederives(self):
+        # All four control kinds feed the derive.
+        self.assertGreaterEqual(UI.count("masterDnsProfileRefresh?.invoke()"), 4)
+        self.assertIn("if (key == \"mtuParallel\")", UI)
+        # Derive reads the values, never a stored label.
+        self.assertIn("fun derive(fields: List<MasterDnsTuning.Field>", PROFILE_SRC)
+        self.assertIn("return Kind.CUSTOM", PROFILE_SRC)
+
+    def test_profile_never_reaches_the_engine(self):
+        # The engine still receives only the advanced TOML.
+        self.assertIn("append(mergeTuningBase(tuningBase, advanced))", ENGINE)
+        self.assertIn("append(advanced)", ENGINE)
+        self.assertIn("filterReserved(advanced)", UI)
+        # The profile is derived, so it is never written into the saved config.
+        save = UI[UI.index("private fun saveMasterDnsConfig("):]
+        save = save[:save.index("private fun renderStatusLed(")]
+        self.assertNotIn("settingProfile", save)
+        self.assertNotIn("MasterDnsProfiles", save)
+        # No schema change on the config model.
+        self.assertNotIn("settingProfile", CONFIGS)
+
+
 class SwapSafety(unittest.TestCase):
     """Fix 5b: the pending swap cannot hang the bar or fire stale."""
 
@@ -759,8 +912,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 549", GRADLE)
-        self.assertIn('versionName = "3.4.41"', GRADLE)
+        self.assertIn("versionCode = 550", GRADLE)
+        self.assertIn('versionName = "3.4.42"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

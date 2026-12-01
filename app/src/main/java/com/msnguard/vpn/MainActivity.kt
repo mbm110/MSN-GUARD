@@ -458,8 +458,11 @@ class MainActivity : Activity() {
             // return: in native TUN mode our own HTTP request bypasses the tunnel.
             intent.getStringExtra(MsnGuardVpnService.EXTRA_EXIT_IP)?.let { ip ->
                 if (ip.isNotBlank()) {
+                    // Same address again (a re-report, or the activity was
+                    // recreated) keeps the country already known. Only a
+                    // different address invalidates it.
+                    if (ip != coreExitIp) coreExitCountry = ""
                     coreExitIp = ip
-                    coreExitCountry = ""
                     // The core reports an exit only after the tunnel is stable.
                     // Do not start country work while the dial is still connecting.
                     if (!exitLookupAllowed) return
@@ -1914,6 +1917,15 @@ class MainActivity : Activity() {
             }
             masterDnsPage?.visibility = View.VISIBLE
             renderMasterDnsBar()
+            // Opening the DNS tab must not leave the exit line hidden because a
+            // country lookup was lost while another tab was up. The bar itself
+            // stays pure (no network, no thread); the restart lives here. Only
+            // when the address is known and its country is not.
+            if (MasterDnsEngine.isRunning && !verifyInFlight &&
+                coreExitCountry.isBlank() && coreExitIp.isNotBlank()
+            ) {
+                resolveExitCountry(coreExitIp)
+            }
         } else {
             masterDnsPage?.visibility = View.GONE
         }
@@ -2431,6 +2443,10 @@ class MainActivity : Activity() {
         masterDnsEditorPage?.let(pageHost::removeView)
         masterDnsEditorFields = mutableMapOf()
         masterDnsAdvanceValues = mutableMapOf()
+        // The previous editor's hooks point at a detached page.
+        masterDnsProfileRefresh = null
+        masterDnsAdvanceRebuild = null
+        masterDnsProfileDropdown = null
         masterDnsMethodValue = existing?.method ?: 1
         masterDnsEditorExisting = existing
 
@@ -2540,6 +2556,16 @@ class MainActivity : Activity() {
             }
             box.addView(edit)
             masterDnsEditorFields[key] = edit
+            // Any edit to a Basic field can move the derived profile.
+            if (key == "mtuParallel") {
+                edit.addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                        masterDnsProfileRefresh?.invoke()
+                    }
+                    override fun afterTextChanged(s: android.text.Editable?) {}
+                })
+            }
             basicBody.addView(group(title, box))
         }
 
@@ -2621,6 +2647,17 @@ class MainActivity : Activity() {
                 MasterDnsTuning.display(f.kind, userOverrides[f.key] ?: f.defaultRaw)
         }
 
+        // Profile picker: first thing on the Advance tab, built with the page so
+        // it is there the moment the tab is tapped, before any deferred rows.
+        // Changing it rewrites the values below and rebuilds the rows; the
+        // picker never writes anything at save time.
+        val profileState = masterDnsProfileState(fields, userOverrides)
+        advanceBody.addView(masterDnsProfilePicker(profileState) { kind ->
+            applyMasterDnsProfile(kind, fields)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(10); marginStart = dp(16); marginEnd = dp(16) })
+        masterDnsProfileRefresh = { refreshMasterDnsProfileLabel(fields) }
+
         // ~74 rows is several hundred views. Building them all while the page
         // is still opening was the visible delay; they are appended in chunks
         // after the open animation, or in one go if the user gets there first.
@@ -2645,7 +2682,7 @@ class MainActivity : Activity() {
                     }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                         .apply { topMargin = if (first) dp(10) else dp(24) })
                 }
-                advanceBody.addView(masterDnsAdvanceRow(f, userOverrides[f.key] ?: f.defaultRaw),
+                advanceBody.addView(masterDnsAdvanceRow(f, masterDnsAdvanceValues[f.key] ?: f.defaultRaw),
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                         .apply { topMargin = dp(12); marginStart = dp(16); marginEnd = dp(16) })
                 builtUpTo++
@@ -2681,6 +2718,14 @@ class MainActivity : Activity() {
         // A tab tap that lands before the deferred build gets the tab built
         // synchronously instead of an empty page.
         ensureAdvanceBuilt = { buildAdvanceAll() }
+        masterDnsAdvanceRebuild = {
+            // Keep the picker (child 0); remove the rows and section headers.
+            while (advanceBody.childCount > 1) advanceBody.removeViewAt(advanceBody.childCount - 1)
+            advanceBuilt = false
+            builtUpTo = 0
+            lastSection = ""
+            buildAdvanceAll()
+        }
 
         content.addView(basicBody)
         content.addView(advanceBody)
@@ -2708,6 +2753,12 @@ class MainActivity : Activity() {
     /** Values of the advanced TOML stored on a config, keyed by TOML key. */
     private fun masterDnsAdvanceOf(config: MasterDnsConfigs.Config): Map<String, String> =
         MasterDnsTuning.overrides(config.advanced)
+
+    /** Set while an editor is open: re-derives the picker label after any edit. */
+    private var masterDnsProfileRefresh: (() -> Unit)? = null
+    /** Set while an editor is open: rebuilds the Advance rows from the live values. */
+    private var masterDnsAdvanceRebuild: (() -> Unit)? = null
+    private var masterDnsProfileDropdown: com.google.android.material.textfield.TextInputLayout? = null
 
     /** Edits in progress for the editor; read back by saveMasterDnsConfig. */
     private var masterDnsAdvanceValues: MutableMap<String, String> = mutableMapOf()
@@ -2834,6 +2885,100 @@ class MainActivity : Activity() {
     }
 
     /**
+     * The values the editor would save right now, as one read model: every
+     * Advance field's current text or control value, and the Basic parallelism.
+     */
+    private fun masterDnsProfileValues(): Pair<Map<String, String>, String> {
+        // "mtuParallel" is the editor's field key for MTU_TEST_PARALLELISM_RESOLVERS.
+        val parallelism = masterDnsEditorFields["mtuParallel"]
+            ?.text?.toString()?.trim().orEmpty()
+        return masterDnsAdvanceValues.toMap() to parallelism
+    }
+
+    /**
+     * Initial picker state: what the stored config is on, derived from its own
+     * overrides. A new config has none, so it derives as FAST.
+     */
+    private fun masterDnsProfileState(
+        fields: List<MasterDnsTuning.Field>,
+        userOverrides: Map<String, String>,
+    ): MasterDnsProfiles.Kind = MasterDnsProfiles.derive(
+        fields,
+        fields.associate { f -> f.key to (userOverrides[f.key] ?: f.defaultRaw) },
+        // render() always writes the parallelism key, so a config that has one
+        // carries it in its overrides; a new config has none and is FAST.
+        userOverrides[MasterDnsProfiles.PARALLELISM_KEY] ?: MasterDnsProfiles.FAST_PARALLELISM,
+    )
+
+    /**
+     * The profile picker row. It reuses the shared dropdown delegate, and it
+     * shows the derived profile; CUSTOM is listed but not selectable.
+     */
+    private fun masterDnsProfilePicker(
+        initial: MasterDnsProfiles.Kind,
+        onPick: (MasterDnsProfiles.Kind) -> Unit,
+    ): View {
+        // Custom is a state, not a choice: it is listed so a hand-edited config
+        // can say what it is, and picking it does nothing.
+        val labels = listOf(
+            Strings.t("Fast — high speed, high data usage"),
+            Strings.t("Balanced — normal data usage, moderate speed"),
+            Strings.t("Custom"),
+        )
+        val index = when (initial) {
+            MasterDnsProfiles.Kind.NORMAL -> 1
+            MasterDnsProfiles.Kind.CUSTOM -> 2
+            MasterDnsProfiles.Kind.FAST -> 0
+        }
+        val box = masterDnsDropdown(labels, index) { pos ->
+            when (pos) {
+                0 -> onPick(MasterDnsProfiles.Kind.FAST)
+                1 -> onPick(MasterDnsProfiles.Kind.NORMAL)
+                else -> Unit
+            }
+        }
+        masterDnsProfileDropdown = box
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label(Strings.t("Setting profile"), 12f, MUTED, TypefaceStyle.REGULAR))
+            addView(box, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(4) })
+        }
+    }
+
+    /**
+     * Writes a profile into the editor's live state, then rebuilds the Advance
+     * rows from it. Only the profile's own keys change; the parallelism field is
+     * set through its EditText so the Basic tab shows it too.
+     */
+    private fun applyMasterDnsProfile(kind: MasterDnsProfiles.Kind, fields: List<MasterDnsTuning.Field>) {
+        if (kind == MasterDnsProfiles.Kind.CUSTOM) return
+        for (f in fields) {
+            masterDnsAdvanceValues[f.key] = MasterDnsProfiles.valueFor(kind, f)
+        }
+        val parallelism = if (kind == MasterDnsProfiles.Kind.NORMAL) MasterDnsProfiles.NORMAL_PARALLELISM
+        else MasterDnsProfiles.FAST_PARALLELISM
+        // The Basic tab owns this key, so it is set through its own field.
+        masterDnsEditorFields["mtuParallel"]?.setText(parallelism)
+        masterDnsAdvanceRebuild?.invoke()
+        refreshMasterDnsProfileLabel(fields)
+    }
+
+    /** Re-derives the label from the live values; called after every edit. */
+    private fun refreshMasterDnsProfileLabel(fields: List<MasterDnsTuning.Field>) {
+        val (values, parallelism) = masterDnsProfileValues()
+        val kind = MasterDnsProfiles.derive(fields, values, parallelism)
+        val box = masterDnsProfileDropdown ?: return
+        val shown = when (kind) {
+            MasterDnsProfiles.Kind.FAST -> Strings.t("Fast — high speed, high data usage")
+            MasterDnsProfiles.Kind.NORMAL -> Strings.t("Balanced — normal data usage, moderate speed")
+            MasterDnsProfiles.Kind.CUSTOM -> Strings.t("Custom")
+        }
+        (box.editText as? android.widget.AutoCompleteTextView)?.setText(shown, false)
+    }
+
+    /**
      * One Advance row: title + a control chosen by the key's kind. Booleans
      * become a switch, the two enum keys a dropdown, the rest a number/text
      * box. The change lands in [masterDnsAdvanceValues]; nothing is written to
@@ -2862,6 +3007,7 @@ class MainActivity : Activity() {
                     )
                     setOnCheckedChangeListener { _, on ->
                         masterDnsAdvanceValues[f.key] = if (on) "true" else "false"
+                        masterDnsProfileRefresh?.invoke()
                     }
                 }
                 com.google.android.material.textfield.TextInputLayout(this).apply {
@@ -2891,6 +3037,7 @@ class MainActivity : Activity() {
                     addView(caption)
                     addView(masterDnsDropdown(labels, current) { pos ->
                         masterDnsAdvanceValues[f.key] = options[pos].first.toString()
+                        masterDnsProfileRefresh?.invoke()
                     }, belowCaption())
                 }
             }
@@ -2908,6 +3055,7 @@ class MainActivity : Activity() {
                         addView(caption)
                         addView(masterDnsDropdown(levels, levels.indexOf(value)) { pos ->
                             masterDnsAdvanceValues[f.key] = levels[pos]
+                            masterDnsProfileRefresh?.invoke()
                         }, belowCaption())
                     }
                 } else {
@@ -2927,6 +3075,7 @@ class MainActivity : Activity() {
                             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
                                 masterDnsAdvanceValues[f.key] = s?.toString().orEmpty()
+                                masterDnsProfileRefresh?.invoke()
                             }
                             override fun afterTextChanged(s: android.text.Editable?) {}
                         })
@@ -3475,6 +3624,11 @@ class MainActivity : Activity() {
                     return@runOnUiThread
                 }
                 ipRetryAttempt = 0
+                // The HTTP path learns the country too. Store it, so MAIN and
+                // the DNS bar read one shared value. Before this, a country that
+                // only arrived here was shown on MAIN and never kept, which left
+                // the DNS line hidden for the whole session.
+                if (IpFormatter.isRealCountry(country)) coreExitCountry = country
                 exitNodeCard.render(ip, country.takeIf { it.isNotBlank() }, isTunnelActive())
                 renderMasterDnsBar()
                 if (isTunnelActive() && ip != "IP unavailable") {
@@ -3486,7 +3640,7 @@ class MainActivity : Activity() {
                     // about the address itself returns the real country (verified
                     // on live exits: 171.25.193.25 SE, 80.67.167.81 FR,
                     // 89.58.26.216 DE, 109.70.100.4 AT).
-                    if (country.isBlank()) resolveExitCountry(ip)
+                    if (coreExitCountry.isBlank()) resolveExitCountry(ip)
                 }
                 exitNodeCard.alpha = 0.45f
                 exitNodeCard.animate().alpha(1f).setDuration(240)
@@ -3628,6 +3782,17 @@ class MainActivity : Activity() {
      * endpoints are Cloudflare-fronted, so they are reachable from Iran, and both
      * were verified returning IR for the two addresses above.
      */
+    private var countryRetryAttempt = 0
+    private val COUNTRY_RETRIES = 4
+    private val COUNTRY_RETRY_DELAY_MS = 3_000L
+    private val countryRetryRunnable = Runnable {
+        // Retry the address that is still up. A lost lookup is only retried
+        // while the tunnel is up and the address is known; otherwise nothing.
+        if (coreExitCountry.isBlank() && coreExitIp.isNotBlank() && isTunnelActive()) {
+            resolveExitCountry(coreExitIp)
+        }
+    }
+
     private fun resolveExitCountry(ip: String) {
         if (ip.isBlank() || !exitLookupAllowed) return
         val request = ++countryRequest
@@ -3642,8 +3807,20 @@ class MainActivity : Activity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (!exitLookupAllowed) return@runOnUiThread
                 // A newer measurement (or a disconnect) superseded this lookup.
+                // A lookup that another path already answered is not a reason
+                // to retry, so this is checked first.
                 if (request != countryRequest || countryLookupIp != ip) return@runOnUiThread
-                if (country.isNullOrBlank()) return@runOnUiThread
+                if (country.isNullOrBlank() || !IpFormatter.isRealCountry(country)) {
+                    // A failed lookup used to be dropped without a word and the
+                    // line stayed hidden for good. Retry a few times, spaced out.
+                    if (countryRetryAttempt < COUNTRY_RETRIES) {
+                        countryRetryAttempt++
+                        ipRetryHandler.removeCallbacks(countryRetryRunnable)
+                        ipRetryHandler.postDelayed(countryRetryRunnable, COUNTRY_RETRY_DELAY_MS)
+                    }
+                    return@runOnUiThread
+                }
+                countryRetryAttempt = 0
                 coreExitCountry = country
                 exitNodeCard.render(ip, country, isTunnelActive())
                 renderMasterDnsBar()
