@@ -35,6 +35,7 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -72,7 +73,19 @@ import com.msnguard.vpn.foxy.RELAYER_CUSTOM
 import com.msnguard.vpn.foxy.RELAYER_DIRECT
 
 class MainActivity : Activity() {
-    private lateinit var orbitDial: OrbitDialView
+    private lateinit var connectButton: CircuitConnectView
+    private lateinit var homeMap: WorldMapView
+    private lateinit var lockIcon: LockIconView
+    private var homeTimer: TextView? = null
+    private var homeTintTop: AuroraBackdrop? = null
+    private var homeShade: View? = null
+    private var pingDot: View? = null
+    private var statusPill: LinearLayout? = null
+    private var statusCountryLabel: TextView? = null
+    private var statusIpLabel: TextView? = null
+    private var statusDot: View? = null
+    /** Last tunnelled flag painted into the pill, for the state-change pop. */
+    private var lastTunnelled: Boolean? = null
     private lateinit var connectionTitle: TextView
     private lateinit var connectionDetail: TextView
     private lateinit var chipLatency: TextView
@@ -116,8 +129,14 @@ class MainActivity : Activity() {
     private var transportRailHeight = 0
     private lateinit var footerWave: OrbitFooterWave
     private lateinit var statusLed: View
+    /** Breathing animation for the header LED; null while it is at rest. */
+    private var ledPulse: android.animation.ValueAnimator? = null
+    /** Breathing halo on the status-pill dot while the tunnel is up. */
+    private var statusDotPulse: android.animation.ValueAnimator? = null
     private lateinit var mainRoot: FrameLayout
     private lateinit var pageHost: FrameLayout
+    private lateinit var headerBar: View
+    private lateinit var consoleColumn: LinearLayout
     private lateinit var appUpdater: AppUpdater
     private var predictiveBackCallback: Any? = null
     private var selectedProtocol = Protocol.MASQUE
@@ -140,6 +159,16 @@ class MainActivity : Activity() {
     @Volatile private var engineRecoveryInFlight = false
     private var pendingConfig: String? = null
     /**
+     * The transport the user picked while a tunnel was already up.
+     *
+     * Switching transports is a two-step operation: the running session must be
+     * torn down first (the service refuses a second connect while `connected`
+     * is set), and only its DISCONNECTED broadcast means the old data path is
+     * really gone. Until then this field holds the target; it is consumed by
+     * [statusReceiver] and by [switchTimeout] if that broadcast never arrives.
+     */
+    private var pendingSwitchProtocol: Protocol? = null
+    /**
      * The backup JSON built before the file picker opened.
      *
      * Held here because `ACTION_CREATE_DOCUMENT` returns asynchronously and the
@@ -154,7 +183,7 @@ class MainActivity : Activity() {
     private var innerEndpointRow: OrbitSettingsRow? = null
     private var gatewayCacheRow: OrbitSettingsRow? = null
     private var dnsRow: OrbitSettingsRow? = null
-    private var visualState = OrbitDialView.State.DISCONNECTED
+    private var visualState = CircuitConnectView.State.DISCONNECTED
     private var receiverRegistered = false
     private var autoPingRunning = false
     /**
@@ -181,7 +210,9 @@ class MainActivity : Activity() {
             // every second is work with no observer. The elapsed time is derived
             // from `sessionStartedAt` on the next resume, so nothing drifts.
             if (sessionStartedAt == 0L || !uiForeground) return
-            orbitDial.timerText = formatUptime(android.os.SystemClock.elapsedRealtime() - sessionStartedAt)
+            homeTimer?.text = "◷ " + formatUptime(android.os.SystemClock.elapsedRealtime() - sessionStartedAt)
+            homeTimer?.alpha = 1f
+            homeTimer?.visibility = View.VISIBLE
             sessionHandler.postDelayed(this, 1_000L)
         }
     }
@@ -254,12 +285,15 @@ class MainActivity : Activity() {
     /** Native core log position hidden by Clear on the Logs screen only. */
     private var logCoreBaseline = ""
     private var showingScanner = false
-    private var showingMode = false
-    private var settingsPage: View? = null
+    private var settingsSheet: View? = null
+    private var protocolChips: ProtocolDeck? = null
     private var tunnelControlsPage: View? = null
     private var logsPage: View? = null
     private var scannerPage: View? = null
-    private var modePage: View? = null
+    /** Live label on the single protocol selector shown on the dashboard. */
+    private var protocolSummaryLabel: TextView? = null
+    /** One-line description of the selected transport, under the deck. */
+    private var protocolCaption: TextView? = null
     private var splitTunnelPage: View? = null
     private var splitTunnelAppsPage: View? = null
     private var splitTunnelSummaryButton: OrbitSettingsRow? = null
@@ -406,6 +440,22 @@ class MainActivity : Activity() {
             statusHandler.postDelayed(this, STATUS_POLL_MS)
         }
     }
+    /**
+     * Safety net for a transport switch: if the service never broadcasts
+     * DISCONNECTED (already stopped, or the broadcast was lost) the new
+     * transport still gets its connect instead of the dial sitting forever on
+     * "Switching".
+     */
+    private val switchTimeout = object : Runnable {
+        override fun run() {
+            val target = pendingSwitchProtocol ?: return
+            pendingSwitchProtocol = null
+            if (isFinishing || isDestroyed) return
+            ConnectionLog.record("Transport switch: no DISCONNECTED arrived, connecting ${target.label} anyway")
+            showConnecting(Strings.tf("Switching to %s", target.label))
+            connect(configJson())
+        }
+    }
     private lateinit var palette: AppAppearance.Palette
     private val CANVAS get() = palette.canvas
     // Accents split in two on a light palette: the vivid value paints shapes,
@@ -440,7 +490,7 @@ class MainActivity : Activity() {
                     // An in-flight HTTP lookup must not overwrite this with the
                     // carrier's address when it finishes late.
                     ipRequest++
-                    exitNodeCard.render(ip, null, isTunnelActive())
+                    renderHomeStatus(ip, null, isTunnelActive())
                     if (isTunnelActive()) updateNotificationHealth(ip = ip)
                     // The country is a property of the address, not of the link the
                     // question travels over, so it can be asked over the carrier.
@@ -472,6 +522,27 @@ class MainActivity : Activity() {
                 MsnGuardVpnService.STATUS_FAILED ->
                     showFailure(intent.getStringExtra(MsnGuardVpnService.EXTRA_DETAIL))
                 MsnGuardVpnService.STATUS_DISCONNECTED -> {
+                    // A transport switch is waiting on exactly this edge: the
+                    // old data path is now gone, so the new transport may be
+                    // started. Do it before any disconnected paint so the dial
+                    // never flickers grey between the two sessions.
+                    val switchingTo = pendingSwitchProtocol
+                    if (switchingTo != null) {
+                        pendingSwitchProtocol = null
+                        statusHandler.removeCallbacks(switchTimeout)
+                        suppressNextDisconnectedPaint = false
+                        setModeEnabled(true)
+                        showConnectionProgress(
+                            Strings.t("Switching"),
+                            Strings.tf("Starting %s…", switchingTo.label),
+                        )
+                        statusHandler.postDelayed({
+                            if (!isFinishing && !isDestroyed && selectedProtocol == switchingTo) {
+                                connect(configJson())
+                            }
+                        }, 250L)
+                        return
+                    }
                     // Our own verification teardown produces this broadcast. Keep
                     // the "no traffic passes" message instead of overwriting it
                     // with a generic "Not connected".
@@ -498,7 +569,15 @@ class MainActivity : Activity() {
         // background, decor and system-bar attributes while the window is being
         // attached inside super.onCreate(). Called after, the light theme would
         // apply to dialogs but the window itself would stay dark.
-        if (!AppAppearance.isNight(this)) setTheme(R.style.Theme_MsnGuard_Light)
+        // The Starting variant is the normal theme plus the branded
+        // windowBackground, so the framework's first window (and anything that
+        // reads the theme before our content draws) carries the app icon
+        // instead of a black rectangle.
+        if (!AppAppearance.isNight(this)) {
+            setTheme(R.style.Theme_MsnGuard_Light_Starting)
+        } else {
+            setTheme(R.style.Theme_MsnGuard_Starting)
+        }
         super.onCreate(savedInstanceState)
         // First thing after super: the service reads the language preference on
         // its own status sends, and t() needs a context to resolve "system".
@@ -512,6 +591,12 @@ class MainActivity : Activity() {
         // (v3.2.27 audit). Idempotent — the service calls it too.
         com.msnguard.vpn.foxy.FoxyRemoteConfig.init(applicationContext)
         palette = AppAppearance.load(this)
+        // Kick the world-geometry parse off FIRST, on its own worker thread, so
+        // it overlaps every other piece of onCreate instead of starting after
+        // the whole console is built. The opening overlay below stays up until
+        // this reports ready, so the first frame the user sees is the finished
+        // map, never the near-black ocean of an empty one.
+        WorldMapData.start(this)
         // Profiles: prefix any settings key written before this feature existed,
         // so an upgrade keeps every value the user set. Idempotent — a second
         // run finds nothing bare and returns 0.
@@ -589,9 +674,28 @@ class MainActivity : Activity() {
 
         // Orbit console. Every control below is built in onCreate so a single
         // pass wires the whole screen; no XML layouts exist in this app.
-        orbitDial = OrbitDialView(this, palette).apply {
+        connectButton = CircuitConnectView(this, palette).apply {
             setOnClickListener { toggleTunnel() }
         }
+        homeMap = WorldMapView(this, palette)
+        lockIcon = LockIconView(this, palette)
+        // The readability shade deepens toward the bottom; the tint strip on
+        // top carries the state hue (rose/amber/green) and is repainted by
+        // paintHomeTint() on every state change.
+        homeShade = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                // Clean top (map + pill readable), progressive dark toward
+                // the bottom so the disc and protocol row always read.
+                intArrayOf(
+                    Sculpt.withAlpha(Color.BLACK, 0f),
+                    Sculpt.withAlpha(Color.BLACK, 0.05f),
+                    Sculpt.withAlpha(Color.BLACK, 0.35f),
+                    Sculpt.withAlpha(Color.BLACK, 0.62f),
+                ),
+            )
+        }
+        homeTintTop = AuroraBackdrop(this, palette)
         connectionTitle = label(
             textSize = if (localizedTypography) 25f else 21f,
             color = INK,
@@ -633,7 +737,7 @@ class MainActivity : Activity() {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        chipLatency = label(Strings.t("Latency —"), 12f, MUTED, TypefaceStyle.MEDIUM).apply {
+        chipLatency = label(Strings.t("Latency"), 12f, MUTED, TypefaceStyle.MEDIUM).apply {
             gravity = Gravity.CENTER
             contentDescription = "سنجش پینگ اتصال"
             isClickable = true
@@ -649,17 +753,22 @@ class MainActivity : Activity() {
         // One accent per tile, as in the approved mock: download mint, upload
         // violet, speed amber. They were all `primary` before, which is why every
         // sparkline looked identical.
+        // The three counters are flat cells now: they sit inside one stats
+        // tray (the double-bezel shell below) instead of three separate cards.
         tileDown = MetricTile(
             this, palette, Strings.t("↓ DOWN"),
             palette.mint, Sculpt.lighten(palette.mint, 0.30f), palette.mintText,
+            flat = true,
         ) { openTrafficMonitorScreen() }
         tileUp = MetricTile(
             this, palette, Strings.t("↑ UP"),
-            palette.violet, Sculpt.lighten(palette.violet, 0.30f), palette.violetText,
+            palette.primary, Sculpt.lighten(palette.primary, 0.30f), palette.primaryText,
+            flat = true,
         ) { openTrafficMonitorScreen() }
         tileSpeed = MetricTile(
             this, palette, Strings.t("SPEED"),
-            palette.amber, Sculpt.lighten(palette.amber, 0.30f), palette.amberText,
+            palette.primary, Sculpt.lighten(palette.primary, 0.30f), palette.primaryText,
+            flat = true,
         ) { openTrafficMonitorScreen() }
         exitNodeCard = ExitNodeCard(this, palette) { refreshPublicIp() }
         chainCard = ChainModeCard(this, palette) { armed -> setChainArmed(armed) }
@@ -701,7 +810,7 @@ class MainActivity : Activity() {
         // 20fps only while connected — no bitmaps, no extra APK weight.
         footerWave = OrbitFooterWave(this, palette, Strings.t("SECURED BY MSN-GUARD"))
         statusLed = View(this).apply {
-            background = Sculpt.sculptedBackground(
+            background = Sculpt.flatBackground(
                 resources.displayMetrics.density,
                 Sculpt.withAlpha(MUTED, 0.5f),
                 999,
@@ -709,7 +818,7 @@ class MainActivity : Activity() {
         }
 
         mainRoot = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
+            background = Sculpt.pageBackdrop(palette.canvas, palette.primary)
             // Mirror the UI language: Persian lays out right-to-left, the
             // Latin/Chinese consoles left-to-right. Views inherit this once.
             layoutDirection = when (AppLanguage.current()) {
@@ -717,42 +826,54 @@ class MainActivity : Activity() {
                 else -> android.view.View.LAYOUT_DIRECTION_LTR
             }
         }
-        val header = createHeader()
-        val console = createConnectionConsole()
-        // The console can still scroll, but it is meant not to need it: the dial
-        // shrinks first (see [fitConsoleToViewport]) and scrolling is only the
-        // last resort on a screen too short even for the smallest dial. Clipping
-        // the connect button would be the single worst failure this screen could
-        // have, so the ScrollView stays as the safety net.
-        val consoleScroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            // Deliberately NOT isFillViewport: see [fitConsoleToViewport], which
-            // needs the console's real measured height to know how much room is
-            // free.
-            // The dial paints its halo and pulse rings outside its own bounds, so
-            // every ancestor in the chain has to stop clipping — one clipping
-            // parent anywhere above the view is enough to cut the glow off.
-            clipChildren = false
-            clipToPadding = false
-            addView(console, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ))
-        }
+        val header = createHeader().also { headerBar = it }
+        val console = createConnectionConsole().also { consoleColumn = it }
+        // One page, no scroll: the console is a fixed composition - verdict,
+        // pill, map, ping, tunnel picker, connect disc - sized to fit the
+        // viewport with the map absorbing the slack.
         mainRoot.clipChildren = false
-        mainRoot.addView(consoleScroll, FrameLayout.LayoutParams(
+        // Layer 0: the map fills the whole screen behind everything.
+        mainRoot.addView(homeMap, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
-        ).apply { topMargin = dp(52) })
-        fitConsoleToViewport(consoleScroll, console)
+        ))
+        // Layer 1: a state tint from the top (rose while exposed, green while
+        // protected, amber while negotiating) and the readability shade that
+        // deepens toward the bottom so the connect disc always reads.
+        mainRoot.addView(homeTintTop, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(260),
+        ))
+        mainRoot.addView(homeShade, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        // A hairline of light along the very top edge: the glass lip that makes
+        // the whole screen read as a single pane instead of a map with widgets.
+        mainRoot.addView(View(this).apply {
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(
+                    Sculpt.withAlpha(Color.WHITE, 0f),
+                    Sculpt.withAlpha(Color.WHITE, if (palette.lighting == Sculpt.LIGHT_LIGHTING) 0.0f else 0.10f),
+                    Sculpt.withAlpha(Color.WHITE, 0f),
+                ),
+            )
+        }, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(1),
+        ))
+        // Layer 2: the console column floats over the map.
+        mainRoot.addView(console, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ).apply {
+            topMargin = dp(52)
+        })
         mainRoot.addView(header, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
+            dp(46),
         ).apply {
-            // 3.4.25 (audit §6.2): start/end margins — physical left/right do
-            // not flip in RTL, so the header sat 20dp off the wrong edge in
-            // Persian.
             marginStart = dp(20)
             marginEnd = dp(20)
             topMargin = dp(10)
@@ -762,15 +883,19 @@ class MainActivity : Activity() {
                 topMargin = insets.systemWindowInsetTop + dp(10)
                 header.layoutParams = this
             }
-            (consoleScroll.layoutParams as FrameLayout.LayoutParams).apply {
+            (console.layoutParams as FrameLayout.LayoutParams).apply {
                 topMargin = insets.systemWindowInsetTop + dp(52)
-                bottomMargin = insets.systemWindowInsetBottom
-                consoleScroll.layoutParams = this
+                bottomMargin = 0
+                console.layoutParams = this
             }
+            // The bottom inset becomes PADDING on the column: the connect
+            // disc and the protocol row lift above the gesture bar with room
+            // to breathe instead of sinking behind it.
+            console.setPadding(dp(18), dp(4), dp(18), insets.systemWindowInsetBottom + dp(30))
             insets
         }
         pageHost = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
+            background = Sculpt.pageBackdrop(palette.canvas, palette.primary)
             // Same language mirror as mainRoot below, but on the actual root:
             // Settings and every other page are children of pageHost, NOT of
             // mainRoot, so an unmirrored pageHost left the whole Persian menu
@@ -857,6 +982,11 @@ class MainActivity : Activity() {
         // be cancelled by hand. The dial's own animators already stop in
         // onDetachedFromWindow.
         sessionHandler.removeCallbacks(sessionTicker)
+        statusHandler.removeCallbacks(switchTimeout)
+        ledPulse?.cancel()
+        ledPulse = null
+        statusDotPulse?.cancel()
+        statusDotPulse = null
         autoPingHandler.removeCallbacks(autoPingRunnable)
         ipRetryHandler.removeCallbacks(ipRetryRunnable)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -876,6 +1006,22 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         uiForeground = true
+        // Reattach to a tunnel that is already up BEFORE any poll runs. The
+        // service's own session latch makes this a native-free read, and doing
+        // it first means the status poll can never judge a live tunnel
+        // "stopped" during the resume window (the "dial went grey after I came
+        // back" report).
+        adoptRunningTunnel()
+        // A transport switch that was mid-teardown when the screen went away:
+        // the DISCONNECTED broadcast reached nobody, so finish the switch here
+        // if the old session is already gone.
+        val switchTarget = pendingSwitchProtocol
+        if (switchTarget != null && !TunnelStatus.isActive()) {
+            pendingSwitchProtocol = null
+            statusHandler.removeCallbacks(switchTimeout)
+            showConnecting(Strings.tf("Switching to %s", switchTarget.label))
+            connect(configJson())
+        }
         // Restart everything the pause stopped. Each of these is idempotent and
         // cheap; the point is that the screen is correct the instant it appears
         // rather than after one poll interval.
@@ -912,7 +1058,7 @@ class MainActivity : Activity() {
         // fact the UI missed — routed through the SAME verification gate the
         // broadcast would have fed (beginVerification proves a real probe/bytes
         // before it ever paints connected), never a blind paint.
-        if (visualState == OrbitDialView.State.CONNECTING && !verifyInFlight &&
+        if (visualState == CircuitConnectView.State.CONNECTING && !verifyInFlight &&
             TunnelStatus.lastServiceStatus == MsnGuardVpnService.STATUS_CONNECTED &&
             TunnelStatus.isActive()
         ) {
@@ -965,45 +1111,197 @@ class MainActivity : Activity() {
 
     private fun showOpeningOverlay() {
         val overlay = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
+            background = Sculpt.pageBackdrop(palette.canvas, palette.primary)
             isClickable = true
+            isFocusable = true
+        }
+        // Soft brand bloom behind the mark: the same radial the system splash
+        // window uses, so the two screens read as one continuous surface.
+        val glow = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                gradientType = android.graphics.drawable.GradientDrawable.RADIAL_GRADIENT
+                gradientRadius = dp(190).toFloat()
+                colors = intArrayOf(
+                    Sculpt.withAlpha(primary, 0.30f),
+                    Sculpt.withAlpha(primary, 0.10f),
+                    Sculpt.withAlpha(primary, 0f),
+                )
+            }
+            alpha = 0f
+        }
+        overlay.addView(glow, FrameLayout.LayoutParams(dp(380), dp(380), Gravity.CENTER))
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
         }
         val logo = ImageView(this).apply {
+            // The transparent brand mark, not the masked launcher icon: it is
+            // the same artwork the system splash paints, so the hand-off is
+            // invisible instead of the icon popping from square to round.
             setImageResource(R.drawable.msnguard_splash_logo)
             contentDescription = getString(R.string.app_name)
             scaleType = ScaleType.FIT_CENTER
             alpha = 0f
-            scaleX = 0.82f
-            scaleY = 0.82f
+            scaleX = 0.86f
+            scaleY = 0.86f
         }
-        overlay.addView(logo, FrameLayout.LayoutParams(dp(198), dp(276), Gravity.CENTER))
+        column.addView(logo, LinearLayout.LayoutParams(dp(132), dp(132)))
+
+        val wordmark = label(Strings.t("MSN-GUARD"), 19f, INK, TypefaceStyle.MEDIUM).apply {
+            gravity = Gravity.CENTER
+            letterSpacing = spacing(0.22f)
+            alpha = 0f
+            translationY = dp(8).toFloat()
+        }
+        column.addView(wordmark, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(14) })
+
+        val tagline = label(
+            Strings.t("Private · Fast · Unblocked"),
+            11.5f,
+            Sculpt.withAlpha(MUTED, 0.92f),
+        ).apply {
+            gravity = Gravity.CENTER
+            letterSpacing = spacing(0.12f)
+            alpha = 0f
+            translationY = dp(8).toFloat()
+        }
+        column.addView(tagline, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(6) })
+
+        // Three breathing dots: a quiet "still loading" that never shows a
+        // percentage it cannot honour.
+        val dotsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            alpha = 0f
+        }
+        val dots = (0 until 3).map {
+            View(this).apply {
+                background = roundedBackground(Sculpt.withAlpha(primary, 0.95f), 999, 0)
+                alpha = 0.25f
+            }
+        }
+        dots.forEach { dot ->
+            dotsRow.addView(dot, LinearLayout.LayoutParams(dp(6), dp(6)).apply {
+                marginStart = dp(4)
+                marginEnd = dp(4)
+            })
+        }
+        column.addView(dotsRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(26) })
+
+        overlay.addView(column, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER,
+        ))
+        val splashVersion = label("v${appVersion()}", 10.5f, Sculpt.withAlpha(MUTED, 0.7f)).apply {
+            gravity = Gravity.CENTER
+            letterSpacing = spacing(0.12f)
+            alpha = 0f
+        }
+        overlay.addView(splashVersion, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+        ).apply { bottomMargin = dp(44) })
         pageHost.addView(overlay)
+
+        val dotAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1_100L
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { animator ->
+                val t = animator.animatedValue as Float
+                dots.forEachIndexed { index, dot ->
+                    val phase = (t + index * 0.22f) % 1f
+                    val wave = (0.5f - 0.5f * Math.cos(phase * 2.0 * Math.PI)).toFloat()
+                    dot.alpha = 0.22f + 0.78f * wave
+                }
+            }
+            start()
+        }
 
         logo.animate()
             .alpha(1f)
             .scaleX(1f)
             .scaleY(1f)
-            .setDuration(500)
+            .setDuration(520)
             .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
-            .withEndAction {
-                logo.animate()
-                    .scaleX(1.05f)
-                    .scaleY(1.05f)
-                    .setDuration(700)
+            .start()
+        glow.animate().alpha(1f).setDuration(700).start()
+        wordmark.animate().alpha(1f).translationY(0f).setStartDelay(120).setDuration(420).start()
+        tagline.animate().alpha(1f).translationY(0f).setStartDelay(220).setDuration(420).start()
+        dotsRow.animate().alpha(1f).setStartDelay(320).setDuration(420).start()
+        splashVersion.animate().alpha(1f).setStartDelay(420).setDuration(420).start()
+
+        var dismissed = false
+        val shownAt = android.os.SystemClock.uptimeMillis()
+        val dismiss = {
+            if (!dismissed) {
+                dismissed = true
+                dotAnimator.cancel()
+                overlay.animate().cancel()
+                overlay.animate()
+                    .alpha(0f)
+                    .scaleX(1.04f)
+                    .scaleY(1.04f)
+                    .setDuration(320)
                     .setInterpolator(PathInterpolator(0.4f, 0f, 0.2f, 1f))
                     .withEndAction {
-                        overlay.animate()
-                            .alpha(0f)
-                            .setDuration(300)
-                            .withEndAction {
-                                pageHost.removeView(overlay)
-                                orbitDial.requestFocus()
-                            }
-                            .start()
+                        pageHost.removeView(overlay)
+                        connectButton.requestFocus()
+                        animateConsoleIn()
                     }
                     .start()
             }
-            .start()
+        }
+        // Reveal only once the map has real geometry AND the mark has had a
+        // moment to breathe. The old code faded on a fixed 1.5s timer, so on a
+        // slow phone the overlay left while the map was still empty and the
+        // user stared at the near-black ocean for seconds.
+        WorldMapData.onReady {
+            val elapsed = android.os.SystemClock.uptimeMillis() - shownAt
+            val wait = (MIN_SPLASH_MS - elapsed).coerceAtLeast(0L)
+            overlay.postDelayed({
+                // One extra frame so the map's first real draw lands under
+                // the fade, not after it.
+                overlay.postDelayed({ dismiss() }, 80L)
+            }, wait)
+        }
+        // Unconditional backstop: a failed/never-finishing parse must not trap
+        // the user on the splash forever.
+        overlay.postDelayed({ dismiss() }, SPLASH_HARD_TIMEOUT_MS)
+    }
+
+    /**
+     * Reveal the console after the opening mark fades: header first, then the
+     * column, each rising a few dp. It turns the splash hand-off into a
+     * deliberate entrance instead of a hard cut.
+     */
+    private fun animateConsoleIn() {
+        if (!::headerBar.isInitialized || !::consoleColumn.isInitialized) return
+        listOf(headerBar, consoleColumn).forEachIndexed { index, view ->
+            view.animate().cancel()
+            view.alpha = 0f
+            view.translationY = dp(12).toFloat()
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(index * 70L)
+                .setDuration(440L)
+                .setInterpolator(motionInterpolator)
+                .start()
+        }
     }
 
     private fun startAutoPing() {
@@ -1021,8 +1319,7 @@ class MainActivity : Activity() {
         if (!isTunnelActive() || pingInFlight) return
         pingInFlight = true
         val request = ++latencyRequest
-        chipLatency.text = Strings.t("Latency …")
-        Thread {
+                Thread {
             // Try each endpoint until one answers. A single unreachable probe URL
             // must not be reported as a degraded tunnel.
             val result: Pair<String, Float?> = pingAnyEndpoint() ?: ("Ping unavailable" to null)
@@ -1030,7 +1327,10 @@ class MainActivity : Activity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 pingInFlight = false
                 if (request == latencyRequest && isTunnelActive()) {
-                    chipLatency.text = result.second?.let { Strings.tf("Latency %s ms", it.toInt()) } ?: Strings.t("Latency n/a")
+                    result.second?.toInt()?.let { ms ->
+                    setTextPingDot(ms)
+                    chipLatency.text = Strings.tf("%s ms", ms)
+                } ?: run { chipLatency.text = Strings.t("- ms"); pingDot?.alpha = 0.25f }
                     val reachable = result.second
                     // Bytes moved since the previous judgement, taken before the
                     // branches below because both of them need it.
@@ -1075,7 +1375,7 @@ class MainActivity : Activity() {
                         (Tun2SocksManager.isRunning || TunnelStatus.isProxyMode || !TunnelStatus.isNativeTunMode)
                     if (reachable != null) {
                         pingFailureStreak = 0
-                        if (visualState == OrbitDialView.State.DEGRADED) showConnected(restored = true)
+                        if (visualState == CircuitConnectView.State.DEGRADED) showConnected(restored = true)
                     } else if (movedBytes >= BUSY_TUNNEL_RX_BYTES && !lanternCarrierProbe || counterRestarted) {
                         // A probe that timed out while the TUN carried real payload
                         // says nothing about the tunnel's health. Measured: under a
@@ -1102,7 +1402,7 @@ class MainActivity : Activity() {
                         // the dial amber through a whole download because the
                         // probes lost their race would be the mirror image of the
                         // dead-green bug this screen exists to prevent.
-                        if (visualState == OrbitDialView.State.DEGRADED) showConnected(restored = true)
+                        if (visualState == CircuitConnectView.State.DEGRADED) showConnected(restored = true)
                     } else if (!probeRodeTunnel) {
                         // The probe never went through the tunnel at all — the app
                         // is split-tunnel-excluded, so this failure happened on the
@@ -1272,8 +1572,8 @@ class MainActivity : Activity() {
         // reconnect loop both re-broadcast CONNECTED mid-session, and neither must
         // restart the whole gate. DEGRADED counts as live — the auto-ping owns
         // recovery from there.
-        if (visualState == OrbitDialView.State.CONNECTED ||
-            visualState == OrbitDialView.State.DEGRADED
+        if (visualState == CircuitConnectView.State.CONNECTED ||
+            visualState == CircuitConnectView.State.DEGRADED
         ) return
         if (verifyInFlight) return
         verifyInFlight = true
@@ -1370,7 +1670,7 @@ class MainActivity : Activity() {
                             runOnUiThread {
                                 if (isFinishing || isDestroyed) return@runOnUiThread
                                 if (request != verifyRequest) return@runOnUiThread
-                                probe?.let { chipLatency.text = Strings.tf("Latency %s ms", it.second.toInt()) }
+                                probe?.let { chipLatency.text = Strings.tf("%s ms", it.second.toInt()); setTextPingDot(it.second.toInt()) }
                             }
                         }.start()
                     } else {
@@ -1430,7 +1730,7 @@ class MainActivity : Activity() {
                     // 3.4.21: same clean slate as the byte gate above.
                     consecutiveEngineDeaths = 0
                     showConnected()
-                    chipLatency.text = Strings.tf("Latency %s ms", verified.second.toInt())
+                    chipLatency.text = Strings.tf("%s ms", verified.second.toInt()); setTextPingDot(verified.second.toInt())
                     // Second opinion, from inside the tunnel. A probe that rode
                     // the carrier link proves nothing about the TUN, so if the
                     // core has still not moved a single byte after the settle
@@ -1476,7 +1776,7 @@ class MainActivity : Activity() {
         sessionHandler.postDelayed({
             if (isFinishing || isDestroyed) return@postDelayed
             if (request != verifyRequest) return@postDelayed
-            if (visualState != OrbitDialView.State.CONNECTED) return@postDelayed
+            if (visualState != CircuitConnectView.State.CONNECTED) return@postDelayed
             if (trafficRx > rxAtStart) return@postDelayed
             // The counter went BACKWARDS, so the baseline this watch was armed with
             // no longer refers to the same tunnel: the core's totals are per-tunnel
@@ -1492,12 +1792,13 @@ class MainActivity : Activity() {
                 return@postDelayed
             }
             ConnectionLog.record("Tunnel moved no bytes in ${BYTE_WATCH_MS / 1000}s — reporting degraded")
-            visualState = OrbitDialView.State.DEGRADED
+            visualState = CircuitConnectView.State.DEGRADED
             exitLookupAllowed = false
-            orbitDial.state = OrbitDialView.State.DEGRADED
+            connectButton.state = CircuitConnectView.State.DEGRADED
             connectionTitle.setTextColor(AMBER_TEXT)
             connectionDetail.text = Strings.t("Tunnel is up but no traffic is passing")
             renderStatusLed()
+        paintHomeTint()
         }, BYTE_WATCH_MS)
     }
 
@@ -1598,7 +1899,7 @@ class MainActivity : Activity() {
         // painted it amber — both are a session worth recovering. Anything
         // else (CONNECTING, FAILED, DISCONNECTED) is the connect path's
         // business: hand the verdict back so the sensor keeps watching.
-        if (visualState != OrbitDialView.State.CONNECTED && visualState != OrbitDialView.State.DEGRADED) {
+        if (visualState != CircuitConnectView.State.CONNECTED && visualState != CircuitConnectView.State.DEGRADED) {
             LanternEngine.healthVerdictHandled()
             return
         }
@@ -1670,44 +1971,110 @@ class MainActivity : Activity() {
         showConnectionProgress(Strings.t("Verifying"), Strings.t("Checking that traffic really passes"))
     }
 
-    private fun createHeader(): LinearLayout = LinearLayout(this).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        // No mark in the header. The brand lives on the launcher icon and the
-        // opening splash; repeating it above a single connect button was upstream
-        // furniture, not information. What belongs here is live state: a small
-        // LED that mirrors the dial, plus the settings entry.
-        statusLed.layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
-            marginEnd = dp(8)
+    /**
+     * The top bar: live LED, brand mark, wordmark, version pill on the leading
+     * edge; the settings gear on the trailing edge.
+     *
+     * It used to be one horizontal LinearLayout whose middle child carried
+     * weight 1. A weighted spacer in a row that is measured with AT_MOST
+     * height made the whole bar stretch to the height of the screen, so the
+     * brand and the gear were centred vertically - floating over the connect
+     * disc in the middle of the page - and the gear, pushed past the row's
+     * right edge by the same weight pass, was clipped in half. A FrameLayout
+     * with an explicit height and two gravity-anchored clusters cannot do
+     * either: the bar is always one row tall and the gear always sits inside
+     * it, in both LTR and RTL.
+     */
+    private fun createHeader(): View = FrameLayout(this).apply {
+        val cluster = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            // No mark in the header. The brand lives on the launcher icon and the
+            // opening splash; repeating it above a single connect button was upstream
+            // furniture, not information. What belongs here is live state: a small
+            // LED that mirrors the dial, plus the settings entry.
+            addView(statusLed, LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(9) })
+            // The mark itself, drawn small and still: the launcher icon's two
+            // curves beside the wordmark tie the header to the dial's glyph
+            // without adding a third accent colour.
+            addView(BrandMarkView(this@MainActivity, palette), LinearLayout.LayoutParams(dp(17), dp(19)).apply { marginEnd = dp(8) })
+            addView(label(Strings.t("MSN-GUARD"), 13.5f, INK, TypefaceStyle.MEDIUM).apply {
+                letterSpacing = spacing(0.14f)
+            })
+            addView(label("v${appVersion()}", 10.5f, Sculpt.withAlpha(MUTED, 0.95f)).apply {
+                setSingleLine(true)
+                gravity = Gravity.CENTER
+                setPadding(dp(7), dp(2), dp(7), dp(2))
+                background = roundedBackground(
+                    Sculpt.withAlpha(Sculpt.blend(SURFACE, primary, 0.10f), 0.85f),
+                    999,
+                    Sculpt.withAlpha(primary, 0.28f),
+                )
+                // 3.4.27: a PHYSICAL 5dp left pad does not flip in RTL, so in
+                // Persian the version sat flush against the name (no gap) while
+                // the pad landed on the far side. marginStart flips with the
+                // layout direction — the gap sits between name and version in
+                // every locale.
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginStart = dp(8) }
+            })
         }
-        addView(statusLed, statusLed.layoutParams)
-        addView(label(Strings.t("MSN-GUARD"), 13f, MUTED, TypefaceStyle.MEDIUM).apply {
-            letterSpacing = spacing(0.14f)
-        })
-        addView(label(appVersion(), 11f, MUTED).apply {
-            setSingleLine(true)
-            // 3.4.27: a PHYSICAL 5dp left pad does not flip in RTL, so in
-            // Persian the version sat flush against the name (no gap) while
-            // the pad landed on the far side. marginStart flips with the
-            // layout direction — the gap sits between name and version in
-            // every locale.
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = dp(5) }
-        })
-        addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
-        addView(ImageView(this@MainActivity).apply {
-            setImageResource(R.drawable.ic_settings)
-            contentDescription = "تنظیمات"
-            isClickable = true
-            isFocusable = true
-            val p = dp(12)
-            setPadding(p, p, p, p)
-            setColorFilter(INK)
-            val outValue = android.util.TypedValue()
-            context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, outValue, true)
-            setBackgroundResource(outValue.resourceId)
-            setOnClickListener { openSettingsScreen() }
-        }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        addView(cluster, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.START or Gravity.CENTER_VERTICAL,
+        ))
+
+        val trailing = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            // A real 1dp rule, sized explicitly: a wrap-content View with only a
+            // gradient background measures to nothing, which is why the divider
+            // this replaced was invisible.
+            addView(verticalRule(Sculpt.withAlpha(INK, 0.35f), 16), LinearLayout.LayoutParams(dp(1), dp(16)).apply {
+                marginEnd = dp(12)
+            })
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_settings)
+                contentDescription = "تنظیمات"
+                isClickable = true
+                isFocusable = true
+                val p = dp(11)
+                setPadding(p, p, p, p)
+                setColorFilter(primary)
+                background = SettingsPanelDrawable(
+                    resources.displayMetrics.density,
+                    Sculpt.withAlpha(primary, 0.12f),
+                    Sculpt.withAlpha(primary, 0.04f),
+                    Sculpt.withAlpha(primary, 0.24f),
+                    999f,
+                    1f,
+                    0.10f,
+                )
+                // A small spin on press: the gear acknowledges the tap before the
+                // sheet slides up, which makes the header feel alive rather than
+                // like a row of dead icons.
+                setOnTouchListener { v, e ->
+                    when (e.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                            v.animate().rotation(35f).setDuration(160L).start()
+                        }
+                        android.view.MotionEvent.ACTION_UP,
+                        android.view.MotionEvent.ACTION_CANCEL ->
+                            v.animate().rotation(0f).setDuration(220L).start()
+                    }
+                    false
+                }
+                setOnClickListener { showSettingsSheet() }
+            }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+        addView(trailing, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.END or Gravity.CENTER_VERTICAL,
+        ))
     }
 
     private fun railLabel(protocol: Protocol): String = when (protocol) {
@@ -1720,18 +2087,33 @@ class MainActivity : Activity() {
     /** Status LED colour + glow for the header chip. */
     private fun renderStatusLed() {
         val (fill, glow) = when (visualState) {
-            OrbitDialView.State.CONNECTED -> connected to true
-            OrbitDialView.State.DEGRADED -> palette.amber to true
-            OrbitDialView.State.CONNECTING -> primary to true
-            OrbitDialView.State.FAILED -> palette.danger to false
-            OrbitDialView.State.DISCONNECTED -> MUTED to false
+            CircuitConnectView.State.CONNECTED -> connected to true
+            CircuitConnectView.State.DEGRADED -> palette.amber to true
+            CircuitConnectView.State.CONNECTING -> primary to true
+            CircuitConnectView.State.FAILED -> palette.danger to false
+            CircuitConnectView.State.DISCONNECTED -> MUTED to false
         }
-        statusLed.background = Sculpt.sculptedBackground(
+        statusLed.background = Sculpt.flatBackground(
             resources.displayMetrics.density,
             if (glow) fill else Sculpt.withAlpha(MUTED, 0.4f),
             999,
-            accent = if (glow) Sculpt.lighten(fill, 0.4f) else null,
+            stroke = if (glow) Sculpt.lighten(fill, 0.4f) else null,
         )
+        // A still dot reads as a sticker; a breathing one reads as a live
+        // instrument. Slow when connected (reassurance), faster while the
+        // tunnel is negotiating (something is happening).
+        ledPulse?.cancel()
+        ledPulse = null
+        statusLed.alpha = 1f
+        if (glow) {
+            ledPulse = android.animation.ValueAnimator.ofFloat(0.55f, 1f).apply {
+                duration = if (visualState == CircuitConnectView.State.CONNECTED) 1_700L else 850L
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                repeatMode = android.animation.ValueAnimator.REVERSE
+                addUpdateListener { statusLed.alpha = it.animatedValue as Float }
+                start()
+            }
+        }
     }
 
     /**
@@ -1753,212 +2135,340 @@ class MainActivity : Activity() {
      * idempotent: [OrbitDialView.sizeScale] ignores a value it already has, so a
      * settled layout costs one comparison and no relayout.
      */
-    private fun fitConsoleToViewport(scroll: ScrollView, console: LinearLayout) {
-        // isFillViewport must stay false for this to work. With it on, a console
-        // shorter than the viewport is stretched to the viewport height, so
-        // console.height would read "exactly fits" no matter how much room is
-        // actually free and the dial could never grow back after a rotation.
-        scroll.isFillViewport = false
-        scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            val viewport = scroll.height
-            val natural = console.height
-            val dialBox = orbitDial.height
-            if (viewport <= 0 || natural <= 0 || dialBox <= 0) return@addOnLayoutChangeListener
-
-            // Signed: > 0 means the column overflows, < 0 means room to spare.
-            // The dial is the only element that scales, so the whole delta has to
-            // come out of (or go into) its box.
-            val delta = natural - viewport - dp(FIT_SLACK_DP)
-            // ASYMMETRIC, and this is the anti-flicker rule.
-            //
-            // Shrinking is obligatory — an overflowing column hides controls. Growing
-            // back is not: it is a cosmetic gain, and doing it for every few free
-            // pixels turns any height change in the column into a shrink-then-grow
-            // pair. That pair is a full relayout of everything under the dial, twice,
-            // which on the phone reads as the lower half of the screen blinking. The
-            // status line changing between one and two lines during a connect was
-            // producing exactly that, several times per attempt.
-            //
-            // So the dial only grows when there is a whole line of slack to reclaim,
-            // which no text change can produce on its own — only a real viewport
-            // change (rotation, multi-window, the inset listener landing) can.
-            if (delta < 0 && -delta < dp(GROW_SLACK_DP)) return@addOnLayoutChangeListener
-            val current = orbitDial.sizeScale
-            // v1.8.7, fa/zh: the localized fonts' tall line boxes made the
-            // console overflow, so fitConsoleToViewport shrank the dial — the
-            // "small connect button" گزارش. The block is compact now
-            // (Typefaces.lineHeightMult, 34dp rail cells), and the dial must
-            // never end up smaller than the English layout's, even on a short
-            // screen: it floors at LOCALIZED_DIAL_FLOOR and lets the console
-            // scroll instead, exactly as it did before the fit existed.
-            //
-            // v1.9.4: the floor rose 0.90 → 0.94. v1.9.3's AI MODE chip made
-            // the chip line 8dp taller, and on fa/zh consoles the fit pass
-            // answered by pushing the dial UNDER the old 0.90 floor-down
-            // path — the user saw a dial smaller than any 1.8.x build. The
-            // chip line has been compacted (2dp vertical padding, 2dp top
-            // margin) so 0.94 fits; anything left over scrolls.
-            val floor = if (localizedTypography) LOCALIZED_DIAL_FLOOR else OrbitDialView.MIN_SIZE_SCALE
-            val target = (current * (dialBox - delta).toFloat() / dialBox)
-                .coerceIn(floor, 1f)
-
-            // Tolerance, not equality: two adjacent float values would otherwise
-            // keep re-triggering layout and the screen would dither forever.
-            // 0.004 of the dial is well under one pixel at any density.
-            if (kotlin.math.abs(target - current) > 0.004f) {
-                // Posted, not applied inline: this runs inside a layout pass, and
-                // requestLayout() from there is either dropped or logged as
-                // "improperly called during layout" depending on the Android
-                // version. The post lands it on the next frame instead.
-                orbitDial.post { orbitDial.sizeScale = target }
-            }
-        }
-    }
-
     private fun createConnectionConsole(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
-        setPadding(dp(20), 0, dp(20), dp(20))
-        // The dial's halo and its two pulse rings are drawn outside its own 266dp
-        // box, on purpose, exactly as the mock's `inset:-24px` / `scale(1.32)` do.
-        // With the default clipChildren=true Android cut them off at the box edge,
-        // which is why the glow looked amputated at the bottom and the heartbeat
-        // seemed to burst out of an invisible frame. Both flags are required:
-        // clipChildren for the ring, clipToPadding for the 20dp side padding.
+        // The lock's glow bleeds past its view on purpose; the chain must
+        // not clip it into a square sticker.
         clipChildren = false
         clipToPadding = false
+        setPadding(dp(18), dp(4), dp(18), dp(14))
 
-        addView(orbitDial, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply {
-            topMargin = dp(14)
-            // Cancel the console's 20dp side padding for this one child.
-            //
-            // The dial measures (RING + BLEED) * 2 so its glow has canvas to land
-            // on. The console's own padding would clamp that box and force the
-            // ring below its intended size; negative margins give the dial the
-            // full width back, so the ring keeps its size and the bleed still
-            // fits. clipToPadding=false (set above) is what lets it draw there.
-            leftMargin = -dp(20)
-            rightMargin = -dp(20)
-        })
+        // Lock first: open/closed says the verdict at a glance, before any
+        // word is read.
+        addView(lockIcon, LinearLayout.LayoutParams(dp(40), dp(44)).apply { topMargin = dp(6) })
 
-        // v1.8.7: English keeps the v1.8.5 margins exactly. fa/zh get a
-        // tighter block (title closer to the dial, detail closer to the title)
-        // to hand the reclaimed height back to the dial — see
-        // fitConsoleToViewport, which must net-neutral for English.
-        val titleGap = if (localizedTypography) dp(10) else dp(14)
-        val detailGap = if (localizedTypography) dp(1) else dp(3)
         addView(connectionTitle, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = titleGap })
-        addView(connectionDetail, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = detailGap })
+        ).apply { topMargin = dp(2) })
+        connectionTitle.text = Strings.t("You are unprotected")
 
-        val chipLine = LinearLayout(this@MainActivity).apply {
+        addView(buildStatusPill(), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) })
+
+        // Live ping: one value, one dot. No label, no chart, no flicker -
+        // the last measurement stays on screen until the next one lands.
+        addView(LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                label(
+                    Strings.t("PING"),
+                    9.5f,
+                    Sculpt.withAlpha(palette.faint, 0.9f),
+                    TypefaceStyle.MEDIUM,
+                ).apply {
+                    letterSpacing = spacing(0.16f)
+                    setPadding(dp(7), dp(2), dp(7), dp(3))
+                    background = roundedBackground(
+                        Sculpt.withAlpha(primary, 0.10f),
+                        999,
+                        Sculpt.withAlpha(primary, 0.22f),
+                    )
+                },
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = dp(8) },
+            )
+            pingDot = View(this@MainActivity).apply {
+                background = roundedBackground(Sculpt.withAlpha(palette.muted, 0.85f), 999, 0)
+            }
+            addView(pingDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) })
+            chipLatency.text = Strings.t("- ms")
+            chipLatency.textSize = 16f
+            chipLatency.setTextColor(INK)
+            chipLatency.typeface = Typefaces.mono(this@MainActivity)
+            addView(chipLatency, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) })
+
+        // Everything between the facts and the action is breathing room.
+        addView(View(this@MainActivity), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
+        ))
+
+        addView(connectButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+
+        // Session time lives under the disc: visible only while connected.
+        homeTimer = label(Strings.t("-"), 12f, Sculpt.withAlpha(MUTED, 0.9f)).apply {
+            typeface = Typefaces.mono(this@MainActivity)
             gravity = Gravity.CENTER
-            chipLatency.setTextColor(Sculpt.withAlpha(MUTED, 0.95f))
-            chipProtocol.setTextColor(Sculpt.withAlpha(MUTED, 0.95f))
-            addView(chipLatency)
-            addView(label("  ·  ", 12f, Sculpt.withAlpha(MUTED, 0.5f)))
-            addView(chipProtocol)
+            setPadding(dp(11), dp(3), dp(11), dp(3))
+            background = roundedBackground(
+                Sculpt.withAlpha(Sculpt.blend(SURFACE, INK, 0.03f), 0.80f),
+                999,
+                Sculpt.withAlpha(DIVIDER, 0.85f),
+            )
+            // INVISIBLE, not GONE: the slot is reserved so the disc never
+            // jumps when the timer starts ticking.
+            visibility = View.INVISIBLE
         }
-        addView(chipLine, LinearLayout.LayoutParams(
+        addView(homeTimer, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply {
-            // 7dp → 2dp: the chip line sits between the dial block and the
-            // metric tiles, and the 5dp handed back here goes straight back
-            // to the dial through fitConsoleToViewport — part of restoring
-            // the pre-v1.9.3 dial size ("the connect button got smaller").
-            topMargin = dp(2)
-        })
+        ).apply { topMargin = dp(10) })
 
-        val tiles = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(tileDown, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(9) })
-            addView(tileUp, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(0); marginEnd = dp(9) })
-            addView(tileSpeed, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(0) })
+        // Protocol chips: the tunnels inline, one tap selects, nothing
+        // opens. The whole picker collapsed into the home screen.
+        addView(buildProtocolChips(), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(4) })
+
+        // One quiet line under the deck: what the lit cell actually does. The
+        // cells can only carry a name, and a name is not an explanation - this
+        // is where "WireGuard tunnel" or "Onion routing" lands, cross-fading
+        // when the selection moves.
+        protocolCaption = label(selectedProtocol.description, 11.5f, Sculpt.withAlpha(MUTED, 0.88f)).apply {
+            gravity = Gravity.CENTER
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            letterSpacing = spacing(0.02f)
         }
-        addView(tiles, LinearLayout.LayoutParams(
+        addView(protocolCaption, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(14) })
+        ).apply { topMargin = dp(3) })
 
-        addView(exitNodeCard, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(12) })
-
-        addView(transportRail, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            transportRailHeight,
-        ).apply { topMargin = dp(12) })
-
-        // Below the rail, not on it: the rail picks the transport, this wraps the
-        // Psiphon one in WARP. Same dp(56) as the action bar so every full-width
-        // control on this screen is the same height.
-        addView(chainCard, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(56),
-        ).apply { topMargin = dp(10) })
-
-        // Smart Split occupies the same slot, and exactly one of the two is ever
-        // visible: the chain card applies to Psiphon/Tor, this one to SHARD.
-        // [renderChainCard] does the swap, so the home screen keeps its height
-        // whichever transport is selected.
-        addView(smartSplitCard, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(56),
-        ).apply { topMargin = dp(10) })
-
-        // Masque-over-masque, the third occupant of the same slot: MASQUE's own
-        // chained mode. [renderChainCard] keeps exactly one of the three cards
-        // visible, so the screen keeps its height here too.
-        addView(mimCard, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(56),
-        ).apply { topMargin = dp(10) })
-
-        // Gool over masque, the fourth occupant of the same slot: WoW's own
-        // carrier choice — wireguard registered through the masque tunnel for a
-        // foreign exit, or classic wireguard-in-wireguard. [renderChainCard]
-        // keeps exactly one of the four cards visible, so the screen keeps its
-        // height here too.
-        addView(goolCard, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(56),
-        ).apply { topMargin = dp(10) })
-
-        // WireGuard over masque, the fifth occupant of the same slot (3.2.45):
-        // WireGuard's own carrier choice. [renderChainCard] keeps exactly one
-        // of the five cards visible, so the screen keeps its height here too.
-        addView(wgOverMasqueCard, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(56),
-        ).apply { topMargin = dp(10) })
-
-        // The LOG / SPLIT / SCAN MODE action bar used to sit here. Its three
-        // destinations are now rows in Settings, next to the other things that
-        // configure a session, and the space it occupied is what the transport
-        // rail's second row uses — so adding SHARD cost the home screen no height.
-        //
-        // None of the three belonged on the first screen: SPLIT was already
-        // duplicated as a Settings row, SCAN MODE only applies to MASQUE and
-        // WireGuard, and LOG is where you go after something has gone wrong.
-
-        // Fills the gap that used to sit between the action bar and the bottom
-        // inset. Weight is one Path; it only animates while connected.
+        // The signal trace under the picker: flat and grey at rest, rippling in
+        // the connected accent once traffic flows. It was built but never
+        // attached before, so this is also the first time the caption appears.
         addView(footerWave, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(44),
+            dp(30),
         ).apply { topMargin = dp(8) })
     }
+
+    /**
+     * The country-and-address pill under the headline: a quiet fact strip
+     * that turns mint when the tunnel carries the traffic in it.
+     */
+    private fun buildStatusPill(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(14), dp(7), dp(14), dp(7))
+        // Glassy over the map: a translucent dark fill so the geography
+        // reads through, with a hairline to hold the edge.
+        background = roundedBackground(
+            Sculpt.withAlpha(Sculpt.blend(SURFACE, palette.canvas, 0.55f), 0.72f),
+            999,
+            Sculpt.withAlpha(palette.ink, 0.14f),
+        )
+        statusPill = this
+
+        statusDot = View(this@MainActivity).apply {
+            background = roundedBackground(Sculpt.withAlpha(palette.muted, 0.85f), 999, 0)
+        }
+        addView(statusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(9) })
+
+        statusCountryLabel = label(Strings.t("Locating"), 12.5f, INK, TypefaceStyle.MEDIUM).apply {
+            setSingleLine(true)
+        }
+        addView(statusCountryLabel, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { marginEnd = dp(7) })
+
+        addView(label("·", 12.5f, Sculpt.withAlpha(MUTED, 0.6f)).apply {
+            setSingleLine(true)
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { marginEnd = dp(7) })
+
+        statusIpLabel = label("···", 13f, INK).apply {
+            typeface = Typefaces.mono(this@MainActivity)
+            setSingleLine(true)
+        }
+        addView(statusIpLabel, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+    }
+
+    /**
+     * One fact, one row: the live round-trip number. No chart, no history -
+     * the number is the news, and it refreshes itself while connected.
+     */
+    /** Ping dot colour by latency band: green, orange, red. */
+    private fun setTextPingDot(ms: Int) {
+        pingDot?.alpha = 1f
+        pingDot?.background = roundedBackground(
+            Sculpt.withAlpha(
+                when {
+                    ms <= 100 -> palette.connected
+                    ms <= 250 -> palette.amber
+                    else -> palette.danger
+                },
+                0.95f,
+            ),
+            999,
+            0,
+        )
+    }
+
+    private fun buildPingRow(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(16), dp(10), dp(16), dp(10))
+        background = Sculpt.flatBackground(
+            resources.displayMetrics.density,
+            Sculpt.blend(SURFACE, INK, 0.02f),
+            18,
+            stroke = DIVIDER,
+        )
+        addView(label(Strings.t("LIVE PING"), 9.5f, Sculpt.withAlpha(palette.faint, 0.95f), TypefaceStyle.MEDIUM).apply {
+            letterSpacing = spacing(0.14f)
+        })
+        addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
+        // The pulsing marker: solid while a measurement is in flight.
+        addView(View(this@MainActivity).apply {
+            background = roundedBackground(palette.connected, 999, 0)
+            alpha = 0.25f
+        }, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(10) })
+        chipLatency.textSize = 15f
+        chipLatency.setTextColor(INK)
+        chipLatency.typeface = Typefaces.mono(this@MainActivity)
+        addView(chipLatency, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+    }
+
+    /**
+     * One writer for everything the home screen says about location: the
+     * pill's country and address, the map's focus and tint. Every IP lookup
+     * funnels through here so the three views can never disagree.
+     */
+    private fun renderHomeStatus(
+        address: String,
+        countryCode: String?,
+        tunnelled: Boolean,
+        measuring: Boolean = false,
+        note: String? = null,
+    ) {
+        val countryName = IsoCountries.displayName(countryCode)
+        statusCountryLabel?.text = when {
+            measuring -> Strings.t("Locating")
+            countryName != null -> {
+                // A flag turns the pill from a string into a place at a glance.
+                val flag = countryCode?.takeIf { it.length == 2 }?.let { IpFormatter.flag(it) }.orEmpty()
+                if (flag.isNotBlank()) "$flag $countryName" else countryName
+            }
+            address.isNotBlank() && address != "IP unavailable" -> Strings.t("Unknown location")
+            else -> Strings.t("Not connected")
+        }
+        statusIpLabel?.text = when {
+            address.isBlank() || address == "IP unavailable" -> "···"
+            else -> address
+        }
+        val accent = if (tunnelled) palette.connected else palette.muted
+        statusDot?.background = roundedBackground(
+            Sculpt.withAlpha(accent, 0.95f),
+            999,
+            Sculpt.withAlpha(accent, 0.35f),
+        )
+        // A breathing halo on the dot while protected: the pill reads as a live
+        // instrument, not a static label. Still when exposed, so "off" is calm.
+        statusDotPulse?.cancel()
+        statusDotPulse = null
+        statusDot?.alpha = 1f
+        if (tunnelled) {
+            statusDotPulse = android.animation.ValueAnimator.ofFloat(0.5f, 1f).apply {
+                duration = 1_500L
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                repeatMode = android.animation.ValueAnimator.REVERSE
+                addUpdateListener { statusDot?.alpha = it.animatedValue as Float }
+                start()
+            }
+        }
+        // A shallow gradient instead of a flat wash: over the map, a flat fill
+        // reads as a sticker, while two neighbouring tones read as glass.
+        statusPill?.background = SettingsPanelDrawable(
+            resources.displayMetrics.density,
+            if (tunnelled) Sculpt.withAlpha(Sculpt.blend(SURFACE, palette.connected, 0.50f), 0.80f)
+            else Sculpt.withAlpha(Sculpt.blend(SURFACE, palette.canvas, 0.55f), 0.74f),
+            if (tunnelled) Sculpt.withAlpha(Sculpt.blend(SURFACE, palette.connected, 0.18f), 0.72f)
+            else Sculpt.withAlpha(Sculpt.blend(SURFACE, palette.canvas, 0.30f), 0.68f),
+            if (tunnelled) Sculpt.withAlpha(palette.connected, 0.40f) else Sculpt.withAlpha(palette.ink, 0.14f),
+            999f,
+            1f,
+            0.10f,
+        )
+        // A small pop when the pill flips between exposed and protected: the
+        // colour change alone is easy to miss on a busy map.
+        val flipped = lastTunnelled != null && lastTunnelled != tunnelled
+        lastTunnelled = tunnelled
+        if (flipped) {
+            statusPill?.animate()?.cancel()
+            statusPill?.scaleX = 1f
+            statusPill?.scaleY = 1f
+            statusPill?.animate()?.scaleX(1.06f)?.scaleY(1.06f)?.setDuration(130L)
+                ?.withEndAction {
+                    statusPill?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(190L)?.start()
+                }
+                ?.start()
+        }
+        lockIcon?.setConnected(tunnelled)
+        lockIcon?.setConnecting(visualState == CircuitConnectView.State.CONNECTING)
+        paintHomeTint()
+        // The map follows the CURRENT address: unknown country means the
+        // whole-world view, not a stale focus.
+        homeMap.setStatus(countryCode, tunnelled)
+    }
+
+    /** Top-of-map tint: rose exposed, amber negotiating, green protected. */
+    private fun paintHomeTint() {
+        val tint = when (visualState) {
+            CircuitConnectView.State.CONNECTING -> palette.mint
+            CircuitConnectView.State.CONNECTED, CircuitConnectView.State.DEGRADED -> palette.connected
+            CircuitConnectView.State.FAILED -> palette.danger
+            else -> Sculpt.blend(palette.canvas, palette.danger, 0.30f)
+        }
+        homeTintTop?.setState(tint)
+    }
+
+    /**
+     * The tunnels, inline and at hand: a two-row deck of accent-coloured tiles
+     * with a highlight that slides to the pick. One tap selects, nothing opens.
+     */
+    private fun buildProtocolChips(): View {
+        val deck = ProtocolDeck(
+            this,
+            palette,
+            Protocol.entries.map { railLabel(it) },
+        ) { index ->
+            Protocol.entries.getOrNull(index)?.let { protocol ->
+                if (protocol != selectedProtocol) updateConnectionMode(protocol)
+            }
+        }
+        deck.selectedIndex = Protocol.entries.indexOf(selectedProtocol).coerceAtLeast(0)
+        protocolChips = deck
+        return deck
+    }
+
 
     private fun refreshPublicIp(resetRetry: Boolean = true) {
         // IP/flag lookups belong only to the stable disconnected or connected states.
@@ -1987,7 +2497,7 @@ class MainActivity : Activity() {
         // request from this process could add is more accurate.
         if (coreExitIp.isNotBlank()) {
             ipRequest++
-            exitNodeCard.render(
+            renderHomeStatus(
                 coreExitIp,
                 coreExitCountry.takeIf { it.isNotBlank() },
                 isTunnelActive(),
@@ -2004,7 +2514,7 @@ class MainActivity : Activity() {
             !Tun2SocksManager.isRunning
         ) {
             ipRequest++
-            exitNodeCard.render("", null, isTunnelActive(), measuring = true)
+            renderHomeStatus("", null, isTunnelActive(), measuring = true)
             return
         }
         if (ipRefreshInFlight) {
@@ -2013,7 +2523,7 @@ class MainActivity : Activity() {
         }
         ipRefreshInFlight = true
         val request = ++ipRequest
-        exitNodeCard.render("", null, isTunnelActive())
+        renderHomeStatus("", null, isTunnelActive())
         Thread {
             val result = runCatching {
                 repeat(IP_FETCH_ATTEMPTS) { attempt ->
@@ -2051,7 +2561,7 @@ class MainActivity : Activity() {
                     // user to do by hand what it should have done itself. Wait for
                     // the interface teardown to finish and ask again.
                     ipRetryAttempt++
-                    exitNodeCard.render(
+                    renderHomeStatus(
                         "", null, false,
                         measuring = true,
                         note = "waiting for the network to come back",
@@ -2060,7 +2570,7 @@ class MainActivity : Activity() {
                     return@runOnUiThread
                 }
                 ipRetryAttempt = 0
-                exitNodeCard.render(ip, country.takeIf { it.isNotBlank() }, isTunnelActive())
+                renderHomeStatus(ip, country.takeIf { it.isNotBlank() }, isTunnelActive())
                 if (isTunnelActive() && ip != "IP unavailable") {
                     updateNotificationHealth(ip = ip)
                     // Tor is the case that needs this: Cloudflare reports loc=T1
@@ -2229,7 +2739,7 @@ class MainActivity : Activity() {
                 if (request != countryRequest || countryLookupIp != ip) return@runOnUiThread
                 if (country.isNullOrBlank()) return@runOnUiThread
                 coreExitCountry = country
-                exitNodeCard.render(ip, country, isTunnelActive())
+                renderHomeStatus(ip, country, isTunnelActive())
                 // The notification names the exit country too. Psiphon reports
                 // its own through onConnectedServerRegion and wins; this is the
                 // fallback for transports that cannot self-report.
@@ -2272,14 +2782,14 @@ class MainActivity : Activity() {
         showingLogs = true
         logsPage?.let(pageHost::removeView)
         val page = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
+            background = Sculpt.pageBackdrop(palette.canvas, palette.primary)
             isClickable = true
         }
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val header = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(createHeaderBackButton { closeLogsScreen() }, LinearLayout.LayoutParams(dp(48), dp(56)))
-            addView(label(Strings.t("Logs"), 22f, INK, TypefaceStyle.MEDIUM), LinearLayout.LayoutParams(
+            addView(createHeaderBackButton { closeLogsScreen() }, LinearLayout.LayoutParams(dp(46), dp(46)))
+            addView(label(Strings.t("Logs"), 21f, INK, TypefaceStyle.MEDIUM), LinearLayout.LayoutParams(
                 0,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 1f,
@@ -2297,6 +2807,9 @@ class MainActivity : Activity() {
             // book read from the same source answers any question about a token.
         }
         content.addView(header)
+        content.addView(fadingRule(primary, 1, 0.30f), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1),
+        ).apply { topMargin = dp(2) })
         content.addView(label(Strings.t("Tunnel and VPN events"), 14f, MUTED), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -2325,6 +2838,7 @@ class MainActivity : Activity() {
                 setPadding(dp(12), dp(8), dp(12), dp(8))
                 isClickable = true
                 isFocusable = true
+                springPress(0.96f)
                 setOnClickListener {
                     selectedLogTab = tab
                     tabViews.forEach { (item, view) ->
@@ -2404,6 +2918,7 @@ class MainActivity : Activity() {
                 background = roundedBackground(SURFACE_VARIANT, 14, DIVIDER)
                 isClickable = true
                 isFocusable = true
+                springPress(0.96f)
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                     onClick(this)
@@ -2921,7 +3436,7 @@ class MainActivity : Activity() {
      * the content, which is the honest place to reject a wrong pick.
      */
     private fun importSettings() {
-        if (TunnelStatus.isActive() || visualState == OrbitDialView.State.CONNECTING) {
+        if (TunnelStatus.isActive() || visualState == CircuitConnectView.State.CONNECTING) {
             toastShort(Strings.t("Disconnect first — a restore changes what the tunnel uses"))
             return
         }
@@ -3007,7 +3522,7 @@ class MainActivity : Activity() {
     }
 
     private fun confirmResetSettings() {
-        if (TunnelStatus.isActive() || visualState == OrbitDialView.State.CONNECTING) {
+        if (TunnelStatus.isActive() || visualState == CircuitConnectView.State.CONNECTING) {
             toastShort(Strings.t("Disconnect first — a reset changes what the tunnel uses"))
             return
         }
@@ -3115,8 +3630,8 @@ class MainActivity : Activity() {
     }
 
     private fun openScannerScreen(animate: Boolean = true) {
-        if (visualState == OrbitDialView.State.CONNECTING ||
-            visualState == OrbitDialView.State.CONNECTED ||
+        if (visualState == CircuitConnectView.State.CONNECTING ||
+            visualState == CircuitConnectView.State.CONNECTED ||
             TunnelStatus.isActive()
         ) return
 
@@ -3124,7 +3639,7 @@ class MainActivity : Activity() {
         scannerPage?.let(pageHost::removeView)
 
         val page = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
+            background = Sculpt.pageBackdrop(palette.canvas, palette.primary)
             isClickable = true
         }
         val scroll = ScrollView(this).apply {
@@ -3136,14 +3651,10 @@ class MainActivity : Activity() {
             setPadding(dp(24), dp(16), dp(24), dp(24))
         }
 
-        val header = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(CANVAS)
-            addView(createHeaderBackButton { closeScannerScreen() }, LinearLayout.LayoutParams(dp(48), dp(48)))
-            addView(label(Strings.t("Scanner options"), 22f, INK, TypefaceStyle.MEDIUM).apply {
-                setPadding(dp(4), 0, 0, 0)
-            })
-        }
+        // Transparent on purpose: the header is pinned OVER the page's gradient
+        // backdrop. A second backdrop compressed into this row's bounds rendered
+        // as a dark band behind the title.
+        val header = pageHeader(Strings.t("Scanner options")) { closeScannerScreen() }
         content.addView(label(Strings.t("Choose Aether's endpoint-discovery budget and address families"), 14f, MUTED), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -3383,277 +3894,553 @@ class MainActivity : Activity() {
         return SelectionOption(row, title, indicator, 18).also { setSelectionState(it, selected, animate = false) }
     }
 
-    private fun openModeScreen() {
-        if (visualState == OrbitDialView.State.CONNECTING ||
-            visualState == OrbitDialView.State.CONNECTED ||
-            TunnelStatus.isActive()
-        ) return
+    // ── Bottom sheets ───────────────────────────────────────────────────
+    // Two drawers spring up from the bottom edge: the protocol picker (half
+    // height) and Settings (tall, scrollable, fully sectioned). Both carry a
+    // drag handle, dismiss on swipe-down or backdrop tap, and animate with a
+    // single translate-Y - the only property a drawer needs.
 
-        showingMode = true
-        modePage?.let(pageHost::removeView)
+    private fun showSettingsSheet() {
+        showingSettings = true
+        settingsSheet?.let(pageHost::removeView)
 
-        val page = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
-            isClickable = true
+        val scrim = View(this).apply {
+            setBackgroundColor(Sculpt.withAlpha(Color.BLACK, 0.68f))
+            setOnClickListener { closeSettingsSheet() }
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(16), dp(24), dp(24))
+            tag = "settings_sheet_content"
+            setPadding(dp(18), dp(2), dp(18), dp(26))
         }
+        buildSettingsSheetContent(content)
 
-        val header = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(createHeaderBackButton { closeModeScreen() }, LinearLayout.LayoutParams(dp(48), dp(48)))
-            addView(label(Strings.t("Connection mode"), 22f, INK, TypefaceStyle.MEDIUM).apply {
-                setPadding(dp(4), 0, 0, 0)
-            })
-        }
-        content.addView(header, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { bottomMargin = dp(8) })
-
-        content.addView(label(Strings.t("Choose how MSN-GUARD connects"), 14f, MUTED), LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { marginStart = dp(4); bottomMargin = dp(24) })
-
-        val options = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        Protocol.entries.forEachIndexed { index, protocol ->
-            options.addView(createModeOption(protocol), LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(76),
-            ).apply { if (index > 0) topMargin = dp(12) })
-        }
-
-        content.addView(options)
-        page.addView(content, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        ))
-
-        page.setOnApplyWindowInsetsListener { _, insets ->
-            content.setPadding(dp(24), insets.systemWindowInsetTop + dp(16), dp(24), insets.systemWindowInsetBottom + dp(24))
-            insets
-        }
-
-        modePage = page
-        pageHost.addView(page)
-        page.requestApplyInsets()
-        animatePageOpen(page)
-        staggerListItems(options)
-    }
-
-    private fun closeModeScreen() {
-        showingMode = false
-        modePage?.let { animatePageClose(it) { modePage = null } }
-    }
-
-    private fun createModeOption(protocol: Protocol): LinearLayout {
-        val selected = protocol == selectedProtocol
-        return LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(20), 0, dp(20), 0)
-            background = roundedBackground(
-                if (selected) selectedSurface else SURFACE_VARIANT,
-                20,
-                if (selected) primary else SURFACE_VARIANT,
-            )
-            isClickable = protocol.androidAvailable
-            isFocusable = protocol.androidAvailable
-            alpha = if (protocol.androidAvailable) 1f else DISABLED_ALPHA
-            setOnClickListener {
-                if (!protocol.androidAvailable) return@setOnClickListener
-                if (protocol != selectedProtocol) updateConnectionMode(protocol)
-                closeModeScreen()
-            }
-
-            val texts = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-            texts.addView(label(protocol.label, 16f, INK, TypefaceStyle.MEDIUM).apply {
-                // RTL ROW RULE (3.4.25): the mode title pins to the row's START
-                // edge — right in Persian, left in English; unpinned TextViews
-                // stay physically left and read reversed in RTL.
-                gravity = Gravity.START
-                textAlignment = android.view.View.TEXT_ALIGNMENT_VIEW_START
-            })
-            texts.addView(label(protocol.description, 13f, MUTED).apply {
-                gravity = Gravity.START
-            }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(2) })
-
-            addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (selected) addView(label(Strings.t("CURRENT"), 11f, PRIMARY_TEXT, TypefaceStyle.MEDIUM).apply {
-                letterSpacing = if (AppLanguage.current() == "fa") 0f else spacing(0.08f)
-                // The badge pins to the END edge, opposite the title, in every
-                // locale (RTL ROW RULE 3.4.25).
-                gravity = Gravity.END
-            }) else if (!protocol.androidAvailable) addView(label(Strings.t("DESKTOP ONLY"), 11f, MUTED, TypefaceStyle.MEDIUM).apply {
-                letterSpacing = if (AppLanguage.current() == "fa") 0f else spacing(0.05f)
-                gravity = Gravity.END
-            })
-        }
-    }
-
-
-    private fun openSettingsScreen(animate: Boolean = true) {
-        showingSettings = true
-        settingsPage?.let(pageHost::removeView)
-
-        val page = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
-            isClickable = true
-        }
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
+            addView(content, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
         }
-        val content = LinearLayout(this).apply {
+        val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(16), dp(24), dp(24))
+            background = settingsSheetBackdrop()
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+            isClickable = true
         }
-
-        val header = LinearLayout(this).apply {
+        // A lit hairline across the top edge: the sheet's lid.
+        sheet.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(
+                Sculpt.withAlpha(primary, 0f),
+                Sculpt.withAlpha(primary, 0.85f),
+                Sculpt.withAlpha(palette.violet, 0.85f),
+                Sculpt.withAlpha(primary, 0f),
+            ))
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(2),
+        ).apply { bottomMargin = dp(9) })
+        sheet.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(
+                Sculpt.withAlpha(primary, 0.55f),
+                Sculpt.withAlpha(palette.violet, 0.75f),
+            )).apply { cornerRadius = dp(999).toFloat() }
+        }, LinearLayout.LayoutParams(dp(46), dp(5)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(14)
+        })
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(CANVAS)
-            addView(createHeaderBackButton { closeSettingsScreen() }, LinearLayout.LayoutParams(dp(48), dp(48)))
-            addView(label(Strings.t("Settings"), 22f, INK, TypefaceStyle.MEDIUM).apply {
-                setPadding(dp(4), 0, 0, 0)
-            })
-        }
-        // PROFILE sits above everything, because the profile decides what every
-        // row below it means. It is the only section that rebuilds the whole
-        // page on a change, so it has to be read first and built first.
-        content.addView(expandableSection(Strings.t("PROFILE"), id = "PROFILE") { body ->
-            profileRow = navRow(Strings.t("Profile"), Profiles.activeName(this)) { chooseProfile() }
-            body.addView(profileRow, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(10) })
-        }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(26) })
-        content.addView(expandableSection(Strings.t("PROTECTION"), id = "PROTECTION") { body ->
-            body.addView(createToggleRow(Strings.t("Kill switch"), Strings.t("Block all traffic if the tunnel drops"), killSwitchEnabled()) {
-                preferences().edit().putBoolean(KILL_SWITCH, it).apply()
-            }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(10) })
-
-            // Auto-reconnect sits next to the kill switch because the two answer the
-            // same question — "the tunnel just died, now what?" — and a user who wants
-            // one usually wants the other. It is deliberately NOT tied to the kill
-            // switch: blocking traffic and retrying are independent choices, and
-            // pairing them would mean you cannot retry without blocking.
-            body.addView(createToggleRow(
-                Strings.t("Auto reconnect"),
-                Strings.t("Reconnect automatically if the tunnel drops"),
-                autoReconnectEnabled(),
-            ) {
-                preferences().edit().putBoolean(MsnGuardVpnService.AUTO_RECONNECT_PREF, it).apply()
-            }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) })
-
-            // BATTERY OPTIMIZATION. Not a toggle: it is a row that opens the
-            // system's doze-whitelist dialog, so it reads the current state and
-            // shows it as the row's value the way a toggle would.
-            //
-            // This is the single most-asked-for row on Huawei and Xiaomi, whose
-            // vendor power managers kill a foreground service the doze whitelist
-            // does not name. An auto-reconnect cannot help when the process is
-            // dead, and the kill switch cannot stay up either — so on those
-            // devices this row is what makes the tunnel survive a locked screen.
-            batteryRow = navRow(
-                Strings.t("Battery Optimization"),
-                Strings.t("Background Running"),
-            ) { requestBatteryOptimization() }
-            body.addView(batteryRow, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) })
-        }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(26) })
-
-        content.addView(expandableSection(Strings.t("ROUTING & DATA"), id = "ROUTING & DATA") { body ->
-            body.addView(navRow(Strings.t("Traffic monitor"), trafficHeadline()) { openTrafficMonitorScreen() }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(10) })
-            splitTunnelSummaryButton = navRow(Strings.t("Split tunneling"), splitTunnelSummary()) { openSplitTunnelScreen() }
-            body.addView(splitTunnelSummaryButton, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) })
-            // The switch this writes existed before, fed only the removed proxy mode's
-            // SOCKS bind, and was deleted because in VPN mode it changed nothing the
-            // user could see. It changes something now: the service applies the
-            // preference on every VPN path — SHARD, Psiphon, Tor and the chain included,
-            // not just the Rust core — so a printer, NAS or router page reached by its
-            // local address stays reachable while the tunnel is up.
-            //
-            // Off by default, and it must stay that way: sending LAN destinations around
-            // the tunnel is a routing decision the user should make, and on Tor it means
-            // those destinations leave the circuit.
-            body.addView(createToggleRow(
-                Strings.t("Local network access"),
-                Strings.t("Reach printers, NAS and your router while connected"),
-                lanBypassEnabled(),
-            ) {
-                preferences().edit().putBoolean(MsnGuardVpnService.LAN_BYPASS_PREF, it).apply()
-            }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) })
-
-            // BYPASS IRAN. Iranian IP ranges leave through the carrier link and
-            // never enter the tunnel. Implemented as Android excludeRoute() on
-            // the TUN, which is the only layer every transport passes through —
-            // see MsnGuardVpnService.applyIranBypass for why a rule inside any
-            // one transport would leave the others uncovered.
-            //
-            // Off by default. An Iranian destination the user was deliberately
-            // tunnelling (a bank that blocks foreign source addresses, an
-            // exit-country choice) stops working the moment this is on, so this
-            // is the user's routing decision to make.
-            body.addView(createToggleRow(
-                Strings.t("Bypass Iran"),
-                Strings.t("Iranian sites and apps go direct, outside the tunnel"),
-                iranBypassEnabled(),
-            ) {
-                preferences().edit().putBoolean(MsnGuardVpnService.IRAN_BYPASS_PREF, it).apply()
-                // The TUN is already up with the old route table; the exclusion
-                // only takes effect on the next establish(). Reconnecting is the
-                // honest way to say "this needs a second" rather than silently
-                // leaving the old routing in place until the next reboot.
-                if (it) toastShort(Strings.t("Reconnect to apply the new routing"))
-            }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) })
-            // PERF moved here off the home screen: a once-a-year knob does not earn
-            // a quarter of the first thing the user sees.
-            var perfRow: OrbitSettingsRow? = null
-            perfRow = navRow(Strings.t("Performance"), perfProfile().label) {
-                choosePerfProfile { perfRow?.setValue(perfProfile().label) }
+            val heading = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(label(Strings.t("Settings"), 21f, INK, TypefaceStyle.MEDIUM))
+                addView(label("MSN-GUARD  ·  v" + appVersion(), 10.5f, Sculpt.withAlpha(MUTED, 0.85f)).apply {
+                    letterSpacing = spacing(0.06f)
+                }, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(2) })
             }
-            body.addView(perfRow, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) })
+            addView(heading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(FrameLayout(this@MainActivity).apply {
+                background = SettingsPanelDrawable(
+                    resources.displayMetrics.density,
+                    Sculpt.withAlpha(primary, 0.18f),
+                    Sculpt.withAlpha(primary, 0.08f),
+                    Sculpt.withAlpha(primary, 0.32f),
+                    999f,
+                    1f,
+                    0.08f,
+                )
+                addView(TextView(this@MainActivity).apply {
+                    text = "✕"
+                    textSize = 15f
+                    setTextColor(primary)
+                    gravity = Gravity.CENTER
+                }, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER,
+                ))
+                contentDescription = Strings.t("Done")
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { closeSettingsSheet() }
+            }, LinearLayout.LayoutParams(dp(38), dp(38)))
+        }
+        sheet.addView(titleRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(10) })
+        sheet.addView(scroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            1f,
+        ))
+        sheet.setOnApplyWindowInsetsListener { v, insets ->
+            (scroll.layoutParams as LinearLayout.LayoutParams).let {
+                // Nothing clever: the scroll simply ends above the nav bar.
+            }
+            v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight,
+                insets.systemWindowInsetBottom + dp(10))
+            insets
+        }
+
+        val overlay = FrameLayout(this).apply { isClickable = false }
+        overlay.addView(scrim, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        overlay.addView(sheet, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            (pageHost.height * 0.88f).toInt(),
+            Gravity.BOTTOM,
+        ))
+
+        settingsSheet = overlay
+        pageHost.addView(overlay, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        overlay.requestApplyInsets()
+        attachSheetDrag(sheet, sheet, topDismissRatio = 0.14f) { closeSettingsSheet() }
+        sheet.post {
+            sheet.translationY = sheet.height.toFloat()
+            sheet.animate().translationY(0f).setDuration(380)
+                .setInterpolator(PathInterpolator(0.22f, 1.1f, 0.32f, 1f))
+                .start()
+            scrim.alpha = 0f
+            scrim.animate().alpha(1f).setDuration(220).start()
+        }
+        staggerListItems(content)
+        refreshPsiphonRows()
+        refreshShardRows()
+        // The first group opens itself: a wall of collapsed headers reads as
+        // an empty page.
+        (content.getChildAt(1) as? ExpandableSection)?.setExpanded(true, animate = false)
+    }
+
+    private fun closeSettingsSheet() {
+        showingSettings = false
+        settingsSheet ?: return
+        // Drop the row references with the sheet. Repainting a view whose parent
+        // has been removed is harmless but pointless, and holding them would keep
+        // a destroyed hierarchy alive for as long as the activity lives.
+        connectionModeRow = null
+        psiphonChainRow = null
+        smartSplitRow = null
+        chainOuterRow = null
+        egressRegionRow = null
+        psiphonModeRow = null
+        cdnEdgeIpsRow = null
+        cdnSniRow = null
+        lanSharingRow = null
+        torModeRowRef = null
+        torChainRowRef = null
+        torChainOuterRow = null
+        torRegionRowRef = null
+        torBridgeRowRef = null
+        tunnelTypeRow = null
+        proxyPortRow = null
+        logVerbosityRow = null
+        scannerRow = null
+        shardPoolRow = null
+        shardCustomIpRow = null
+        shardReMeasureRow = null
+        settingsBackupRow = null
+        val overlay = settingsSheet
+        settingsSheet = null
+        val vg = overlay as? ViewGroup ?: return
+        val scrim = vg.getChildAt(0)
+        val sheet = vg.getChildAt(1)
+        scrim.animate().alpha(0f).setDuration(200).start()
+        sheet.animate().translationY(sheet.height.toFloat()).setDuration(300)
+            .setInterpolator(PathInterpolator(0.4f, 0f, 0.8f, 1f))
+            .withEndAction { pageHost.removeView(overlay) }
+            .start()
+    }
+
+    /**
+     * The settings sheet's own backdrop: a shallow vertical gradient that
+     * starts a touch brand-tinted at the lid and settles into the surface
+     * colour, with only the top corners rounded.
+     */
+    private fun settingsSheetBackdrop(): GradientDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TOP_BOTTOM,
+        intArrayOf(Sculpt.blend(SURFACE, primary, 0.07f), SURFACE),
+    ).apply {
+        cornerRadii = floatArrayOf(
+            dp(30).toFloat(), dp(30).toFloat(),
+            dp(30).toFloat(), dp(30).toFloat(),
+            0f, 0f, 0f, 0f,
+        )
+        setStroke(dp(1), Sculpt.withAlpha(primary, 0.16f))
+    }
+
+    /** Rounded-top backdrop for both sheets. */
+    private fun sheetBackdrop(): GradientDrawable = GradientDrawable().apply {
+        setColor(SURFACE)
+        cornerRadii = floatArrayOf(
+            dp(26).toFloat(), dp(26).toFloat(),
+            dp(26).toFloat(), dp(26).toFloat(),
+            0f, 0f, 0f, 0f,
+        )
+    }
+
+    /**
+     * Swipe the sheet down to dismiss. The whole sheet is the grab area: the
+     * finger translates the sheet with a soft anchor (down only), and letting
+     * go past [topDismissRatio] of the sheet height finishes the gesture -
+     * anything less springs back.
+     */
+    private fun attachSheetDrag(sheet: View, grabArea: View, topDismissRatio: Float, onDismiss: () -> Unit) {
+        var startY = 0f
+        var dragging = false
+        grabArea.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startY = e.rawY
+                    dragging = true
+                    sheet.animate().cancel()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (dragging) {
+                        // Anchor: every pixel pulls less than a pixel, so the
+                        // sheet feels weighted rather than glued to the finger.
+                        val dy = ((e.rawY - startY) * 0.92f).coerceAtLeast(0f)
+                        sheet.translationY = dy
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        dragging = false
+                        if (sheet.translationY > sheet.height * topDismissRatio) {
+                            onDismiss()
+                        } else {
+                            sheet.animate().translationY(0f).setDuration(260)
+                                .setInterpolator(PathInterpolator(0.22f, 1.1f, 0.32f, 1f))
+                                .start()
+                        }
+                        grabArea.performClick()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /**
+     * One-line tunnel blurbs for the picker cells. protocol.description is
+     * written for the old tall cards; these say what each tunnel IS in the
+     * space a drawer row has.
+     */
+    private fun reloadSettingsRows() {
+        if (!showingSettings) return
+        val sheet = settingsSheet ?: return
+        connectionModeRow = null
+        psiphonChainRow = null
+        smartSplitRow = null
+        chainOuterRow = null
+        egressRegionRow = null
+        psiphonModeRow = null
+        cdnEdgeIpsRow = null
+        cdnSniRow = null
+        lanSharingRow = null
+        torModeRowRef = null
+        torChainRowRef = null
+        torChainOuterRow = null
+        torRegionRowRef = null
+        torBridgeRowRef = null
+        tunnelTypeRow = null
+        proxyPortRow = null
+        logVerbosityRow = null
+        scannerRow = null
+        shardPoolRow = null
+        shardCustomIpRow = null
+        shardReMeasureRow = null
+        settingsBackupRow = null
+        val content = sheet.findViewWithTag<LinearLayout>("settings_sheet_content") ?: return
+        content.removeAllViews()
+        buildSettingsSheetContent(content)
+        refreshPsiphonRows()
+        refreshShardRows()
+        (content.getChildAt(1) as? ExpandableSection)?.setExpanded(true, animate = false)
+    }
+
+    private fun buildSettingsSheetContent(content: LinearLayout) {
+        content.addView(settingsProfileStrip(), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(12) })
+        content.addView(expandableSection(Strings.t("Protection"), id = "S_PROTECTION") { body ->
+            buildProtectionRows(body)
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(26) })
+        ).apply { topMargin = dp(10) })
+        content.addView(expandableSection(Strings.t("Routing & data"), id = "S_ROUTING") { body ->
+            buildTunnelDataRows(body)
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) })
+        buildTransportRows(content)
+        buildAppRows(content)
+    }
 
-        content.addView(expandableSection(Strings.t("CONNECTION"), id = "CONNECTION") { body ->
+    private fun settingsProfileStrip(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(14), dp(13), dp(12), dp(13))
+        background = SettingsPanelDrawable(
+            resources.displayMetrics.density,
+            Sculpt.blend(SURFACE_VARIANT, primary, 0.16f),
+            Sculpt.blend(SURFACE_VARIANT, palette.violet, 0.10f),
+            Sculpt.withAlpha(primary, 0.34f),
+            20f,
+            1f,
+            0.10f,
+            primary,
+        )
+        isClickable = true
+        isFocusable = true
+        contentDescription = Strings.t("Profile") + ", " + Profiles.activeName(this@MainActivity)
+        setOnClickListener { chooseProfile() }
+        setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> view.animate()
+                    .scaleX(0.985f).scaleY(0.985f).setDuration(90).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.animate()
+                    .scaleX(1f).scaleY(1f).setDuration(170)
+                    .setInterpolator(motionInterpolator).start()
+            }
+            false
+        }
+
+        addView(FrameLayout(this@MainActivity).apply {
+            background = SettingsPanelDrawable(
+                resources.displayMetrics.density,
+                Sculpt.withAlpha(primary, 0.22f),
+                Sculpt.withAlpha(palette.violet, 0.12f),
+                Sculpt.withAlpha(primary, 0.45f),
+                999f,
+                1f,
+                0.14f,
+                primary,
+            )
+            addView(BrandMarkView(this@MainActivity, palette).apply {
+                setPadding(dp(8), dp(9), dp(8), dp(9))
+            }, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ))
+        }, LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginEnd = dp(13) })
+
+        val labels = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+        labels.addView(label(Strings.t("Profile"), 10f, Sculpt.withAlpha(MUTED, 0.9f), TypefaceStyle.MEDIUM).apply {
+            letterSpacing = spacing(0.08f)
+        })
+        labels.addView(label(Profiles.activeName(this@MainActivity), 15.5f, INK, TypefaceStyle.MEDIUM).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(1) })
+        addView(labels, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        // One dot per profile slot, the active one lit: the strip says both
+        // "which profile" and "there are more of them" without a caption.
+        val activeProfile = Profiles.active(this@MainActivity)
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            for (i in 0 until Profiles.COUNT) {
+                addView(View(this@MainActivity).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(if (i == activeProfile) primary else Sculpt.withAlpha(MUTED, 0.32f))
+                    }
+                }, LinearLayout.LayoutParams(dp(6), dp(6)).apply {
+                    marginStart = if (i == 0) 0 else dp(4)
+                })
+            }
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { marginEnd = dp(10) })
+
+        addView(FrameLayout(this@MainActivity).apply {
+            background = SettingsPanelDrawable(
+                resources.displayMetrics.density,
+                Sculpt.withAlpha(primary, 0.20f),
+                Sculpt.withAlpha(primary, 0.09f),
+                Sculpt.withAlpha(primary, 0.34f),
+                999f,
+                1f,
+                0.08f,
+            )
+            addView(TextView(this@MainActivity).apply {
+                text = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) "‹" else "›"
+                textSize = 17f
+                setTextColor(primary)
+                gravity = Gravity.CENTER
+            }, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            ))
+        }, LinearLayout.LayoutParams(dp(30), dp(30)))
+    }
+
+
+    // ── Section builders ────────────────────────────────────────────────
+    // The rows are the ones the accordion page carried; they moved here
+    // verbatim, one page per category, so every ref, callback and refresh
+    // hook keeps working.
+
+    private fun buildProtectionRows(content: LinearLayout) {
+
+        content.addView(createToggleRow(Strings.t("Kill switch"), Strings.t("Block all traffic if the tunnel drops"), killSwitchEnabled()) {
+            preferences().edit().putBoolean(KILL_SWITCH, it).apply()
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) })
+
+        // Auto-reconnect sits next to the kill switch because the two answer the
+        // same question — "the tunnel just died, now what?" — and a user who wants
+        // one usually wants the other. It is deliberately NOT tied to the kill
+        // switch: blocking traffic and retrying are independent choices, and
+        // pairing them would mean you cannot retry without blocking.
+        content.addView(createToggleRow(
+            Strings.t("Auto reconnect"),
+            Strings.t("Reconnect automatically if the tunnel drops"),
+            autoReconnectEnabled(),
+        ) {
+            preferences().edit().putBoolean(MsnGuardVpnService.AUTO_RECONNECT_PREF, it).apply()
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) })
+
+        // BATTERY OPTIMIZATION. Not a toggle: it is a row that opens the
+        // system's doze-whitelist dialog, so it reads the current state and
+        // shows it as the row's value the way a toggle would.
+        //
+        // This is the single most-asked-for row on Huawei and Xiaomi, whose
+        // vendor power managers kill a foreground service the doze whitelist
+        // does not name. An auto-reconnect cannot help when the process is
+        // dead, and the kill switch cannot stay up either — so on those
+        // devices this row is what makes the tunnel survive a locked screen.
+        batteryRow = navRow(
+            Strings.t("Battery Optimization"),
+            Strings.t("Background Running"),
+        ) { requestBatteryOptimization() }
+        content.addView(batteryRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) })
+
+    }
+
+    private fun buildTunnelDataRows(content: LinearLayout) {
+
+        content.addView(navRow(Strings.t("Traffic monitor"), trafficHeadline()) { openTrafficMonitorScreen() }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) })
+        splitTunnelSummaryButton = navRow(Strings.t("Split tunneling"), splitTunnelSummary()) { openSplitTunnelScreen() }
+        content.addView(splitTunnelSummaryButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) })
+        // The switch this writes existed before, fed only the removed proxy mode's
+        // SOCKS bind, and was deleted because in VPN mode it changed nothing the
+        // user could see. It changes something now: the service applies the
+        // preference on every VPN path — SHARD, Psiphon, Tor and the chain included,
+        // not just the Rust core — so a printer, NAS or router page reached by its
+        // local address stays reachable while the tunnel is up.
+        //
+        // Off by default, and it must stay that way: sending LAN destinations around
+        // the tunnel is a routing decision the user should make, and on Tor it means
+        // those destinations leave the circuit.
+        content.addView(createToggleRow(
+            Strings.t("Local network access"),
+            Strings.t("Reach printers, NAS and your router while connected"),
+            lanBypassEnabled(),
+        ) {
+            preferences().edit().putBoolean(MsnGuardVpnService.LAN_BYPASS_PREF, it).apply()
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) })
+
+        // BYPASS IRAN. Iranian IP ranges leave through the carrier link and
+        // never enter the tunnel. Implemented as Android excludeRoute() on
+        // the TUN, which is the only layer every transport passes through —
+        // see MsnGuardVpnService.applyIranBypass for why a rule inside any
+        // one transport would leave the others uncovered.
+        //
+        // Off by default. An Iranian destination the user was deliberately
+        // tunnelling (a bank that blocks foreign source addresses, an
+        // exit-country choice) stops working the moment this is on, so this
+        // is the user's routing decision to make.
+        content.addView(createToggleRow(
+            Strings.t("Bypass Iran"),
+            Strings.t("Iranian sites and apps go direct, outside the tunnel"),
+            iranBypassEnabled(),
+        ) {
+            preferences().edit().putBoolean(MsnGuardVpnService.IRAN_BYPASS_PREF, it).apply()
+            // The TUN is already up with the old route table; the exclusion
+            // only takes effect on the next establish(). Reconnecting is the
+            // honest way to say "this needs a second" rather than silently
+            // leaving the old routing in place until the next reboot.
+            if (it) toastShort(Strings.t("Reconnect to apply the new routing"))
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) })
+        // PERF moved here off the home screen: a once-a-year knob does not earn
+        // a quarter of the first thing the user sees.
+        var perfRow: OrbitSettingsRow? = null
+        perfRow = navRow(Strings.t("Performance"), perfProfile().label) {
+            choosePerfProfile { perfRow?.setValue(perfProfile().label) }
+        }
+        content.addView(perfRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) })
+
+    }
+
+    private fun buildTransportRows(content: LinearLayout) {
+content.addView(expandableSection(Strings.t("CONNECTION"), id = "CONNECTION") { body ->
             // Tunnel type comes FIRST in this section, above the transport picker.
             //
             // It is the most consequential switch in the app — it decides whether the
@@ -3729,16 +4516,6 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(8) })
-            // Held in a field, not a local: the mode screen is a separate page that
-            // writes the preference and pops back here, so the row that shows the
-            // current mode has to be repaintable from outside this builder. Without
-            // that, picking a mode only appeared after leaving and re-entering
-            // settings, because this row was built once with the old value.
-            connectionModeRow = navRow(Strings.t("Connection mode"), selectedProtocol.label) { openModeScreen() }
-            body.addView(connectionModeRow, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(10) })
             body.addView(navRow(Strings.t("Tunnel controls"), Strings.t("Shaping · Anti-DPI")) { openTunnelControlsScreen() }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -3770,12 +4547,13 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(26) })
+        ).apply { topMargin = dp(12) })
 
         // Psiphon gets its own section: all three controls below are meaningless
         // unless the chain is armed, and grouping them says that structurally
         // instead of relying on the user to infer it from a mixed list.
-        content.addView(expandableSection(Strings.t("PSIPHON"), id = "PSIPHON", iconRes = R.drawable.ic_psiphon, iconSizeDp = 22) { body ->
+
+content.addView(expandableSection(Strings.t("PSIPHON"), id = "PSIPHON", iconRes = R.drawable.ic_psiphon, iconSizeDp = 22) { body ->
             // The mode row sits FIRST: it decides the dial model for every connect,
             // and the two CDN fields below only exist to feed it. Reading order
             // matches the packet — mode first, then what the chain carries.
@@ -3855,11 +4633,12 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(26) })
+        ).apply { topMargin = dp(12) })
 
         // Tor section, mirroring the Psiphon one: the mode picker is the only
         // control, and it is meaningful regardless of what else is set.
-        content.addView(expandableSection(Strings.t("TOR"), id = "TOR", iconRes = R.drawable.ic_tor, iconSizeDp = 22) { body ->
+
+content.addView(expandableSection(Strings.t("TOR"), id = "TOR", iconRes = R.drawable.ic_tor, iconSizeDp = 22) { body ->
             torModeRowRef = navRow(Strings.t("Connection mode"), torMode().label) {
                 chooseTorMode {
                     torModeRowRef?.setValue(torMode().label)
@@ -3947,12 +4726,13 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(26) })
+        ).apply { topMargin = dp(12) })
 
         // FOXY — its own top-level section (same shape as LANTERN's), sitting
         // above it. One row into the dedicated page, which owns the Firefox
         // Accounts browser sign-in; MSN never collects the password or code.
-        content.addView(expandableSection(Strings.t("FOXY"), id = "FOXY", iconRes = R.drawable.ic_foxy, iconSizeDp = 22) { body ->
+
+content.addView(expandableSection(Strings.t("FOXY"), id = "FOXY", iconRes = R.drawable.ic_foxy, iconSizeDp = 22) { body ->
             body.addView(navRow(Strings.t("Foxy Account & Setting"), foxyAccountSummary()) { openFoxySettingScreen() }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -3960,13 +4740,14 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(26) })
+        ).apply { topMargin = dp(12) })
 
         // Lantern section, mirroring the Psiphon/Shard layout. Opening the
         // server picker refreshes pings automatically (no separate button):
         // Lantern keeps probing every server in the background, and each open
         // also re-reads the latest probe results and re-ranks by them.
-        content.addView(expandableSection(Strings.t("LANTERN"), id = "LANTERN", iconRes = R.drawable.ic_lantern, iconSizeDp = 22) { body ->
+
+content.addView(expandableSection(Strings.t("LANTERN"), id = "LANTERN", iconRes = R.drawable.ic_lantern, iconSizeDp = 22) { body ->
             lanternServerRow = navRow(Strings.t("Server"), lanternServerLabel()) {
                 chooseLanternServer { lanternServerRow?.setValue(lanternServerLabel()) }
             }
@@ -4000,7 +4781,7 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(26) })
+        ).apply { topMargin = dp(12) })
         //
         // This call used to sit right after the Psiphon rows, where torChainRowRef
         // and torRegionRowRef were still null — so the Tor rows were built and
@@ -4028,7 +4809,8 @@ class MainActivity : Activity() {
         // which is what the chain exists to achieve for Psiphon, and wrapping
         // fragmented TLS inside a second tunnel both doubles the latency and
         // destroys the fragmentation's effect — the DPI sees the outer tunnel.
-        content.addView(expandableSection(Strings.t("SHARD"), id = "SHARD", iconRes = R.drawable.ic_shard, iconSizeDp = 22) { body ->
+
+content.addView(expandableSection(Strings.t("SHARD"), id = "SHARD", iconRes = R.drawable.ic_shard, iconSizeDp = 22) { body ->
             shardPoolRow = navRow(Strings.t("Node list"), shardPoolSummary()) {
                 // force = true: the whole point of tapping this is to bypass the
                 // six-hour interval the background job honours.
@@ -4062,7 +4844,7 @@ class MainActivity : Activity() {
             shardCustomIpRow = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(16), dp(12), dp(16), dp(12))
-                background = Sculpt.sculptedBackground(
+                background = Sculpt.flatBackground(
                     resources.displayMetrics.density,
                     Sculpt.recess(SURFACE, 0.16f),
                     14,
@@ -4103,7 +4885,7 @@ class MainActivity : Activity() {
                 val prefs = profiled()
                 val current = prefs.getString("shard_custom_cf_ip", "")?.trim().orEmpty()
                 if (current.isNotEmpty()) setText(current)
-                setBackground(Sculpt.sculptedBackground(
+                setBackground(Sculpt.flatBackground(
                     resources.displayMetrics.density,
                     Sculpt.recess(SURFACE, 0.16f),
                     8,
@@ -4126,7 +4908,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 setTextColor(palette.mint)
                 setPadding(dp(16), dp(10), dp(16), dp(10))
-                setBackground(Sculpt.sculptedBackground(
+                setBackground(Sculpt.flatBackground(
                     resources.displayMetrics.density,
                     Sculpt.withAlpha(palette.mint, 0.12f),
                     8,
@@ -4207,11 +4989,15 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(26) })
+        ).apply { topMargin = dp(12) })
 
         // APPEARANCE, like BACKUP below it, is about the app rather than about a
         // tunnel, so it sits out here and not under Tunnel Controls.
-        content.addView(expandableSection(Strings.t("APPEARANCE"), id = "APPEARANCE") { body ->
+
+    }
+
+    private fun buildAppRows(content: LinearLayout) {
+content.addView(expandableSection(Strings.t("APPEARANCE"), id = "APPEARANCE") { body ->
             // No stored reference: picking a theme calls recreate(), so the row is
             // rebuilt with the new value rather than being repainted in place.
             body.addView(navRow(Strings.t("Theme"), AppAppearance.mode(this@MainActivity).label) { chooseTheme() }, LinearLayout.LayoutParams(
@@ -4228,13 +5014,14 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(26) })
+        ).apply { topMargin = dp(12) })
 
         // BACKUP sits outside Tunnel Controls, next to ABOUT: it is about the
         // app's own state, not about how a tunnel is shaped, and burying it in a
         // troubleshooting sub-page is where a user would never look for it after
         // reinstalling.
-        content.addView(expandableSection(Strings.t("BACKUP"), id = "BACKUP") { body ->
+
+content.addView(expandableSection(Strings.t("BACKUP"), id = "BACKUP") { body ->
             settingsBackupRow = navRow(Strings.t("Back up settings"), backupSummary()) { exportSettings() }
             body.addView(settingsBackupRow, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -4251,9 +5038,9 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(26) })
+        ).apply { topMargin = dp(12) })
 
-        content.addView(expandableSection(Strings.t("ABOUT"), id = "ABOUT") { body ->
+content.addView(expandableSection(Strings.t("ABOUT"), id = "ABOUT") { body ->
             body.addView(navRow(Strings.t("Check for updates"), "v${appVersion()}") {
                 appUpdater.checkForUpdate()
             }, LinearLayout.LayoutParams(
@@ -4297,61 +5084,15 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(26) })
+        ).apply { topMargin = dp(12) })
 
-        // Now every row refreshPsiphonRows touches — Psiphon's three and Tor's
-        // five — has been built and its ref assigned by the sections above.
-        refreshPsiphonRows()
-        refreshShardRows()
-
-        scroll.addView(content)
-        page.addView(scroll, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        ).apply { topMargin = dp(56) })
-        page.addView(header, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(48),
-            Gravity.TOP,
-        ).apply { marginStart = dp(24); marginEnd = dp(24); topMargin = dp(8) })
-
-        page.setOnApplyWindowInsetsListener { _, insets ->
-            (scroll.layoutParams as FrameLayout.LayoutParams).apply {
-                topMargin = insets.systemWindowInsetTop + dp(56)
-                bottomMargin = insets.systemWindowInsetBottom
-                scroll.layoutParams = this
-            }
-            (header.layoutParams as FrameLayout.LayoutParams).apply {
-                topMargin = insets.systemWindowInsetTop + dp(8)
-                header.layoutParams = this
-            }
-            insets
-        }
-
-        settingsPage = page
-        pageHost.addView(page, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        ))
-        page.requestApplyInsets()
-        if (animate) {
-            animatePageOpen(page)
-            // Ordering matters and is the whole fix: refreshPsiphonRows() ran at the
-            // end of the builder above, so every row already carries its real
-            // isEnabled state, and staggerListItems reads that state to pick each
-            // row's target opacity. Re-asserting availability AFTER this call would
-            // be worse than redundant — setAvailable cancels a running animation, so
-            // it would snap the enabled rows to full opacity while the ungated ones
-            // (labels, section headers) kept fading, which looks like a broken page.
-            staggerListItems(content)
-        }
     }
 
     private fun openTunnelControlsScreen() {
         tunnelControlsPage?.let(pageHost::removeView)
 
         val page = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
+            background = Sculpt.pageBackdrop(palette.canvas, palette.primary)
             isClickable = true
         }
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
@@ -4359,14 +5100,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(16), dp(24), dp(24))
         }
-        content.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(createHeaderBackButton { closeTunnelControlsScreen() }, LinearLayout.LayoutParams(dp(48), dp(56)))
-            addView(label(Strings.t("Tunnel controls"), 22f, INK, TypefaceStyle.MEDIUM))
-        })
+        content.addView(pageHeader(Strings.t("Tunnel controls")) { closeTunnelControlsScreen() })
         content.addView(label(Strings.t("Applied on your next connection"), 13.5f, MUTED), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { marginStart = dp(48); topMargin = dp(-8); bottomMargin = dp(22) })
+        ).apply { marginStart = dp(48); topMargin = dp(2); bottomMargin = dp(22) })
         // Title and current value are separate columns now, so a long value
         // (a manual endpoint) truncates on its own instead of shoving the title.
         fun addControl(title: String, value: String?, action: () -> Unit): OrbitSettingsRow =
@@ -5862,7 +6599,7 @@ class MainActivity : Activity() {
         ) { chosen ->
             val index = Profiles.NAMES.indexOf(chosen)
             if (index < 0 || index == Profiles.active(this)) return@showChoiceSheet
-            if (TunnelStatus.isActive() || visualState == OrbitDialView.State.CONNECTING) {
+            if (TunnelStatus.isActive() || visualState == CircuitConnectView.State.CONNECTING) {
                 toastShort(Strings.t("Disconnect first — switching profile changes what the tunnel uses"))
                 return@showChoiceSheet
             }
@@ -6847,9 +7584,18 @@ class MainActivity : Activity() {
         if (onDismiss != null) dialog.setOnDismissListener { onDismiss() }
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(24), dp(24), dp(24))
-            background = roundedBackground(SURFACE, 28, SURFACE)
+            setPadding(dp(24), dp(12), dp(24), dp(24))
+            background = settingsSheetBackdrop()
         }
+        sheet.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(
+                Sculpt.withAlpha(primary, 0.50f),
+                Sculpt.withAlpha(palette.violet, 0.75f),
+            )).apply { cornerRadius = dp(999).toFloat() }
+        }, LinearLayout.LayoutParams(dp(44), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(14)
+        })
         sheet.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(createHeaderBackButton { dialog.dismiss() }, LinearLayout.LayoutParams(dp(48), dp(48)))
@@ -6857,7 +7603,10 @@ class MainActivity : Activity() {
         })
         sheet.addView(label(subtitle, 14f, MUTED), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { marginStart = dp(48); topMargin = dp(-4); bottomMargin = dp(20) })
+        ).apply { marginStart = dp(48); topMargin = dp(-4) })
+        sheet.addView(fadingRule(primary, 1, 0.35f), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1),
+        ).apply { topMargin = dp(12); bottomMargin = dp(14) })
         // Rows live in their own container so a long list can be wrapped in a
         // ScrollView without the header and subtitle scrolling away with it.
         val optionsHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -6876,6 +7625,7 @@ class MainActivity : Activity() {
                 setPadding(dp(18), 0, dp(18), 0)
                 isClickable = true
                 isFocusable = true
+                springPress(0.985f)
                 val labels = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
                 labels.addView(optionTitle)
                 // A blank description renders as an empty line under the title
@@ -6919,6 +7669,20 @@ class MainActivity : Activity() {
                 topMargin = if (index == 0) 0 else dp(8)
             })
         }
+        // A short cascade: the list arrives as a list, not as a wall that
+        // appears between two frames.
+        optionsHost.post {
+            for (i in 0 until optionsHost.childCount) {
+                val child = optionsHost.getChildAt(i)
+                child.alpha = 0f
+                child.translationY = dp(10).toFloat()
+                child.animate().alpha(1f).translationY(0f)
+                    .setDuration(220)
+                    .setStartDelay(40L + i * 26L)
+                    .setInterpolator(motionInterpolator)
+                    .start()
+            }
+        }
         if (scrollable) {
             val cap = (resources.displayMetrics.heightPixels * 0.55f).toInt()
             val scroll = ScrollView(this).apply {
@@ -6955,81 +7719,6 @@ class MainActivity : Activity() {
         }
     }
 
-
-    private fun closeSettingsScreen() {
-        showingSettings = false
-        // Drop the row references with the page. Repainting a view whose parent has
-        // been removed is harmless but pointless, and holding them would keep a
-        // destroyed hierarchy alive for as long as the activity lives.
-        connectionModeRow = null
-        psiphonChainRow = null
-        smartSplitRow = null
-        chainOuterRow = null
-        egressRegionRow = null
-        psiphonModeRow = null
-        cdnEdgeIpsRow = null
-        cdnSniRow = null
-        lanSharingRow = null
-        torModeRowRef = null
-        torChainRowRef = null
-        torChainOuterRow = null
-        torRegionRowRef = null
-        torBridgeRowRef = null
-        // Same reason as the rows above: these two point at views that are about to
-        // be destroyed, and a stale reference would have the next repaint writing
-        // into a detached view instead of the new page's row.
-        tunnelTypeRow = null
-        proxyPortRow = null
-        logVerbosityRow = null
-        scannerRow = null
-        shardPoolRow = null
-        shardCustomIpRow = null
-        shardReMeasureRow = null
-        settingsBackupRow = null
-        settingsPage?.let { animatePageClose(it) { settingsPage = null } }
-    }
-
-    /**
-     * Rebuild the settings page in place, without restarting the activity.
-     *
-     * A profile switch changes what every row below the PROFILE section means, so
-     * the page has to be rebuilt — but [recreate] tears the whole activity down
-     * and runs onCreate again, which from the user's side is the app restarting:
-     * the launcher animation, the splash, the scroll position, everything. The
-     * only thing that changed is the rows, so this rebuilds just those.
-     *
-     * Keeps the page open and the scroll position, and keeps the PROFILE section
-     * expanded so the user can see the switch took.
-     */
-    private fun reloadSettingsRows() {
-        if (!showingSettings) return
-        settingsPage?.let { pageHost.removeView(it) } ?: return
-        // Drop the stale row references the same way closeSettingsScreen does —
-        // the views they point at are being removed from the hierarchy.
-        connectionModeRow = null
-        psiphonChainRow = null
-        smartSplitRow = null
-        chainOuterRow = null
-        egressRegionRow = null
-        psiphonModeRow = null
-        cdnEdgeIpsRow = null
-        cdnSniRow = null
-        lanSharingRow = null
-        torModeRowRef = null
-        torChainRowRef = null
-        torChainOuterRow = null
-        torRegionRowRef = null
-        torBridgeRowRef = null
-        tunnelTypeRow = null
-        proxyPortRow = null
-        logVerbosityRow = null
-        scannerRow = null
-        shardPoolRow = null
-        shardCustomIpRow = null
-        shardReMeasureRow = null
-        settingsBackupRow = null
-        openSettingsScreen(animate = false)
-    }
 
     /**
      * Repaint the Psiphon and Tor sections for the current armed state.
@@ -7201,7 +7890,7 @@ class MainActivity : Activity() {
     private fun openTrafficMonitorScreen() {
         trafficMonitorPage?.let(pageHost::removeView)
         val page = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
+            background = Sculpt.pageBackdrop(palette.canvas, palette.primary)
             isClickable = true
         }
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
@@ -7209,11 +7898,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(16), dp(24), dp(24))
         }
-        content.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(createHeaderBackButton { closeTrafficMonitorScreen() }, LinearLayout.LayoutParams(dp(48), dp(48)))
-            addView(label(Strings.t("Traffic monitor"), 22f, INK, TypefaceStyle.MEDIUM).apply { setPadding(dp(4), 0, 0, 0) })
-        })
+        content.addView(pageHeader(Strings.t("Traffic monitor")) { closeTrafficMonitorScreen() })
         content.addView(label(Strings.t("Traffic carried by MSN-GUARD. Per-app attribution is not available from encrypted tunnel counters."), 14f, MUTED), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -7241,7 +7926,7 @@ class MainActivity : Activity() {
         parent.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(15), dp(18), dp(15))
-            background = Sculpt.sculptedBackground(
+            background = Sculpt.flatBackground(
                 resources.displayMetrics.density,
                 SURFACE_VARIANT,
                 18,
@@ -7273,7 +7958,7 @@ class MainActivity : Activity() {
     private fun openDnsScreen() {
         dnsPage?.let(pageHost::removeView)
         val page = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
+            background = Sculpt.pageBackdrop(palette.canvas, palette.primary)
             isClickable = true
         }
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
@@ -7281,11 +7966,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(16), dp(24), dp(24))
         }
-        content.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(createHeaderBackButton { closeDnsScreen() }, LinearLayout.LayoutParams(dp(48), dp(48)))
-            addView(label(Strings.t("DNS"), 22f, INK, TypefaceStyle.MEDIUM).apply { setPadding(dp(4), 0, 0, 0) })
-        })
+        content.addView(pageHeader(Strings.t("DNS")) { closeDnsScreen() })
         content.addView(label(
             Strings.t("Resolvers the tunnel answers DNS from. Comma-separated. Test before you save — a resolver that does not answer here will not answer through the tunnel either."),
             14f, MUTED,
@@ -7364,7 +8045,7 @@ class MainActivity : Activity() {
     private fun openDonateScreen() {
         donatePage?.let(pageHost::removeView)
         val page = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
+            background = Sculpt.pageBackdrop(palette.canvas, palette.primary)
             isClickable = true
         }
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
@@ -7372,11 +8053,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(16), dp(24), dp(24))
         }
-        content.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(createHeaderBackButton { closeDonateScreen() }, LinearLayout.LayoutParams(dp(48), dp(48)))
-            addView(label(Strings.t("Donate"), 22f, INK, TypefaceStyle.MEDIUM).apply { setPadding(dp(4), 0, 0, 0) })
-        })
+        content.addView(pageHeader(Strings.t("Donate")) { closeDonateScreen() })
         content.addView(label(
             Strings.t("Thank you for supporting the development and upkeep of MSN-GUARD. If this app helped you get through a filtered network, a small tip keeps the servers running and the updates coming."),
             14f, MUTED,
@@ -7416,7 +8093,7 @@ class MainActivity : Activity() {
     // ─────────────────────────────────────────────────────────────────
     private fun openCoffeeScreen() {
         coffeePage?.let(pageHost::removeView)
-        val page = FrameLayout(this).apply { setBackgroundColor(CANVAS); isClickable = true }
+        val page = FrameLayout(this).apply { background = Sculpt.pageBackdrop(palette.canvas, palette.primary); isClickable = true }
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -7433,7 +8110,7 @@ class MainActivity : Activity() {
 
         val coffeeCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+            background = Sculpt.flatBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
             setPadding(dp(16), dp(14), dp(16), dp(16))
         }
 
@@ -7503,17 +8180,13 @@ class MainActivity : Activity() {
 
     private fun openMtuScreen() {
         mtuPage?.let(pageHost::removeView)
-        val page = FrameLayout(this).apply { setBackgroundColor(CANVAS); isClickable = true }
+        val page = FrameLayout(this).apply { background = Sculpt.pageBackdrop(palette.canvas, palette.primary); isClickable = true }
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(16), dp(24), dp(24))
         }
-        content.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(createHeaderBackButton { closeMtuScreen() }, LinearLayout.LayoutParams(dp(48), dp(48)))
-            addView(label(Strings.t("MTU"), 22f, INK, TypefaceStyle.MEDIUM).apply { setPadding(dp(4), 0, 0, 0) })
-        })
+        content.addView(pageHeader(Strings.t("MTU")) { closeMtuScreen() })
         content.addView(label(
             Strings.t("Applies on the next connect — per transport, 68–1500. Empty returns the default."),
             14f, MUTED,
@@ -7584,7 +8257,7 @@ class MainActivity : Activity() {
         mtuPage?.let { animatePageClose(it) { mtuPage = null } }
         // Return path from the dedicated screen repaints the summary so that
         // "Default" → "Custom" flips without reopening settings.
-        openSettingsScreen()
+        showSettingsSheet()
     }
 
     // Warp Setting — per-transport (Masque / WireGuard / WoW): Direct (Freedom)
@@ -7624,7 +8297,7 @@ class MainActivity : Activity() {
 
         val rail = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, warpC(SURFACE_VARIANT.toLong(), 0xFFF7F3FF), 16, stroke = warpC(DIVIDER.toLong(), 0xFFD8CCF2))
+            background = Sculpt.flatBackground(resources.displayMetrics.density, warpC(SURFACE_VARIANT.toLong(), 0xFFF7F3FF), 16, stroke = warpC(DIVIDER.toLong(), 0xFFD8CCF2))
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
         // Build chips with equal weight so they fit without scrolling
@@ -7674,7 +8347,7 @@ class MainActivity : Activity() {
         val exitBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, warpC(SURFACE_VARIANT.toLong(), 0xFFFFFFFF), 18, stroke = warpC(DIVIDER.toLong(), 0xFFD5DDE3))
+            background = Sculpt.flatBackground(resources.displayMetrics.density, warpC(SURFACE_VARIANT.toLong(), 0xFFFFFFFF), 18, stroke = warpC(DIVIDER.toLong(), 0xFFD5DDE3))
         }
         val exitHeader = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         exitHeader.addView(LinearLayout(this@MainActivity).apply {
@@ -7841,7 +8514,7 @@ class MainActivity : Activity() {
         val scannerBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+            background = Sculpt.flatBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
         }
         scannerBox.addView(LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             addView(LinearLayout(this@MainActivity).apply {
@@ -7913,7 +8586,7 @@ class MainActivity : Activity() {
         val vaultBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+            background = Sculpt.flatBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
         }
         val vaultHeader = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         vaultHeader.addView(LinearLayout(this@MainActivity).apply {
@@ -7976,7 +8649,9 @@ class MainActivity : Activity() {
                     }
                     isSel -> {
                         card.background = roundedBackground(selectedSurface, 14, palette.violet)
-                        (card.getChildAt(0) as? TextView)?.let { it.background = roundedBackground(palette.violet, 10, palette.violet); it.setTextColor(0xFFE6E0FF.toInt()) }
+                        (card.getChildAt(0) as? TextView)?.let { it.background = roundedBackground(palette.violet, 10, palette.violet); // The pale-violet label was tuned to the old violet fill; on the woven-teal
+                        // fill the readable partner is the dark container ink.
+                        it.setTextColor(palette.primaryContainer) }
                         (card.getChildAt(2) as? TextView)?.let { it.setTextColor(MUTED); it.text = Strings.t("Get key") }
                     }
                     else -> {
@@ -8151,7 +8826,7 @@ class MainActivity : Activity() {
     private fun closeWarpSettingScreen() {
         refreshWarpIdentityCards = null
         warpSettingPage?.let { animatePageClose(it) { warpSettingPage = null } }
-        openSettingsScreen()
+        showSettingsSheet()
     }
 
     /**
@@ -8324,7 +8999,7 @@ class MainActivity : Activity() {
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(15), dp(18), dp(15))
-            background = Sculpt.sculptedBackground(
+            background = Sculpt.flatBackground(
                 resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
         }.apply {
             addView(OrbitSectionHeader(this@MainActivity, palette, Strings.t(chain)))
@@ -8377,7 +9052,7 @@ class MainActivity : Activity() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(15), dp(18), dp(15))
-            background = Sculpt.sculptedBackground(
+            background = Sculpt.flatBackground(
                 resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
         }
         card.addView(OrbitSectionHeader(this, palette, title))
@@ -8690,24 +9365,22 @@ class MainActivity : Activity() {
         splitTunnelDraftMode = settings.mode()
         splitTunnelDraftPackages = selected
         val page = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
+            background = Sculpt.pageBackdrop(palette.canvas, palette.primary)
             isClickable = true
         }
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val header = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(createHeaderBackButton { closeSplitTunnelScreen() }, LinearLayout.LayoutParams(dp(48), dp(56)))
-            addView(label(Strings.t("Split tunneling"), 22f, INK, TypefaceStyle.MEDIUM), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(createSettingsButton(Strings.t("Done"), backgroundOverride = primary, textColorOverride = primaryContainer) {
+        content.addView(pageHeader(
+            Strings.t("Split tunneling"),
+            trailing = createSettingsButton(Strings.t("Done"), backgroundOverride = primary, textColorOverride = primaryContainer) {
                 settings.save(settings.mode(), selected)
                 closeSplitTunnelScreen()
-            }, LinearLayout.LayoutParams(dp(88), dp(40)).apply { marginEnd = dp(4) })
-        }
-        content.addView(header)
+            }.apply { layoutParams = LinearLayout.LayoutParams(dp(88), dp(40)).apply { marginEnd = dp(4) } },
+            onBack = { closeSplitTunnelScreen() },
+        ))
         content.addView(label(Strings.t("Choose which apps use MSN-GUARD. Changes apply next connection."), 14f, MUTED), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { marginStart = dp(48); topMargin = dp(-8); bottomMargin = dp(20) })
+        ).apply { marginStart = dp(48); topMargin = dp(2); bottomMargin = dp(20) })
         content.addView(label(Strings.t("MODE"), 12f, MUTED).apply { letterSpacing = spacing(0.1f) })
         val modeOptions = mutableMapOf<SplitTunnelSettings.Mode, SelectionOption>()
         SplitTunnelSettings.Mode.entries.forEachIndexed { index, mode ->
@@ -8759,26 +9432,25 @@ class MainActivity : Activity() {
         splitTunnelDraftPackages = selected
         val settings = SplitTunnelSettings(this)
         val page = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
+            background = Sculpt.pageBackdrop(palette.canvas, palette.primary)
             isClickable = true
         }
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val appList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        content.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(createHeaderBackButton { closeSplitTunnelAppsScreen() }, LinearLayout.LayoutParams(dp(48), dp(56)))
-            addView(label(Strings.t("Apps"), 22f, INK, TypefaceStyle.MEDIUM), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(createSettingsButton(Strings.t("Done"), backgroundOverride = primary, textColorOverride = primaryContainer) {
+        content.addView(pageHeader(
+            Strings.t("Apps"),
+            trailing = createSettingsButton(Strings.t("Done"), backgroundOverride = primary, textColorOverride = primaryContainer) {
                 settings.save(mode, selected.toHashSet())
                 closeSplitTunnelAppsScreen()
                 closeSplitTunnelScreen()
-            }, LinearLayout.LayoutParams(dp(88), dp(40)).apply { marginEnd = dp(4) })
-        })
+            }.apply { layoutParams = LinearLayout.LayoutParams(dp(88), dp(40)).apply { marginEnd = dp(4) } },
+            onBack = { closeSplitTunnelAppsScreen() },
+        ))
         content.addView(label(Strings.t(if (mode == SplitTunnelSettings.Mode.INCLUDE) "Select apps to include" else "Select apps to exclude"), 14f, MUTED), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { marginStart = dp(48); topMargin = dp(-8); bottomMargin = dp(16) })
+        ).apply { marginStart = dp(48); topMargin = dp(2); bottomMargin = dp(16) })
 
         val searchField = EditText(this).apply {
             hint = Strings.t("Search apps…")
@@ -9031,14 +9703,22 @@ class MainActivity : Activity() {
         }
         option.indicator.animate().cancel()
         if (selected) {
+            option.indicator.setPadding(dp(8), dp(3), dp(8), dp(4))
+            option.indicator.background = roundedBackground(
+                Sculpt.withAlpha(primary, 0.14f),
+                999,
+                Sculpt.withAlpha(primary, 0.30f),
+            )
             option.indicator.visibility = View.VISIBLE
             option.indicator.alpha = if (animate) 0f else 1f
             if (animate) option.indicator.animate().alpha(1f).setDuration(160).start()
         } else if (animate) {
+            option.indicator.background = null
             option.indicator.animate().alpha(0f).setDuration(120).withEndAction {
                 option.indicator.visibility = View.INVISIBLE
             }.start()
         } else {
+            option.indicator.background = null
             option.indicator.alpha = 0f
             option.indicator.visibility = View.INVISIBLE
         }
@@ -9087,8 +9767,30 @@ class MainActivity : Activity() {
         if (!handleBack()) super.onBackPressed()
     }
 
+    /** The four dashboard destinations, in navigation order. */
+    private enum class SettingsSection {
+        PROTECTION, TUNNEL_DATA, TRANSPORT, APP_DATA;
+
+        val title: String
+            get() = when (this) {
+                PROTECTION -> Strings.t("Protection")
+                TUNNEL_DATA -> Strings.t("Routing & data")
+                TRANSPORT -> Strings.t("Connection")
+                APP_DATA -> Strings.t("App & data")
+            }
+    }
+
+    /** One dashboard card's content bundle. */
+    private class SettingsCategory(
+        val title: String,
+        val summary: String,
+        val glyph: SettingsGlyphView.Glyph,
+        val open: () -> Unit,
+    )
+
     private fun handleBack(): Boolean {
         when {
+            settingsSheet != null -> closeSettingsSheet()
             splitTunnelAppsPage != null -> closeSplitTunnelAppsScreen()
             splitTunnelPage != null -> closeSplitTunnelScreen()
             trafficMonitorPage != null -> closeTrafficMonitorScreen()
@@ -9101,8 +9803,7 @@ class MainActivity : Activity() {
             mtuPage != null -> closeMtuScreen()
             showingLogs -> closeLogsScreen()
             showingScanner -> closeScannerScreen()
-            showingMode -> closeModeScreen()
-            showingSettings -> closeSettingsScreen()
+            showingSettings -> closeSettingsSheet()
             else -> return false
         }
         return true
@@ -9110,6 +9811,15 @@ class MainActivity : Activity() {
 
     private fun updateConnectionMode(protocol: Protocol) {
         if (selectedProtocol == protocol) return
+        val previous = selectedProtocol
+        // A live session cannot simply change its transport underneath itself:
+        // the service keeps the old TUN/core running and its connected guard
+        // rejects the next connect. Capture the fact BEFORE the selection moves
+        // so the switch below is decided on the old state.
+        val live = TunnelStatus.isActive() ||
+            visualState == CircuitConnectView.State.CONNECTING ||
+            visualState == CircuitConnectView.State.CONNECTED ||
+            visualState == CircuitConnectView.State.DEGRADED
         selectedProtocol = protocol
         preferences().edit().putString(DEFAULT_PROTOCOL, protocol.coreName).apply()
         // The chain's outer leg follows the rail, so re-record it whenever the
@@ -9121,7 +9831,13 @@ class MainActivity : Activity() {
         // Repaint its rows now rather than on the next rebuild: this is exactly the
         // bug the field report caught — the mode row kept the previous value until
         // settings was left and re-entered.
-        connectionModeRow?.setValue(protocol.label)
+connectionModeRow?.setValue(protocol.label)
+        protocolChips?.selectedIndex = Protocol.entries.indexOf(protocol).coerceAtLeast(0)
+        protocolCaption?.animate()?.cancel()
+        protocolCaption?.animate()?.alpha(0f)?.setDuration(70)?.withEndAction {
+            protocolCaption?.text = protocol.description
+            protocolCaption?.animate()?.alpha(1f)?.setDuration(170)?.start()
+        }?.start()
         refreshPsiphonRows()
         // refreshPsiphonRows() now repaints the mode row and the two CDN fields as
         // well, so the dial model dims on a non-Psiphon transport on the same
@@ -9133,6 +9849,9 @@ class MainActivity : Activity() {
         // Animated: the 330ms overshoot slide plus the chip's fade-to-zero-and-back
         // is the right feedback for somebody who just pressed a cell.
         transportRail.select(Protocol.entries.indexOf(protocol), animate = true)
+        protocolSummaryLabel?.animate()?.cancel()
+        protocolSummaryLabel?.text = protocol.label
+        protocolSummaryLabel?.animate()?.alpha(1f)?.setDuration(160)?.start()
         chipProtocol.animate().cancel()
         chipProtocol.animate().alpha(0f).setDuration(80)
             .setInterpolator(DecelerateInterpolator())
@@ -9144,9 +9863,33 @@ class MainActivity : Activity() {
                     .start()
             }
             .start()
+
+        // Transport switch: tear the old session down, then start the new one
+        // once the service confirms the teardown (see statusReceiver).
+        if (live) {
+            pendingSwitchProtocol = protocol
+            statusHandler.removeCallbacks(switchTimeout)
+            statusHandler.postDelayed(switchTimeout, 6_000L)
+            ConnectionLog.record("Transport switch requested: ${previous.label} -> ${protocol.label}; disconnecting the old tunnel first")
+            startService(
+                Intent(this, MsnGuardVpnService::class.java)
+                    .setAction(MsnGuardVpnService.ACTION_DISCONNECT)
+            )
+            showConnectionProgress(
+                Strings.t("Switching"),
+                Strings.tf("Closing the %s tunnel…", previous.label),
+            )
+        }
     }
 
     private fun toggleTunnel() {
+        window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        // A tap during a transport switch means "stop everything", not "connect
+        // the transport I was switching to".
+        if (pendingSwitchProtocol != null) {
+            pendingSwitchProtocol = null
+            statusHandler.removeCallbacks(switchTimeout)
+        }
         // Cancelling mid-connect must work. Previously this only asked
         // TunnelStatus.isActive(), which is false while Psiphon is still
         // establishing (tun2socks has not started yet). The tap therefore fell
@@ -9154,7 +9897,7 @@ class MainActivity : Activity() {
         // connected.compareAndSet(false, true) guard rejected it silently — so
         // the UI sat on "Connecting" until the tunnel came up on its own or the
         // user force-stopped the app.
-        if (TunnelStatus.isActive() || visualState == OrbitDialView.State.CONNECTING) {
+        if (TunnelStatus.isActive() || visualState == CircuitConnectView.State.CONNECTING) {
             startService(Intent(this, MsnGuardVpnService::class.java).setAction(MsnGuardVpnService.ACTION_DISCONNECT))
             showDisconnected(Strings.t("Disconnecting"))
             return
@@ -9177,6 +9920,8 @@ class MainActivity : Activity() {
     }
 
     private fun connect(config: String) {
+        pendingSwitchProtocol = null
+        statusHandler.removeCallbacks(switchTimeout)
         // FOXY gate: the dedicated Settings page owns the Firefox sign-in. With
         // no stored session the service would only fail later with a bare
         // "Not signed in" — catch it here where the button lives.
@@ -9263,7 +10008,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
             minimumHeight = dp(52)
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, foxyC(SURFACE.toLong(), 0xFFFFFFFF), 16, stroke = accent)
+            background = Sculpt.flatBackground(resources.displayMetrics.density, foxyC(SURFACE.toLong(), 0xFFFFFFFF), 16, stroke = accent)
         }
         // QOBEAR PATTERN (3.4.26): title takes all the slack (weight 1) and
         // pins to the row's START edge; value is WRAP_CONTENT so the title's
@@ -9340,7 +10085,7 @@ class MainActivity : Activity() {
     /** The dedicated page — a faithful build of the approved mockup. */
     private fun openFoxySettingScreen() {
         foxySettingPage?.let(pageHost::removeView)
-        val page = FrameLayout(this).apply { setBackgroundColor(CANVAS); isClickable = true }
+        val page = FrameLayout(this).apply { background = Sculpt.pageBackdrop(palette.canvas, palette.primary); isClickable = true }
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -9362,7 +10107,7 @@ class MainActivity : Activity() {
         // ── FOXY ACCOUNT card ──
         val accountCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, foxyC(SURFACE_VARIANT.toLong(), 0xFFFFFFFF), 18, stroke = foxyC(DIVIDER.toLong(), 0xFFD7DFE5))
+            background = Sculpt.flatBackground(resources.displayMetrics.density, foxyC(SURFACE_VARIANT.toLong(), 0xFFFFFFFF), 18, stroke = foxyC(DIVIDER.toLong(), 0xFFD7DFE5))
             setPadding(dp(16), dp(14), dp(16), dp(16))
         }
         accountCard.addView(foxySectionHead("\uD83E\uDD8A " + Strings.t("Foxy Account")))
@@ -9457,7 +10202,7 @@ class MainActivity : Activity() {
         // ── CONNECTION card (mock) ──
         val connCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+            background = Sculpt.flatBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
         connCard.addView(foxySectionHead("\u26A1 " + Strings.t("Connection")))
@@ -9498,7 +10243,7 @@ class MainActivity : Activity() {
         // are consumed by FoxyTunnel/H2UpstreamSession only.
         val tuningCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+            background = Sculpt.flatBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
         tuningCard.addView(foxySectionHead(Strings.t("Anti-Censorship & Performance")))
@@ -9592,7 +10337,7 @@ class MainActivity : Activity() {
         toastShort(Strings.t("Foxy account signed out"))
     }
 
-    private fun closeFoxySettingScreen() { foxySettingPage?.let { animatePageClose(it) { foxySettingPage = null } }; openSettingsScreen() }
+    private fun closeFoxySettingScreen() { foxySettingPage?.let { animatePageClose(it) { foxySettingPage = null } }; showSettingsSheet() }
 
     /** Localized label for a Foxy relayer provider constant. */
     private fun foxyRelayerProviderLabel(provider: String): String = when (provider.trim().uppercase()) {
@@ -9865,7 +10610,7 @@ class MainActivity : Activity() {
         if (!TunnelStatus.isActive()) return false
         // A connect this screen started is mid-verification: leave it alone, the
         // gate owns the paint until it proves or fails the tunnel.
-        if (verifyInFlight || visualState == OrbitDialView.State.CONNECTING) return false
+        if (verifyInFlight || visualState == CircuitConnectView.State.CONNECTING) return false
         // Already painted live — nothing to adopt. DEGRADED counts: the auto-ping
         // owns recovery from there and must not be reset to CONNECTED here.
         if (isTunnelActive()) return false
@@ -9884,7 +10629,6 @@ class MainActivity : Activity() {
         // The percentage arrives on its own broadcasts, most of which carry no new
         // text, so it is applied before the shared progress renderer rather than
         // through it.
-        orbitDial.progressPercent = progress
         // "· 2/5" step counter: derived from the same percentage the service
         // publishes, so the dial (percent) and the line (n/N) can never disagree.
         // steps == 0 (Tor: continuous bootstrap %) → no counter.
@@ -9901,13 +10645,30 @@ class MainActivity : Activity() {
     private fun showStarting() {
         // STARTING and SCANNING are also CONNECTING on the dial, so a stale
         // percentage from the previous attempt would still be drawn.
-        orbitDial.progressPercent = -1
         showConnectionProgress(Strings.t("Starting"), "Preparing ${selectedProtocol.label} tunnel")
     }
 
     private fun showScanning() {
-        orbitDial.progressPercent = -1
         showConnectionProgress(Strings.t("Scanning"), Strings.t("Finding the best MASQUE gateway"))
+    }
+
+    /**
+     * One writer for the headline. Colour is applied at once; a changed string
+     * cross-fades instead of snapping, so the verdict does not "teleport" while
+     * the dial is still animating.
+     */
+    private fun setHeadline(text: String, color: Int) {
+        connectionTitle.setTextColor(color)
+        if (connectionTitle.text?.toString() == text) return
+        connectionTitle.animate().cancel()
+        connectionTitle.animate()
+            .alpha(0f)
+            .setDuration(90L)
+            .withEndAction {
+                connectionTitle.text = text
+                connectionTitle.animate().alpha(1f).setDuration(190L).start()
+            }
+            .start()
     }
 
     private fun showConnectionProgress(title: String, detail: String) {
@@ -9917,32 +10678,31 @@ class MainActivity : Activity() {
         ipRefreshPending = false
         ipRetryHandler.removeCallbacks(ipRetryRunnable)
         latencyRequest++
-        chipLatency.text = Strings.t("Latency —")
-        visualState = OrbitDialView.State.CONNECTING
-        orbitDial.state = visualState
+                visualState = CircuitConnectView.State.CONNECTING
+        connectButton.state = visualState
         renderStatusLed()
+        paintHomeTint()
         // The headline is text, so it takes the text-safe accent. On the dark
         // palette PRIMARY_TEXT == primary, so this is a no-op there.
-        connectionTitle.setTextColor(PRIMARY_TEXT)
-        connectionTitle.text = title
+        setHeadline(title, PRIMARY_TEXT)
         connectionDetail.text = detail
         footerWave.setLit(false)
         setModeEnabled(false)
+        showTimerHint(Strings.t("Tap to cancel"))
     }
 
     private fun showConnected(restored: Boolean = false) {
-        visualState = OrbitDialView.State.CONNECTED
+        visualState = CircuitConnectView.State.CONNECTED
         // The screen now claims the session — tell the row it may too. This
         // covers every route here: the verification gate passing, the two
         // engine-bypass paths, and the restored-on-recreate paint.
         reportVerifyState(MsnGuardVpnService.VERIFY_PHASE_CONNECTED)
         exitLookupAllowed = true
-        orbitDial.state = visualState
-        orbitDial.progressPercent = -1
+        connectButton.state = visualState
         renderStatusLed()
+        paintHomeTint()
         pingFailureStreak = 0
-        connectionTitle.setTextColor(palette.connectedText)
-        connectionTitle.text = Strings.t("Connected")
+        setHeadline(Strings.t("You are protected"), palette.connectedText)
         connectionDetail.text = when {
             // Proxy mode first: it is the one case where "tunnel is active" would be
             // read as "my phone is protected", which is exactly what it is not. The
@@ -9966,8 +10726,7 @@ class MainActivity : Activity() {
             else -> Strings.tf("%s tunnel is active", selectedProtocol.label)
         }
         footerWave.setLit(true)
-        chipLatency.text = Strings.t("Latency …")
-        startSessionTimer(restored)
+                startSessionTimer(restored)
         setModeEnabled(false)
         if (!restored) {
             pingConnection()
@@ -9978,14 +10737,14 @@ class MainActivity : Activity() {
 
     private fun showDegraded() {
         if (!isTunnelActive()) return
-        visualState = OrbitDialView.State.DEGRADED
+        visualState = CircuitConnectView.State.DEGRADED
         exitLookupAllowed = false
-        orbitDial.state = visualState
+        connectButton.state = visualState
         renderStatusLed()
+        paintHomeTint()
         // Amber, but the readable amber: this is text on the card, and on the
         // light palette the vivid amber sits at 4.4:1 while the text amber is 7.3:1.
-        connectionTitle.setTextColor(AMBER_TEXT)
-        connectionTitle.text = Strings.t("Connection degraded")
+        setHeadline(Strings.t("Connection degraded"), AMBER_TEXT)
         connectionDetail.text = Strings.t("Tunnel is active; HTTP health check failed")
         footerWave.setLit(false)
         chipLatency.text = Strings.t("Latency n/a")
@@ -9997,36 +10756,46 @@ class MainActivity : Activity() {
         // Belongs to the tunnel that just died; keeping it would show a stale exit
         // next to a failure message.
         clearCoreExitIp()
-        chipLatency.text = Strings.t("Latency —")
-        visualState = OrbitDialView.State.FAILED
+                visualState = CircuitConnectView.State.FAILED
         exitLookupAllowed = false
-        orbitDial.state = visualState
+        connectButton.state = visualState
         renderStatusLed()
+        paintHomeTint()
         stopSessionTimer()
-        connectionTitle.setTextColor(ERROR_TEXT)
-        connectionTitle.text = Strings.t("Connection failed")
+        setHeadline(Strings.t("Connection failed"), ERROR_TEXT)
         footerWave.setLit(false)
         connectionDetail.text = detail ?: Strings.t("Check the server and try again")
         setModeEnabled(true)
+        showTimerHint(Strings.t("Tap to retry"))
     }
 
-    private fun showDisconnected(detail: String = Strings.t("Tap the dial to connect")) {
+    private fun showDisconnected(detail: String = Strings.t("Tap connect to secure your traffic")) {
         latencyRequest++
         cancelVerification()
         clearCoreExitIp()
         stopAutoPing()
-        chipLatency.text = Strings.t("Latency —")
-        visualState = OrbitDialView.State.DISCONNECTED
+                visualState = CircuitConnectView.State.DISCONNECTED
         exitLookupAllowed = true
-        orbitDial.state = visualState
+        connectButton.state = visualState
         renderStatusLed()
+        paintHomeTint()
         stopSessionTimer()
         resetMetrics()
-        connectionTitle.setTextColor(INK)
-        connectionTitle.text = Strings.t("Not connected")
+        setHeadline(Strings.t("You are unprotected"), INK)
+        // The ping belonged to the session that just ended: clear it, dim the
+        // dot, and snap the map straight back to the home country without
+        // waiting for the carrier lookup.
+        chipLatency.text = Strings.t("- ms")
+        pingDot?.alpha = 0.25f
+        pingDot?.background = roundedBackground(Sculpt.withAlpha(palette.muted, 0.85f), 999, 0)
+        // Hard-reset the disc: the 400ms blend can strand an intermediate
+        // green when connect/disconnect flip inside its window.
+        connectButton.resetToNeutral()
+        homeMap.setStatus("IR", false)
         footerWave.setLit(false)
         connectionDetail.text = detail
         setModeEnabled(true)
+        showTimerHint(Strings.t("Tap to connect"))
         refreshPublicIp()
     }
 
@@ -10049,7 +10818,21 @@ class MainActivity : Activity() {
     private fun stopSessionTimer() {
         sessionHandler.removeCallbacks(sessionTicker)
         sessionStartedAt = 0L
-        orbitDial.timerText = ""
+        homeTimer?.text = Strings.t("-")
+        homeTimer?.visibility = View.INVISIBLE
+    }
+
+    /**
+     * Uses the reserved slot under the dial as an action hint when there is no
+     * session to time: "Tap to connect" / "Tap to cancel" / "Tap to retry".
+     * The slot is always reserved, so the disc never moves when it appears.
+     */
+    private fun showTimerHint(text: String) {
+        homeTimer?.let {
+            it.text = text
+            it.alpha = 0.82f
+            it.visibility = View.VISIBLE
+        }
     }
 
     private fun formatUptime(elapsedMs: Long): String {
@@ -10124,8 +10907,10 @@ class MainActivity : Activity() {
         // The rail is asked as well as the flag: it is the one control whose enabled
         // state can be out of step with [modeControlsEnabled] after a page rebuild,
         // and a return that left it wrong would lock or unlock it for good.
-        if (modeControlsEnabled == enabled && transportRail.isEnabled == enabled) return
+        val deckInStep = protocolChips?.isEnabled ?: enabled
+        if (modeControlsEnabled == enabled && transportRail.isEnabled == enabled && deckInStep == enabled) return
         transportRail.isEnabled = enabled
+        protocolChips?.isEnabled = enabled
         // Arming or disarming mid-session would leave the running tunnel and the
         // card disagreeing, and the change only takes effect on the next connect
         // anyway. Locked while connected, like the rail.
@@ -10482,13 +11267,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun isTunnelActive(): Boolean = visualState == OrbitDialView.State.CONNECTED ||
-        visualState == OrbitDialView.State.DEGRADED
+    private fun isTunnelActive(): Boolean = visualState == CircuitConnectView.State.CONNECTED ||
+        visualState == CircuitConnectView.State.DEGRADED
 
 
     private fun configureSystemBars() {
-        window.statusBarColor = CANVAS
-        window.navigationBarColor = CANVAS
+        // The bars continue the page backdrop instead of welding a flat colour
+        // to a gradient field: the top edge of the backdrop is the lifted
+        // forest (Sculpt.topCanvas), the bottom edge its deep floor.
+        window.statusBarColor = Sculpt.topCanvas(palette.canvas)
+        window.navigationBarColor = Sculpt.darken(palette.canvas, 0.18f)
         val lightBars = !isDarkCanvas()
         val applied = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
@@ -10526,13 +11314,49 @@ class MainActivity : Activity() {
         contentDescription = "بازگشت"
         isClickable = true
         isFocusable = true
-        val p = dp(12)
+        val p = dp(11)
         setPadding(p, p, p, p)
-        setColorFilter(INK)
-        val outValue = android.util.TypedValue()
-        context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, outValue, true)
-        setBackgroundResource(outValue.resourceId)
+        setColorFilter(primary)
+        background = SettingsPanelDrawable(
+            resources.displayMetrics.density,
+            Sculpt.withAlpha(primary, 0.12f),
+            Sculpt.withAlpha(primary, 0.04f),
+            Sculpt.withAlpha(primary, 0.24f),
+            999f,
+            1f,
+            0.10f,
+        )
+        springPress(0.94f, haptic = true)
         setOnClickListener { onClick() }
+    }
+
+    /**
+     * The shared header for every full-screen sub-page.
+     *
+     * Twelve pages used to hand-roll the same row - a back chip, a 22sp title,
+     * and nothing else - so their headers drifted: some sat 48dp tall, some 56,
+     * some had no seam under the title at all. One helper keeps the back chip,
+     * the title metrics and the fading hairline identical everywhere, and gives
+     * each page the same quiet rhythm before its first card.
+     */
+    private fun pageHeader(
+        title: String,
+        trailing: View? = null,
+        onBack: () -> Unit,
+    ): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(LinearLayout(this@MainActivity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(createHeaderBackButton(onBack), LinearLayout.LayoutParams(dp(46), dp(46)))
+            addView(label(title, 21f, INK, TypefaceStyle.MEDIUM).apply {
+                setPadding(dp(8), 0, 0, 0)
+                letterSpacing = spacing(0.01f)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            trailing?.let { addView(it) }
+        })
+        addView(fadingRule(DIVIDER, 2, 0.5f), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(2),
+        ).apply { topMargin = dp(9); bottomMargin = dp(3) })
     }
 
     private fun dynamicColor(resource: Int, fallback: Int): Int =
@@ -10603,6 +11427,10 @@ class MainActivity : Activity() {
         isFocusable = true
         contentDescription = text
         highlightOnFocus(16, backgroundOverride ?: SURFACE_VARIANT, backgroundOverride ?: SURFACE_VARIANT)
+        // Every action button in the app dips under the finger. Without it the
+        // Save / Done / Copy buttons were the only tappable surfaces that gave
+        // no physical answer at all.
+        springPress(0.97f)
         icon?.let {
             setCompoundDrawablesRelativeWithIntrinsicBounds(it, 0, 0, 0)
             compoundDrawablePadding = dp(12)
@@ -10845,6 +11673,7 @@ class MainActivity : Activity() {
             iconSizeDp = iconSizeDp,
             body = body,
         ).apply {
+            tag = sectionId(id)
             if (profiled().getBoolean(key, false)) setExpanded(true, animate = false)
         }
     }
@@ -11359,6 +12188,10 @@ class MainActivity : Activity() {
         )
         const val LOG_REFRESH_MS = 750L
         const val STATUS_POLL_MS = 2_000L
+        /** Minimum time the opening mark stays up, even on a fast parse. */
+        const val MIN_SPLASH_MS = 650L
+        /** Backstop so a broken world-geometry parse cannot trap the user. */
+        const val SPLASH_HARD_TIMEOUT_MS = 8_000L
         const val PAGE_ANIMATION_MS = 220L
         const val LOG_CLOSE_ANIMATION_MS = 160L
         const val PING_TIMEOUT_MS = 5_000

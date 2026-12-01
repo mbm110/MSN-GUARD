@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.transition.ChangeBounds
 import android.transition.TransitionManager
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
@@ -61,7 +62,9 @@ class ExpandableSection(
     private val density = resources.displayMetrics.density
 
     private val content: LinearLayout
-    private val chevron: ChevronView
+    private val chevron: View
+    private val headerRow: SettingsSectionHeader
+    private val accent: Int = settingsAccent(palette, title)
     private var expanded = initiallyExpanded
 
     init {
@@ -74,14 +77,28 @@ class ExpandableSection(
             visibility = if (initiallyExpanded) VISIBLE else GONE
         }
 
-        val header = HeaderRow(context, palette, title, iconRes, iconSizeDp).apply {
+        val header = SettingsSectionHeader(context, palette, title, iconRes, iconSizeDp, accent).apply {
             isClickable = true
             isFocusable = true
+            // A small, springy press: the header is the section's door, and a
+            // 1.5% squeeze is enough to feel it without looking like a bug.
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> view.animate()
+                        .scaleX(0.985f).scaleY(0.985f).setDuration(90).start()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.animate()
+                        .scaleX(1f).scaleY(1f).setDuration(160)
+                        .setInterpolator(PathInterpolator(0.2f, 0.9f, 0.2f, 1f)).start()
+                }
+                false
+            }
             contentDescription = "$sectionTitle ${if (expanded) "باز" else "بسته"} — برای تغییر، ضربه بزنید"
         }
+        headerRow = header
         chevron = header.chevronView()
         chevron.rotation = if (initiallyExpanded) 180f else 0f
         header.setOnClickListener { toggle() }
+        header.setExpanded(initiallyExpanded)
 
         addView(header, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(content, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -89,6 +106,7 @@ class ExpandableSection(
         })
 
         body(content)
+        header.setCount(content.childCount)
     }
 
     /** Flips [expanded] and animates both the body height and the chevron. */
@@ -116,6 +134,8 @@ class ExpandableSection(
             })
         }
         content.visibility = if (expanded) VISIBLE else GONE
+        headerRow.setExpanded(expanded)
+        if (expanded) staggerBody()
         chevron.animate()
             .rotation(if (expanded) 180f else 0f)
             .setDuration(150)
@@ -125,6 +145,29 @@ class ExpandableSection(
         onExpansionChanged?.invoke(expanded)
     }
 
+    /**
+     * Rows arrive one after another instead of all at once.
+     *
+     * Each row animates to its OWN target opacity: a disabled row is drawn at
+     * [DISABLED_ROW_ALPHA], and animating everything to 1f would re-light rows
+     * that are deliberately greyed.
+     */
+    private fun staggerBody() {
+        for (i in 0 until content.childCount) {
+            val child = content.getChildAt(i)
+            val target = if (child.isEnabled) 1f else DISABLED_ROW_ALPHA
+            child.alpha = 0f
+            child.translationY = dp(8).toFloat()
+            child.animate()
+                .alpha(target)
+                .translationY(0f)
+                .setDuration(240)
+                .setStartDelay(30L + i * 24L)
+                .setInterpolator(PathInterpolator(0.2f, 0.9f, 0.2f, 1f))
+                .start()
+        }
+    }
+
     /** Force a state without animating — used when restoring a saved state. */
     fun setExpanded(value: Boolean, animate: Boolean = true) {
         if (expanded == value) return
@@ -132,6 +175,7 @@ class ExpandableSection(
             expanded = value
             content.visibility = if (value) VISIBLE else GONE
             chevron.rotation = if (value) 180f else 0f
+            headerRow.setExpanded(value)
         }
     }
 
@@ -144,7 +188,10 @@ class ExpandableSection(
      * availability depends on live state that is resolved after the page is
      * built, so it needs a handle.
      */
-    fun body(block: LinearLayout.() -> Unit) = content.block()
+    fun body(block: LinearLayout.() -> Unit) {
+        content.block()
+        headerRow.setCount(content.childCount)
+    }
 
     private fun dp(value: Int): Int = (value * density).roundToInt()
 
@@ -163,7 +210,7 @@ class ExpandableSection(
         iconSizeDp: Int? = null,
     ) : LinearLayout(context) {
 
-        private val chevron: ChevronView = ChevronView(context, palette.neonBlue)
+        private val chevron: ChevronView = ChevronView(context, palette.primary)
 
         init {
             orientation = HORIZONTAL
@@ -171,9 +218,9 @@ class ExpandableSection(
             // Left/right inset equal to the rows' horizontal padding so the tick
             // and the rows' own left edge line up; vertical padding is smaller
             // because a header is a divider, not a full tappable surface.
-            setPadding(dp(16), dp(10), dp(14), dp(10))
+            setPadding(dp(16), dp(13), dp(14), dp(13))
 
-            addView(TickView(context, palette.neonBlue), LayoutParams(dp(3), dp(13)).apply {
+            addView(TickView(context, palette.primary), LayoutParams(dp(3), dp(13)).apply {
                 // RTL ROW RULE (3.4.25): the gap after the tick is start-side —
                 // physical rightMargin does not flip in RTL.
                 marginEnd = dp(9)
@@ -248,13 +295,12 @@ class ExpandableSection(
         override fun onDraw(canvas: Canvas) {
             paint.color = color
             paint.strokeWidth = 1.9f * density
-            paint.setShadowLayer(2.5f * density, 0f, 0f, Sculpt.withAlpha(color, 0.55f))
+            // No shadow glow: the chevron is an affordance, not a lamp.
             val cx = width / 2f
             val cy = height / 2f
             val arm = 3.6f * density
             canvas.drawLine(cx - arm, cy + arm, cx, cy - arm, paint)
             canvas.drawLine(cx, cy - arm, cx + arm, cy + arm, paint)
-            paint.clearShadowLayer()
         }
     }
 
@@ -274,7 +320,7 @@ class ExpandableSection(
 
         override fun onDraw(canvas: Canvas) {
             paint.color = color
-            paint.setShadowLayer(3f * density, 0f, 0f, Sculpt.withAlpha(color, 0.75f))
+            paint.setShadowLayer(2f * density, 0f, 0f, Sculpt.withAlpha(color, 0.45f))
             val radius = width / 2f
             canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, paint)
             paint.clearShadowLayer()

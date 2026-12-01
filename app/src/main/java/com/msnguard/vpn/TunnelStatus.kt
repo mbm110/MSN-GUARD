@@ -40,9 +40,21 @@ object TunnelStatus {
      * live Foxy session as "Disconnected" and a second tile tap routes to
      * ACTION_CONNECT, which silently no-ops behind the connected guard.
      */
-    fun isActive(): Boolean = NativeCore.isRunning() || TunEngineManager.isRunningAny ||
-        isProxyMode || com.msnguard.vpn.foxy.FoxyHevEngine.isRunning ||
-        LanternEngine.isSessionActive
+    fun isActive(): Boolean {
+        // The service's own latch first: it is a plain volatile read, it is set
+        // the moment a session reports CONNECTED, and it is what makes the dial
+        // survive the activity being destroyed and recreated while the tunnel
+        // keeps running. No JNI, no TUN-engine probe.
+        if (MsnGuardVpnService.isSessionLive() || isProxyMode) return true
+        // Only ask the engines when the service is actually alive. A cold UI
+        // process touching NativeCore/TunEngineManager here loads libaether.so
+        // and libhev-socks5-tunnel.so on the UI thread, which was the several-
+        // second black window before the first frame on launch.
+        if (!MsnGuardVpnService.isServiceAlive()) return false
+        return NativeCore.isRunning() || TunEngineManager.isRunningAny ||
+            com.msnguard.vpn.foxy.FoxyHevEngine.isRunning ||
+            LanternEngine.isSessionActive
+    }
 
     /**
      * True when the whole device is being routed through tun2socks.

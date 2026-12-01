@@ -1243,6 +1243,34 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         private var lastExitIp = ""
 
         fun lastMeasuredExitIp(): String = lastExitIp
+
+        /**
+         * True from the moment the service process is alive until onDestroy.
+         *
+         * The activity and the service share one process, so this is a cheap,
+         * native-free way for the UI to answer "is there any chance a tunnel is
+         * up?" without touching [NativeCore] or the TUN engines. Touching those
+         * on the UI thread loads libaether.so / libhev-socks5-tunnel.so and was
+         * the multi-second black window between tapping the launcher icon and
+         * the first frame.
+         */
+        @Volatile
+        private var serviceAlive = false
+
+        /**
+         * True while a session has reported STATUS_CONNECTED and has not been
+         * torn down. Mirrors [connected] for readers outside the service.
+         *
+         * This is what keeps the dial green when the user leaves the app and
+         * comes back: the activity may be destroyed and recreated, but the
+         * service (and therefore this flag) survives in the same process.
+         */
+        @Volatile
+        private var sessionLive = false
+
+        fun isServiceAlive(): Boolean = serviceAlive
+
+        fun isSessionLive(): Boolean = sessionLive
     }
 
     override fun onBind(intent: Intent?): IBinder? = super.onBind(intent)
@@ -2418,6 +2446,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        serviceAlive = true
         // The service can start before the activity ever runs (quick tile,
         // auto-reconnect after process death), so it seeds the language
         // resolver itself. Cheap: one field write per start.
@@ -2624,6 +2653,8 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
     }
 
     override fun onDestroy() {
+        serviceAlive = false
+        sessionLive = false
         cancelAutoReconnect()
         stopTorProgressPolling()
         stopTunnel(notify = false)
@@ -6027,6 +6058,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
 
     private fun stopTunnel(notify: Boolean = true, teardownService: Boolean = true) {
         stopRequested.set(true)
+        sessionLive = false
         val stoppingLantern = currentProtocol.contains("LANTERN")
         if (stoppingLantern) LanternEngine.cancelConnect()
         // The watchdog must go first: it is what turns a teardown into a
@@ -6742,6 +6774,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // tun2socks up, reconnect) and every one funnels through sendStatus.
         when (status) {
             STATUS_CONNECTED -> {
+                sessionLive = true
                 if (connectedSince == 0L) connectedSince = SystemClock.elapsedRealtime()
                 // The quick reconnect is over the moment a session reports connected.
                 // This is the latch's normal end: the scheduled restart cannot clear
@@ -6754,7 +6787,10 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 // app open or closed.
                 scheduleExitLabelProbe()
             }
-            STATUS_DISCONNECTED, STATUS_FAILED -> connectedSince = 0L
+            STATUS_DISCONNECTED, STATUS_FAILED -> {
+                connectedSince = 0L
+                sessionLive = false
+            }
         }
         // Keep the last known figure across the many CONNECTING broadcasts that
         // carry no progress of their own, so a "Starting Tor…" message arriving

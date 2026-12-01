@@ -181,7 +181,7 @@ class SmartSplitCard(
         // the same constant border as the chain card it shares the slot with.
         background = Sculpt.sculptedRipple(
             density, fill, 18, palette.violet,
-            accent = Sculpt.withAlpha(palette.neonViolet, 0.55f),
+            accent = Sculpt.withAlpha(palette.violet, 0.38f),
         )
         titleView.setTextColor(if (lit) palette.ink else palette.muted)
         // States the effect, not the mechanism. "Iranian sites direct, blocked

@@ -36,6 +36,14 @@ android {
         val relayEncoded = Base64.getEncoder().encodeToString(relaySecret.toByteArray(Charsets.UTF_8))
         buildConfigField("String", "IDENTITY_RELAY_HMAC_B64", "\"$relayEncoded\"")
 
+        // The native build and the ABI splits must agree. -PtargetAbi already
+        // narrows the splits and the Rust core task; without an abiFilters
+        // entry here, CMake still compiles every ABI — and ninja then fails on
+        // the ABIs whose prebuilt libaether.so was never produced (the jniLibs
+        // directory is the per-ABI contract between the two builds).
+        ndk {
+            abiFilters += targetAbis
+        }
     }
     buildFeatures { buildConfig = true }
 
@@ -151,23 +159,49 @@ val buildLanternSidecar = tasks.register<Exec>("buildLanternSidecar") {
     group = "build"
     description = "Builds the isolated Lantern/Radiance Android sidecar binaries"
     val buildScript = rootProject.file("core/lanternbridge/build-android.sh")
-    commandLine("bash", buildScript.absolutePath)
+    // Git Bash (MSYS) expects a POSIX path when Gradle is launched from Windows.
+    // The old /mnt/<drive> form is WSL syntax, and WSL is exactly the wrong
+    // shell here: environment variables do not cross into WSL without WSLENV,
+    // so the script received an empty ANDROID_HOME and failed its first check.
+    // MSYS mounts drive letters at /<letter>/ directly.
+    val bashBuildScript = buildScript.absolutePath.replace('\\', '/').let { path ->
+        if (path.length > 1 && path[1] == ':') "/${path[0].lowercaseChar()}${path.substring(2)}" else path
+    }
+    // Pin the shell: a bare "bash" on Windows resolves to System32's WSL
+    // launcher, which is what swallowed the environment above. Git Bash is a
+    // normal Windows child process and inherits it untouched.
+    val gitBash = listOf(
+        "C:/Program Files/Git/bin/bash.exe",
+        "C:/Program Files (x86)/Git/bin/bash.exe",
+    ).map(::File).firstOrNull { it.exists() }
+    commandLine(if (gitBash != null) gitBash.absolutePath else "bash", bashBuildScript)
     workingDir(rootProject.projectDir)
-    environment("ANDROID_HOME", android.sdkDirectory.absolutePath)
-    environment("ANDROID_SDK_ROOT", android.sdkDirectory.absolutePath)
-    environment("ANDROID_NDK_HOME", "${android.sdkDirectory.absolutePath}/ndk/26.3.11579264")
-    environment("ANDROID_NDK_ROOT", "${android.sdkDirectory.absolutePath}/ndk/26.3.11579264")
+    // Forward-slash drive paths: MSYS's [ -d ] stats them natively, while
+    // backslash sequences inside the script's double quotes are escapes.
+    val sdkForward = android.sdkDirectory.absolutePath.replace('\\', '/')
+    environment("ANDROID_HOME", sdkForward)
+    environment("ANDROID_SDK_ROOT", sdkForward)
+    environment("ANDROID_NDK_HOME", "$sdkForward/ndk/26.3.11579264")
+    environment("ANDROID_NDK_ROOT", "$sdkForward/ndk/26.3.11579264")
     inputs.dir(rootProject.file("core/lanternbridge"))
     inputs.file(buildScript)
-    outputs.files(
-        file("src/main/jniLibs/arm64-v8a/liblantern.so"),
-        file("src/main/jniLibs/armeabi-v7a/liblantern.so"),
-        file("src/main/jniLibs/x86_64/liblantern.so"),
-    )
+    // When the app itself is narrowed with -PtargetAbi=..., narrowing the
+    // sidecar to the same ABIs saves one go build per dropped architecture.
+    // Declared outputs must stay in lockstep or Gradle fails the task for
+    // missing files it was promised.
+    val requestedAbis = (project.findProperty("targetAbi") as String?)
+        ?.split(',')?.map(String::trim)?.filter(String::isNotEmpty).orEmpty()
+    val sidecarAbis = requestedAbis.ifEmpty { listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+    if (requestedAbis.isNotEmpty()) {
+        environment("LANTERN_ABIS", requestedAbis.joinToString(" "))
+    }
+    outputs.files(sidecarAbis.map { file("src/main/jniLibs/$it/liblantern.so") })
 }
 
-tasks.named("preBuild").configure {
-    dependsOn(buildLanternSidecar)
+if (providers.gradleProperty("reuseOfficialNativeArtifacts").orNull != "true") {
+    tasks.named("preBuild").configure {
+        dependsOn(buildLanternSidecar)
+    }
 }
 
     dependencies {
@@ -223,5 +257,7 @@ targetAbis.forEach { abi ->
         val output = file("src/main/jniLibs/$abi/libaether.so")
         outputs.file(output)
     }
-    tasks.named("preBuild").configure { dependsOn(taskName) }
+    if (providers.gradleProperty("reuseOfficialNativeArtifacts").orNull != "true") {
+        tasks.named("preBuild").configure { dependsOn(taskName) }
+    }
 }

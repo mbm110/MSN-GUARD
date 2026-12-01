@@ -66,17 +66,18 @@ class ExitNodeCard(
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        // v2.0.0: the frame is a fixed neon-blue accent that does not follow
-        // connection state. The previous accent was `palette.ink` at 9% — a
-        // near-invisible hairline that made the card read as borderless. The
-        // fill stays the neutral surface so the IP/flag text inside is unchanged.
+        // A quiet frame for the quietest card on the screen. The old lit
+        // border shouted against the woven-forest canvas; the hairline is what
+        // every sibling card uses, and the mint lives in the sparkline instead.
         val fill = Sculpt.blend(palette.surface, palette.ink, 0.03f)
-        background = Sculpt.sculptedRipple(
-            resources.displayMetrics.density, fill, 22,
-            rippleColor = palette.neonBlue,
-            accent = Sculpt.withAlpha(palette.neonBlue, 0.55f),
+        background = Sculpt.flatRipple(
+            resources.displayMetrics.density, fill, 18,
+            rippleColor = palette.primary,
         )
-        setPadding(px(13), px(11), px(15), px(11))
+        // Chip proportions: the exit address sits directly under the
+        // dial's status line, one compact fact row, not a dashboard
+        // card. Tighter padding, radius and flag tile.
+        setPadding(px(12), px(8), px(14), px(8))
         isClickable = true
         isFocusable = true
         setOnClickListener {
@@ -86,16 +87,16 @@ class ExitNodeCard(
 
         // Flag sits in its own sculpted tile so an emoji-less device still shows
         // a visible slot rather than a hole in the layout.
-        flagView = text("\uD83C\uDF10", 19f, palette.ink).apply {
+        flagView = text("\uD83C\uDF10", 17f, palette.ink).apply {
             gravity = Gravity.CENTER
-            background = Sculpt.sculptedBackground(
+            background = Sculpt.flatBackground(
                 resources.displayMetrics.density,
                 Sculpt.recess(palette.surface, 0.12f),
                 14,
                 Sculpt.withAlpha(palette.ink, 0.10f),
             )
         }
-        addView(flagView, LayoutParams(px(42), px(42)))
+        addView(flagView, LayoutParams(px(38), px(38)))
 
         val column = LinearLayout(context).apply { orientation = VERTICAL }
         keyView = text(Strings.t("EXIT NODE"), 8.5f, Sculpt.withAlpha(palette.faint, 0.95f), medium = true, spacing = 0.14f).apply {
@@ -228,11 +229,11 @@ class OrbitActionBar(
             val cell = object : FrameLayout(context) {
                 override fun setPressed(pressed: Boolean) {
                     super.setPressed(pressed)
-                    background = Sculpt.sculptedBackground(
+                    background = Sculpt.flatBackground(
                         density,
                         if (pressed) Sculpt.recess(fill, 0.10f) else fill,
                         18,
-                        accent = Sculpt.withAlpha(
+                        stroke = Sculpt.withAlpha(
                             if (pressed) palette.primary else palette.ink,
                             if (pressed) 0.35f else 0.085f,
                         ),
@@ -240,9 +241,9 @@ class OrbitActionBar(
                     )
                 }
             }.apply {
-                background = Sculpt.sculptedBackground(
+                background = Sculpt.flatBackground(
                     density, fill, 18,
-                    accent = Sculpt.withAlpha(palette.ink, 0.085f),
+                    stroke = Sculpt.withAlpha(palette.ink, 0.085f),
                 )
                 isClickable = true
                 isFocusable = true
@@ -481,18 +482,18 @@ class ChainModeCard(
         // did not apply while it was carrying every packet.
         val lit = value && applicable
         val density = resources.displayMetrics.density
-        // v2.0.0: the frame is a fixed neon-violet accent whether lit or not.
-        // The previous unlit state painted a 8.5% `ink` border — effectively
-        // invisible, so the whole bottom row read as unbounded. The fill still
-        // reacts to state; only the border is constant.
+        // The frame is a fixed woven-teal accent whether lit or not — visible,
+        // but half a step quieter than the lit fill, so arming the chain still
+        // reads as the change. The fill still reacts to state; the border is
+        // constant.
         val fill = if (lit) {
             Sculpt.blend(palette.surface, palette.violet, 0.16f)
         } else {
             Sculpt.blend(palette.surface, palette.ink, 0.02f)
         }
-        background = Sculpt.sculptedRipple(
+        background = Sculpt.flatRipple(
             density, fill, 18, palette.violet,
-            accent = Sculpt.withAlpha(palette.neonViolet, 0.55f),
+            stroke = Sculpt.withAlpha(palette.violet, 0.38f),
         )
         titleView.setTextColor(if (lit) palette.ink else palette.muted)
         // What it changes, not a speed claim. Chaining measured slower than either
@@ -518,7 +519,7 @@ class ChainModeCard(
         // 10sp bold on a 16%-violet pill: the strictest badge in the app, so the
         // text ramp rather than the vivid violet.
         badgeView.setTextColor(if (lit) palette.violetText else palette.faint)
-        badgeView.background = Sculpt.sculptedBackground(
+        badgeView.background = Sculpt.flatBackground(
             density,
             if (lit) Sculpt.withAlpha(palette.violet, 0.16f) else Sculpt.recess(palette.surface, 0.16f),
             999,
