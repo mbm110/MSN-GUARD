@@ -1,0 +1,12 @@
+CottenDNS client (MIT) — derivative of StormDNS / MasterDnsVPN
+Pinned commit: ac8e86ed83a5006ab320468daaebe759d9574da6
+Build: .github/workflows/cottendns-binary.yml (scripts/build-android-client.sh, NDK 29, API 26, 16 KB pages)
+Architectures: arm64-v8a (ELF64/AArch64), armeabi-v7a (ELF32/ARM)
+Output: libcottendns_client.so (stock cmd/client, Android PIE, stripped; no upstream source modified)
+
+Licenses (MIT, full text in the upstream repository LICENSE):
+- MasterDnsVPN: Copyright (c) 2026 Amin Mahmoudi
+- StormDNS modifications: Copyright (c) 2026 NullRoute1970
+- CottenDNS modifications: Copyright (c) 2026 tajirax
+
+The engine is spawned with ProcessBuilder and never dlopen'd (see MasterDnsEngine.kt).

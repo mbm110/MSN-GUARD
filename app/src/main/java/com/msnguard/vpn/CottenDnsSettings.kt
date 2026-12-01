@@ -413,14 +413,14 @@ data class CottenDnsSettings(
         // master-storm is compatibility, not a kernel preset: the engine's client
         // preset set stops at tcp-survival and rejects anything else, so the
         // app-level value expands to "default" plus the explicit forced keys.
-        appendLine("CONFIG_PRESET = \"$configPresetForToml()\"")
+        appendLine("CONFIG_PRESET = \"${configPresetForToml()}\"")
         appendLine("LEGACY_SESSION_ID = $compat")
         if (!compat) {
             appendLine("TUNNEL_MODE = \"$tunnelMode\"")
             appendCottenOptionsToml(m, primary, standbys)
         }
         appendLine("TERMINAL_UI = \"plain\"")
-        appendLine("RESOLVER_IP_MODE = \"$resolverIpModeForToml()\"")
+        appendLine("RESOLVER_IP_MODE = \"${resolverIpModeForToml()}\"")
 
         // Client-side only, so compatibility keeps them: a rate-limited network
         // throttles a legacy server just the same. All three are always present;
