@@ -600,6 +600,7 @@ object Strings {
         "Scanning installed apps…" to Triple("Scanning installed apps…", "در حال اسکن اپ‌های نصب‌شده…", "正在扫描已安装的应用…"),
         "Search apps…" to Triple("Search apps…", "جستجوی برنامه‌ها…", "搜索应用…"),
         "Searching…" to Triple("Searching…", "در حال جستجو…", "搜索中…"),
+        "Select a MasterDNS config first" to Triple("Select a MasterDNS config first", "اول یک کانفیگ MasterDNS انتخاب کن", "请先选择一个 MasterDNS 配置"),
         "Select apps to exclude" to Triple("Select apps to exclude", "برنامه‌ها را برای استثنا از تونل انتخاب کنید", "选择绕过隧道的应用"),
         "Select apps to include" to Triple("Select apps to include", "برنامه‌ها را برای استفاده از تونل انتخاب کنید", "选择走隧道的应用"),
         "Serbia" to Triple("Serbia", "صربستان", "塞尔维亚"),

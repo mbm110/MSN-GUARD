@@ -512,8 +512,20 @@ class MainActivity : Activity() {
                     // broadcasts, so the ordinary connect path is clear here.
                     if (masterDnsSwitchPending) {
                         masterDnsSwitchPending = false
-                        window.decorView.post {
-                            if (!isFinishing && !isDestroyed) toggleTunnel()
+                        masterDnsSwitchSeq++
+                        // This fires on whatever DISCONNECTED arrives next, which
+                        // may be much later than the swap and after the user has
+                        // changed things. Re-check the two facts the swap relied
+                        // on; if either moved, drop it instead of connecting.
+                        val stillSelected = !(preferences()
+                            .getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: "").isBlank()
+                        val stillDns = selectedProtocol == Protocol.MASTERDNS
+                        if (stillSelected && stillDns) {
+                            window.decorView.post {
+                                if (!isFinishing && !isDestroyed) toggleTunnel()
+                            }
+                        } else {
+                            renderMasterDnsBar()
                         }
                     }
                 }
@@ -1927,6 +1939,17 @@ class MainActivity : Activity() {
      *   - a bottom connect bar sharing the main screen's connection state
      */
     private fun buildMasterDnsPage(): View = FrameLayout(this).apply {
+        // One-time migration for installs that already carry the auto-select
+        // from before. The pref still holds the id that the old rule set, so the
+        // card would stay painted as chosen after the rule changed. Cleared once;
+        // the flag keeps a later, deliberate selection from being wiped.
+        val prefs = preferences()
+        if (!prefs.getBoolean(MASTERDNS_SELECTION_V2, false)) {
+            prefs.edit()
+                .remove(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG)
+                .putBoolean(MASTERDNS_SELECTION_V2, true)
+                .apply()
+        }
         setBackgroundColor(palette.canvas)
         isClickable = true
         val scroll = ScrollView(this@MainActivity).apply {
@@ -2212,15 +2235,18 @@ class MainActivity : Activity() {
     private var masterDnsBarInfo: TextView? = null
     private var masterDnsBarButton: ImageView? = null
 
-    /** Last successful connection test: "Connection succeeded in N ms · IP". */
-    @Volatile private var masterDnsLastTest: String? = null
-
     /**
      * Set when the DNS dial's tap was only the first half of a transport swap:
      * another tunnel had to stop before MasterDNS could start. The DISCONNECTED
      * broadcast clears it and runs the connect.
      */
     @Volatile private var masterDnsSwitchPending: Boolean = false
+
+    /** Generation of the pending swap; a stale timeout must not clear a newer one. */
+    @Volatile private var masterDnsSwitchSeq: Int = 0
+
+    /** Marker for the one-time "nothing is selected" migration of the DNS page. */
+    private val MASTERDNS_SELECTION_V2 = "masterdns_selection_v2"
 
     /**
      * The DNS bar's round button.
@@ -2232,6 +2258,16 @@ class MainActivity : Activity() {
      * logic, and the service's currentProtocol still decides what stops.
      */
     private fun onMasterDnsDialTapped() {
+        // Gate on the config id, before any branch. selectedProtocol alone is not
+        // enough: updateConnectionMode persists it in DEFAULT_PROTOCOL, so it can
+        // still say MASTERDNS after the config is gone. With no config the else
+        // branch would hand the tap to toggleTunnel(), which dials MAIN — and a
+        // tap during MAIN would stop MAIN and come back to dial it again.
+        val activeConfigId = preferences().getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: ""
+        if (activeConfigId.isBlank()) {
+            toastShort(Strings.t("Select a MasterDNS config first"))
+            return
+        }
         val dnsRunning = MasterDnsEngine.isRunning
         val dnsSelected = selectedProtocol == Protocol.MASTERDNS
         val busy = TunnelStatus.isActive() || visualState == OrbitDialView.State.CONNECTING
@@ -2239,18 +2275,32 @@ class MainActivity : Activity() {
             // DNS is up, or still coming up under the DNS protocol: stop it.
             dnsRunning || (dnsSelected && busy) -> {
                 masterDnsSwitchPending = false
+                masterDnsSwitchSeq++
                 stopForMasterDnsDial()
             }
             // Another transport is up or on its way: stop it, then come back
             // here on the DISCONNECTED broadcast to connect DNS.
             busy -> {
                 masterDnsSwitchPending = true
+                val seq = ++masterDnsSwitchSeq
+                // The DISCONNECTED broadcast normally lands in a second or two.
+                // If it never does (dead service, lost broadcast, recreated
+                // activity) the pending flag would hold the bar on "Connecting…"
+                // forever, so it expires on its own. The generation check keeps a
+                // stale expiry from clearing a swap the user started since.
+                window.decorView.postDelayed({
+                    if (masterDnsSwitchSeq == seq && masterDnsSwitchPending) {
+                        masterDnsSwitchPending = false
+                        renderMasterDnsBar()
+                    }
+                }, 10_000)
                 stopForMasterDnsDial()
             }
             // Nothing is running: the ordinary connect path already dials
             // whatever the rail says, and picking a DNS card set MASTERDNS.
             else -> {
                 masterDnsSwitchPending = false
+                masterDnsSwitchSeq++
                 toggleTunnel()
             }
         }
@@ -2307,13 +2357,24 @@ class MainActivity : Activity() {
             999, android.graphics.Color.TRANSPARENT,
         )
 
-        // The info line is shown only while connected. A stale test result from
-        // a previous session is never displayed once the tunnel is down.
+        // The info line is the exit, the same pair MAIN's exit card shows: flag,
+        // then address. It is read from the values MAIN already measures — the
+        // service's core-measured IP and the activity's resolved country — so
+        // nothing new is looked up here. When either is missing the line is
+        // hidden rather than showing a guess (IpFormatter.flag() falls back to
+        // the globe for anything it cannot place).
         if (isConnected && !verifyInFlight) {
-            info.visibility = if (masterDnsLastTest == null) View.GONE else View.VISIBLE
-            info.text = masterDnsLastTest.orEmpty()
+            val ip = MsnGuardVpnService.lastMeasuredExitIp().ifBlank { coreExitIp }
+            val country = coreExitCountry
+            val unavailable = ip.isBlank() || ip == Strings.t("IP unavailable") ||
+                !IpFormatter.isRealCountry(country)
+            if (unavailable) {
+                info.visibility = View.GONE
+            } else {
+                info.text = "${IpFormatter.flag(country)} ${IpFormatter.fit(ip).text}"
+                info.visibility = View.VISIBLE
+            }
         } else {
-            masterDnsLastTest = null
             info.visibility = View.GONE
         }
     }
@@ -2333,11 +2394,13 @@ class MainActivity : Activity() {
             val result = pingAnyEndpoint()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                masterDnsLastTest = if (result != null) {
+                // The result is a one-shot message, so it is a toast. The info
+                // line is reserved for the exit address above.
+                toastShort(if (result != null) {
                     Strings.tf("Connection succeeded in %s ms", result.second.toLong())
                 } else {
                     Strings.t("Connection failed")
-                }
+                })
                 renderMasterDnsBar()
             }
         }.apply { isDaemon = true; start() }
@@ -2761,19 +2824,12 @@ class MainActivity : Activity() {
             }
         }
         box.addView(field)
-        // Field tap and chevron must behave identically — including the second
-        // tap. showDropDown() on an already-open menu does nothing, so a second
-        // chevron tap used to leave it up; an open menu now closes instead.
-        val openMenu = View.OnClickListener {
-            if (field.isPopupShowing) {
-                field.dismissDropDown()
-            } else {
-                field.requestFocus()
-                field.showDropDown()
-            }
-        }
-        field.setOnClickListener(openMenu)
-        box.setEndIconOnClickListener(openMenu)
+        // No custom toggle here. END_ICON_DROPDOWN_MENU installs its own touch
+        // listener on the field and its own icon click; both flip the one shared
+        // isEndIconChecked state and both close an open menu. A second custom
+        // toggle on top of that fought the delegate: one tap ran both, closed
+        // then re-opened the menu. Letting the delegate own it keeps the field
+        // tap and the chevron identical, and the chevron rotation comes with it.
         return box
     }
 
@@ -3064,9 +3120,9 @@ class MainActivity : Activity() {
         )
         MasterDnsConfigs.upsert(this, config)
         MasterDnsConfigs.putKey(this, config.id, key)
-        // A new config becomes the selected one — the user just created it to
-        // connect with it.
-        if (existing == null) selectMasterDnsConfig(config.id)
+        // A new config is NOT selected. Selection is an explicit tap on its card;
+        // auto-selecting on save painted the card as chosen before the user had
+        // touched it.
         closeMasterDnsEditor()
         rebuildMasterDnsCards()
         toastShort(Strings.t("Saved"))
@@ -3350,6 +3406,7 @@ class MainActivity : Activity() {
                 coreExitCountry.takeIf { it.isNotBlank() },
                 isTunnelActive(),
             )
+            renderMasterDnsBar()
             // A tap on the card with the country still missing should retry it.
             if (coreExitCountry.isBlank()) resolveExitCountry(coreExitIp)
             return
@@ -3419,6 +3476,7 @@ class MainActivity : Activity() {
                 }
                 ipRetryAttempt = 0
                 exitNodeCard.render(ip, country.takeIf { it.isNotBlank() }, isTunnelActive())
+                renderMasterDnsBar()
                 if (isTunnelActive() && ip != "IP unavailable") {
                     updateNotificationHealth(ip = ip)
                     // Tor is the case that needs this: Cloudflare reports loc=T1
@@ -3588,6 +3646,7 @@ class MainActivity : Activity() {
                 if (country.isNullOrBlank()) return@runOnUiThread
                 coreExitCountry = country
                 exitNodeCard.render(ip, country, isTunnelActive())
+                renderMasterDnsBar()
                 // The notification names the exit country too. Psiphon reports
                 // its own through onConnectedServerRegion and wins; this is the
                 // fallback for transports that cannot self-report.

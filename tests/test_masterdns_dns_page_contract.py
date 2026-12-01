@@ -23,6 +23,8 @@ TUNING = (KOTLIN / "MasterDnsTuning.kt").read_text()
 ENGINE = (KOTLIN / "MasterDnsEngine.kt").read_text()
 SERVICE = (KOTLIN / "MsnGuardVpnService.kt").read_text()
 CONFIGS = (KOTLIN / "MasterDnsConfigs.kt").read_text()
+SOURCE = (KOTLIN / "Strings.kt").read_text()
+RUSSIAN = (KOTLIN / "RussianStrings.kt").read_text()
 GRADLE = (ROOT / "app/build.gradle.kts").read_text()
 TOML = (ROOT / "app/src/main/assets/masterdns_tuning_base.toml").read_text()
 DRAWABLES = ROOT / "app/src/main/res/drawable"
@@ -177,15 +179,23 @@ class DropdownFilterNeutralised(unittest.TestCase):
         self.assertNotIn("setOnItemClickListener { _, _, pos, _ -> onPick(pos) }", region)
 
     def test_both_open_paths_share_one_listener(self):
+        """
+        The chevron toggle is Material's own delegate, not a custom listener.
+        A custom openMenu on top of END_ICON_DROPDOWN_MENU fought the delegate:
+        one tap ran both toggles and the menu re-opened.
+        """
         region = self.region()
-        self.assertIn("val openMenu = View.OnClickListener", region)
-        self.assertIn("field.setOnClickListener(openMenu)", region)
-        self.assertIn("box.setEndIconOnClickListener(openMenu)", region)
-        # One call site, shared by field and chevron.
-        self.assertEqual(region.count("field.showDropDown()"), 1, "one call site, shared")
-        # And a second tap closes instead of re-showing a menu that is up.
-        self.assertIn("if (field.isPopupShowing)", region)
-        self.assertIn("field.dismissDropDown()", region)
+        self.assertIn("endIconMode = com.google.android.material.textfield.TextInputLayout.END_ICON_DROPDOWN_MENU", region)
+        # No custom click listener on the field or the icon.
+        self.assertNotIn("setOnClickListener(openMenu)", region)
+        self.assertNotIn("setEndIconOnClickListener(openMenu)", region)
+        self.assertNotIn("val openMenu = View.OnClickListener", region)
+        self.assertNotIn("isPopupShowing", region)
+        self.assertNotIn("setEndIconOnClickListener", region)
+        # The adapter shows every option, and threshold 0 lets the delegate open
+        # the list even with an empty value.
+        self.assertIn("FullListAdapter(this@MainActivity, labels)", region)
+        self.assertIn("setThreshold(0)", region)
 
     def test_option_lists_are_unchanged(self):
         m = re.search(r"masterDnsMethodLabels\(\): List<String> = listOf\(\n(.*?)\n    \)", UI, re.S)
@@ -576,6 +586,141 @@ class AddMenuReuse(unittest.TestCase):
         self.assertIn("row.height = dp(48)", body)
 
 
+def code_only(region: str) -> str:
+    """The region without comments: prose must not satisfy or trip a pin."""
+    region = re.sub(r"/\*.*?\*/", "", region, flags=re.S)
+    return "\n".join(l for l in region.splitlines() if not l.strip().startswith("//"))
+
+
+class DialNeedsAConfig(unittest.TestCase):
+    """
+    Fix 2: the DNS dial refuses to act when no config is selected.
+
+    selectedProtocol is not a safe proxy for "a config is chosen" — it is
+    persisted, so it survives the config being deleted — and the else branch
+    went to toggleTunnel(), which dials MAIN.
+    """
+
+    def dial(self):
+        start = UI.index("private fun onMasterDnsDialTapped(")
+        return code_only(UI[start:UI.index("private fun stopForMasterDnsDial(", start)])
+
+    def test_gate_is_first_and_on_the_config_id(self):
+        d = self.dial()
+        gate = d.index("MASTERDNS_ACTIVE_CONFIG")
+        # Before every branch, so no path can connect without a config.
+        self.assertLess(gate, d.index("dnsRunning || (dnsSelected && busy) ->"))
+        self.assertLess(gate, d.index("busy ->"))
+        self.assertLess(gate, d.index("toggleTunnel()"))
+        self.assertIn("if (activeConfigId.isBlank()) {", d)
+        self.assertIn('toastShort(Strings.t("Select a MasterDNS config first"))', d)
+        # The gate must not consult the rail.
+        self.assertNotIn("dnsSelected) return", d)
+
+    def test_gate_returns_before_any_tunnel_path(self):
+        d = self.dial()
+        body = d[d.index("if (activeConfigId.isBlank())"):]
+        head = body[:body.index("}")+1]
+        self.assertIn("return", head)
+        for forbidden in ("toggleTunnel()", "stopForMasterDnsDial()", "disconnectTunnelFromUi()"):
+            self.assertNotIn(forbidden, head)
+
+    def test_message_is_a_real_catalog_string(self):
+        self.assertIn('"Select a MasterDNS config first" to Triple(', SOURCE)
+        self.assertIn('"Select a MasterDNS config first" to "', RUSSIAN)
+
+
+class CardSelection(unittest.TestCase):
+    """Fix 3: nothing is selected until the user taps a card."""
+
+    def test_new_config_is_not_auto_selected(self):
+        save = UI[UI.index("private fun saveMasterDnsConfig("):]
+        save = save[:save.index("private fun renderStatusLed(")]
+        self.assertNotIn("selectMasterDnsConfig(", save)
+
+    def test_selection_migrates_once(self):
+        page = UI[UI.index("private fun buildMasterDnsPage("):UI.index("private fun buildMasterDnsCards") if "private fun buildMasterDnsCards" in UI else UI.index("private fun buildMasterDnsBottomBar(")]
+        self.assertIn("MASTERDNS_SELECTION_V2", page)
+        self.assertIn("remove(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG)", page)
+        # Guarded by the flag, so a later deliberate pick survives.
+        self.assertIn("if (!prefs.getBoolean(MASTERDNS_SELECTION_V2, false))", page)
+
+    def test_card_paints_itself_from_the_stored_id(self):
+        cards = UI[UI.index("private fun rebuildMasterDnsCards("):UI.index("private fun masterDnsCard(")]
+        self.assertIn('getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "")', cards)
+        self.assertIn("isActive = config.id == activeId", cards)
+        # Empty pref means no card is highlighted.
+        self.assertIn('MASTERDNS_ACTIVE_CONFIG, "")', cards)
+
+    def test_a_card_tap_selects(self):
+        card = UI[UI.index("private fun masterDnsCard("):UI.index("private fun selectMasterDnsConfig(")]
+        self.assertIn("setOnClickListener { selectMasterDnsConfig(config.id) }", card)
+        # No tap-to-deselect was added.
+        self.assertNotIn("deselect", card.lower())
+
+
+class ExitLine(unittest.TestCase):
+    """Fix 4: the DNS bar's second line is the exit, taken from MAIN's values."""
+
+    def render(self):
+        return code_only(UI[UI.index("private fun renderMasterDnsBar("):UI.index("private fun onMasterDnsBarInfoTapped(")])
+
+    def test_line_shows_flag_then_ip(self):
+        r = self.render()
+        self.assertIn("MsnGuardVpnService.lastMeasuredExitIp()", r)
+        self.assertIn("coreExitCountry", r)
+        self.assertIn("IpFormatter.flag(country)", r)
+        self.assertIn("IpFormatter.fit(ip).text", r)
+        # Flag first, like the MAIN exit card.
+        self.assertIn('"${IpFormatter.flag(country)} ${IpFormatter.fit(ip).text}"', r)
+
+    def test_unavailable_hides_the_line(self):
+        r = self.render()
+        self.assertIn('ip == Strings.t("IP unavailable")', r)
+        self.assertIn("!IpFormatter.isRealCountry(country)", r)
+        self.assertIn("info.visibility = View.GONE", r)
+        # No globe is ever printed as a country.
+        self.assertNotIn("\\uD83C\\uDF10", r)
+
+    def test_no_new_lookup_on_this_path(self):
+        r = self.render()
+        for forbidden in ("fetchCountryFor", "fetchPublicIp", "openTunnelConnection", "Thread {", "pingAnyEndpoint"):
+            self.assertNotIn(forbidden, r)
+
+    def test_probe_result_is_a_toast_now(self):
+        probe = UI[UI.index("private fun onMasterDnsBarInfoTapped("):]
+        probe = code_only(probe[:probe.index("renderMasterDnsBar()")])
+        self.assertIn("toastShort(", probe)
+        self.assertNotIn("info.text =", probe)
+
+    def test_main_exit_card_is_untouched(self):
+        # The repaint hooks are additive: the card render calls are unchanged.
+        self.assertIn('exitNodeCard.render(ip, country.takeIf { it.isNotBlank() }, isTunnelActive())', UI)
+        self.assertIn('exitNodeCard.render(\n                coreExitIp,', UI)
+
+
+class SwapSafety(unittest.TestCase):
+    """Fix 5b: the pending swap cannot hang the bar or fire stale."""
+
+    def test_pending_swap_expires(self):
+        self.assertIn("masterDnsSwitchSeq", UI)
+        self.assertIn("postDelayed({", UI)
+        self.assertIn("masterDnsSwitchSeq == seq && masterDnsSwitchPending", UI)
+        self.assertIn("10_000", UI)
+
+    def test_stale_firing_is_revalidated(self):
+        start = UI.index("if (masterDnsSwitchPending) {")
+        body = UI[start:start + 1400]
+        self.assertIn("val stillSelected", body)
+        self.assertIn("val stillDns = selectedProtocol == Protocol.MASTERDNS", body)
+        self.assertIn("if (stillSelected && stillDns) {", body)
+        self.assertIn("if (!isFinishing && !isDestroyed) toggleTunnel()", body)
+
+    def test_seq_moves_on_every_clear(self):
+        dial = UI[UI.index("private fun onMasterDnsDialTapped("):UI.index("private fun stopForMasterDnsDial(")]
+        self.assertGreaterEqual(dial.count("masterDnsSwitchSeq++"), 2)
+
+
 class Scope(unittest.TestCase):
     """Only the DNS page moved."""
 
@@ -614,8 +759,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 547", GRADLE)
-        self.assertIn('versionName = "3.4.39"', GRADLE)
+        self.assertIn("versionCode = 549", GRADLE)
+        self.assertIn('versionName = "3.4.41"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

@@ -577,6 +577,7 @@ internal object RussianStrings {
         "Scanning installed apps…" to "Сканирование установленных приложений…",
         "Search apps…" to "Поиск приложений…",
         "Searching…" to "Поиск…",
+        "Select a MasterDNS config first" to "Сначала выберите конфигурацию MasterDNS",
         "Select apps to exclude" to "Выберите приложения для исключения",
         "Select apps to include" to "Выберите приложения для включения",
         "Serbia" to "Сербия",

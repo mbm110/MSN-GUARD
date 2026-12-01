@@ -64,10 +64,11 @@ class Dropdowns(unittest.TestCase):
     def test_show_dropdown_is_wired_three_ways(self):
         region = editor_region()
         self.assertIn("END_ICON_DROPDOWN_MENU", region)
-        # 3.4.39: field and chevron share one listener so they cannot diverge.
-        self.assertIn("setEndIconOnClickListener(openMenu)", region)
-        self.assertIn("field.setOnClickListener(openMenu)", region)
-        self.assertIn("field.showDropDown()", region)
+        # 3.4.41: the toggle is Material's delegate, not a custom listener. A
+        # custom openMenu on top of it fought the delegate (one tap ran both).
+        self.assertNotIn("setEndIconOnClickListener(openMenu)", region)
+        self.assertNotIn("field.setOnClickListener(openMenu)", region)
+        self.assertNotIn("val openMenu = View.OnClickListener", region)
         self.assertIn("setOnItemClickListener", region)
 
     def test_method_offers_the_engines_six_values(self):
