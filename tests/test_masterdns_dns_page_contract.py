@@ -633,6 +633,115 @@ class DialNeedsAConfig(unittest.TestCase):
         self.assertIn('"Select a MasterDNS config first" to "', RUSSIAN)
 
 
+class DialNeverDialsMain(unittest.TestCase):
+    """
+    (b) A selected DNS card must dial DNS even when the rail moved.
+
+    The pref (config id) and the protocol are written by different actions:
+    a card tap sets both, a rail tap moves only the protocol. So the reachable
+    bug was pref set + selectedProtocol == Lantern, and the else branch handed
+    the tap to toggleTunnel(), which dialled whatever the rail said.
+    """
+
+    def dial(self):
+        start = UI.index("private fun onMasterDnsDialTapped(")
+        return code_only(UI[start:UI.index("private fun stopForMasterDnsDial(", start)])
+
+    def test_protocol_is_reasserted_after_the_gate_and_before_every_branch(self):
+        d = self.dial()
+        gate = d.index("if (activeConfigId.isBlank())")
+        re_assert = d.index("if (selectedProtocol != Protocol.MASTERDNS) {")
+        self.assertLess(gate, re_assert, "the config gate stays first")
+        for branch in ("dnsRunning || (dnsSelected && busy) ->", "busy ->", "else ->"):
+            self.assertLess(re_assert, d.index(branch), branch)
+        block = d[re_assert:d.index("val dnsRunning")]
+        self.assertIn("updateConnectionMode(Protocol.MASTERDNS)", block)
+
+    def test_reassert_is_not_a_second_gate(self):
+        # The card LOOKS selected (its colour reads the pref), so bailing out
+        # with "select a config first" would be a lie. It must not return.
+        d = self.dial()
+        block = d[d.index("if (selectedProtocol != Protocol.MASTERDNS) {"):d.index("val dnsRunning")]
+        self.assertNotIn("return", block)
+        self.assertNotIn("toastShort", block)
+
+    def test_branch_order_keeps_the_swap_path_second(self):
+        d = self.dial()
+        self.assertLess(d.index("dnsRunning || (dnsSelected && busy) ->"), d.index("busy ->"))
+        self.assertLess(d.index("busy ->"), d.index("else ->"))
+
+    def test_swap_recheck_reads_the_protocol_the_reassert_set(self):
+        # Case 3: MAIN up, rail on MAIN, tap ▶ — the re-assert makes stillDns
+        # true, so the swap completes instead of being dropped as stale.
+        start = UI.index("if (masterDnsSwitchPending) {")
+        body = UI[start:start + 1400]
+        self.assertIn("val stillDns = selectedProtocol == Protocol.MASTERDNS", body)
+        self.assertIn("if (stillSelected && stillDns) {", body)
+
+
+class MainDialNeverDialsDns(unittest.TestCase):
+    """(b) MAIN's dial connects MAIN's eight transports, never a DNS config."""
+
+    def dial(self):
+        start = UI.index("private fun onMainDialTapped(")
+        return code_only(UI[start:UI.index("private fun toggleTunnel(", start)])
+
+    def test_the_big_dial_is_wired_to_the_guarded_handler(self):
+        self.assertIn("setOnClickListener { onMainDialTapped() }", UI)
+        self.assertEqual(UI.count("onMainDialTapped()"), 2)
+        # The DNS bar's else branch and the swap keep the shared path untouched.
+        self.assertIn('if (!isFinishing && !isDestroyed) toggleTunnel()', UI)
+
+    def test_stop_half_is_untouched(self):
+        d = self.dial()
+        # Either live session (and a half-built one) keeps the old stop path.
+        self.assertIn("TunnelStatus.isActive() ||", d)
+        self.assertIn("MasterDnsEngine.isRunning ||", d)
+        self.assertIn("visualState == OrbitDialView.State.CONNECTING", d)
+        self.assertIn("toggleTunnel()", d)
+        self.assertNotIn("startService", d)
+        self.assertNotIn("disconnectTunnelFromUi", d)
+
+    def test_connect_half_steps_off_masterdns_to_the_last_main_pick(self):
+        d = self.dial()
+        self.assertIn("if (selectedProtocol == Protocol.MASTERDNS) {", d)
+        self.assertIn("val last = lastMainProtocol()", d)
+        self.assertIn("updateConnectionMode(last)", d)
+        self.assertLess(
+            d.index("if (selectedProtocol == Protocol.MASTERDNS) {"),
+            d.rindex("toggleTunnel()"),
+            "the guard runs before the shared connect path",
+        )
+
+    def test_no_remembered_method_means_a_toast_and_no_connect(self):
+        d = self.dial()
+        block = d[d.index("val last = lastMainProtocol()"):]
+        head = block[:block.index("updateConnectionMode(last)")]
+        self.assertIn('toastShort(Strings.t("Choose a MAIN transport first"))', head)
+        self.assertIn("return", head)
+
+    def test_last_main_protocol_can_never_be_masterdns(self):
+        seg = UI[UI.index("private fun lastMainProtocol("):UI.index("private fun View.highlightOnFocus(")]
+        self.assertIn("it.coreName == name", seg)
+        self.assertIn("it != Protocol.MASTERDNS", seg)
+        # Falls back to the active transport only when that one is a MAIN method.
+        self.assertIn("fromPref(LAST_MAIN_PROTOCOL) ?: fromPref(DEFAULT_PROTOCOL)", seg)
+
+    def test_the_key_is_written_only_by_a_main_pick(self):
+        self.assertIn('const val LAST_MAIN_PROTOCOL = "last_main_protocol"', UI)
+        um = UI[UI.index("private fun updateConnectionMode("):UI.index("private fun disconnectTunnelFromUi(")]
+        self.assertIn(
+            "if (protocol != Protocol.MASTERDNS) edit.putString(LAST_MAIN_PROTOCOL, protocol.coreName)",
+            um,
+        )
+        # A DNS card still writes the active transport, so the card paints.
+        self.assertIn("updateConnectionMode(Protocol.MASTERDNS)", UI[UI.index("private fun selectMasterDnsConfig("):])
+
+    def test_message_is_a_real_catalog_string(self):
+        self.assertIn('"Choose a MAIN transport first" to Triple(', SOURCE)
+        self.assertIn('"Choose a MAIN transport first" to "', RUSSIAN)
+
+
 class CardSelection(unittest.TestCase):
     """Fix 3: nothing is selected until the user taps a card."""
 
@@ -723,8 +832,13 @@ class ExitLineRetries(unittest.TestCase):
         body = UI[UI.index("private fun resolveExitCountry("):]
         body = body[:body.index("private fun fetchCountryFor(") if "private fun fetchCountryFor(" in body else 2600]
         self.assertIn("if (country.isNullOrBlank() || !IpFormatter.isRealCountry(country))", body)
-        self.assertIn("countryRetryAttempt < COUNTRY_RETRIES", body)
-        self.assertIn("postDelayed(countryRetryRunnable, COUNTRY_RETRY_DELAY_MS)", body)
+        self.assertIn("armCountryRetry()", body)
+        # The bound itself moved into the one helper both failure modes share,
+        # so it is asserted where it now lives — still exactly 4, still spacing.
+        helper = UI[UI.index("private fun armCountryRetry()"):UI.index("private fun resolveExitCountry(")]
+        self.assertIn("if (countryRetryAttempt >= COUNTRY_RETRIES) return", helper)
+        self.assertIn("countryRetryAttempt++", helper)
+        self.assertIn("postDelayed(countryRetryRunnable, COUNTRY_RETRY_DELAY_MS)", helper)
         # Bounded, not an endless loop.
         self.assertIn("private val COUNTRY_RETRIES = 4", UI)
 
@@ -748,6 +862,74 @@ class ExitLineRetries(unittest.TestCase):
         self.assertIn("renderMasterDnsBar()", tab)
         self.assertIn("coreExitCountry.isBlank() && coreExitIp.isNotBlank()", tab)
         self.assertIn("resolveExitCountry(coreExitIp)", tab)
+
+    # -- (a) the address itself, which MasterDNS never measures in the core --
+
+    def callback(self):
+        seg = UI[UI.index("val (ip, country) = result.getOrElse"):]
+        # Past the teardown-retry block above: it paints its own card and would
+        # otherwise be the first `exitNodeCard.render(` in this slice.
+        seg = seg[seg.index("ipRetryAttempt = 0"):]
+        return seg[:seg.index("exitNodeCard.alpha = 0.45f")]
+
+    def test_http_address_lands_in_core_exit_ip(self):
+        cb = self.callback()
+        self.assertIn('if (isTunnelActive() && ip != "IP unavailable") coreExitIp = ip', cb)
+        # Before the repaint, so the bar renders the new pair on the same frame.
+        self.assertLess(
+            cb.index("coreExitIp = ip"),
+            cb.index("exitNodeCard.render("),
+            "store before repaint",
+        )
+        self.assertLess(cb.index("coreExitIp = ip"), cb.index("renderMasterDnsBar()"))
+
+    def test_carrier_address_cannot_pollute_core_exit_ip(self):
+        # A disconnected cycle leaves the carrier's address in `ip`; the gate is
+        # what keeps it out of the shared value.
+        cb = self.callback()
+        self.assertIn("isTunnelActive()", cb[cb.index("coreExitIp = ip") - 120:cb.index("coreExitIp = ip")])
+        self.assertIn('ip != "IP unavailable"', cb)
+
+    def test_bar_renders_the_shared_pair_without_a_core_measurement(self):
+        # The line reads coreExitIp as the fallback for exactly this transport:
+        # MasterDNS runs on Hev/Go, so lastMeasuredExitIp() is "" for the session.
+        start = UI.index("private fun renderMasterDnsBar(")
+        r = UI[start:UI.index("\n    private fun ", start + 10)]
+        self.assertIn("MsnGuardVpnService.lastMeasuredExitIp().ifBlank { coreExitIp }", r)
+        self.assertIn("val country = coreExitCountry", r)
+        # And the value it shows is the one the HTTP callback stored.
+        self.assertIn("coreExitIp = ip", self.callback())
+
+    def test_retry_counter_resets_when_a_new_attempt_starts(self):
+        body = UI[UI.index("private fun refreshPublicIp("):]
+        body = body[:body.index("private fun fetchPublicIp(")]
+        self.assertIn("if (resetRetry) {", body)
+        head = body[body.index("if (resetRetry) {"):]
+        head = head[:head.index("}\n        }") + 2]
+        self.assertIn("ipRetryAttempt = 0", head)
+        self.assertIn("countryRetryAttempt = 0", head)
+
+    def test_cancelled_lookup_is_retried_too(self):
+        body = UI[UI.index("private fun resolveExitCountry("):]
+        body = body[:body.index("private fun fetchCountryFor(")]
+        # The cancelled arm is no longer a bare return.
+        self.assertIn("if (!exitLookupAllowed) {", body)
+        cancelled = body[body.index("if (!exitLookupAllowed) {"):body.index("// A newer measurement")]
+        self.assertIn("armCountryRetry()", cancelled)
+        # Only when nothing newer replaced it, so two lookups cannot both retry.
+        self.assertIn("request == countryRequest && countryLookupIp == ip", cancelled)
+
+    def test_one_bounded_budget_for_both_failure_modes(self):
+        helper = UI[UI.index("private fun armCountryRetry()"):UI.index("private fun resolveExitCountry(")]
+        self.assertIn("if (countryRetryAttempt >= COUNTRY_RETRIES) return", helper)
+        self.assertIn("countryRetryAttempt++", helper)
+        self.assertIn("postDelayed(countryRetryRunnable, COUNTRY_RETRY_DELAY_MS)", helper)
+        # The empty-result branch uses the same helper rather than its own copy.
+        body = UI[UI.index("private fun resolveExitCountry("):]
+        body = body[:body.index("private fun fetchCountryFor(")]
+        empty = body[body.index("if (country.isNullOrBlank()"):]
+        self.assertIn("armCountryRetry()", empty[:400])
+        self.assertEqual(body.count("postDelayed(countryRetryRunnable"), 0)
 
 
 class SettingProfile(unittest.TestCase):
@@ -912,8 +1094,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 550", GRADLE)
-        self.assertIn('versionName = "3.4.42"', GRADLE)
+        self.assertIn("versionCode = 551", GRADLE)
+        self.assertIn('versionName = "3.4.43"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

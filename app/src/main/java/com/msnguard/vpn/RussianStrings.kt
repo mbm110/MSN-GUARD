@@ -222,6 +222,7 @@ internal object RussianStrings {
         "Checking that traffic really passes" to "Проверка фактической передачи трафика",
         "Chile" to "Чили",
         "Choose Aether's endpoint-discovery budget and address families" to "Выберите бюджет поиска конечных точек Aether и семейства адресов",
+        "Choose a MAIN transport first" to "Сначала выберите метод Main",
         "Choose TLS curve ordering for QUIC connections" to "Выберите порядок кривых TLS для подключений QUIC",
         "Choose how MSN-GUARD connects" to "Выберите способ подключения MSN-GUARD",
         "Choose the app's language. You can change it later in Settings." to "Выберите язык приложения. Позже его можно изменить в настройках.",

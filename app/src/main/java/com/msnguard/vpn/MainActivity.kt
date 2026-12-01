@@ -640,7 +640,7 @@ class MainActivity : Activity() {
         // Orbit console. Every control below is built in onCreate so a single
         // pass wires the whole screen; no XML layouts exist in this app.
         orbitDial = OrbitDialView(this, palette).apply {
-            setOnClickListener { toggleTunnel() }
+            setOnClickListener { onMainDialTapped() }
         }
         connectionTitle = label(
             textSize = if (localizedTypography) 25f else 21f,
@@ -2280,6 +2280,17 @@ class MainActivity : Activity() {
             toastShort(Strings.t("Select a MasterDNS config first"))
             return
         }
+        // The pref and the protocol are two different states written by two
+        // different actions: tapping a card sets both, tapping a rail cell on MAIN
+        // moves only the protocol. So a remembered config with the rail on Lantern
+        // is normal, and without this line the else branch below hands the tap to
+        // toggleTunnel(), which dials whatever the rail says — Lantern, from the
+        // DNS page. A card that is visibly selected must dial DNS, so re-assert
+        // the transport. Not a stricter gate with a toast: the card looks chosen
+        // (its colour reads the pref), so "select a config first" would be a lie.
+        if (selectedProtocol != Protocol.MASTERDNS) {
+            updateConnectionMode(Protocol.MASTERDNS)
+        }
         val dnsRunning = MasterDnsEngine.isRunning
         val dnsSelected = selectedProtocol == Protocol.MASTERDNS
         val busy = TunnelStatus.isActive() || visualState == OrbitDialView.State.CONNECTING
@@ -3536,7 +3547,14 @@ class MainActivity : Activity() {
         // Any retry armed by a previous failure belongs to that attempt; this call
         // supersedes it.
         ipRetryHandler.removeCallbacks(ipRetryRunnable)
-        if (resetRetry) ipRetryAttempt = 0
+        if (resetRetry) {
+            ipRetryAttempt = 0
+            // The country counter is per-attempt too. It used to be cleared only
+            // on success, so once any session had burned all four retries every
+            // later failed lookup got zero retries for the rest of the app's
+            // life — the budget never came back.
+            countryRetryAttempt = 0
+        }
         // A tunnel raised from the Quick Settings tile measured its exit before
         // this activity existed, and that broadcast is long gone — the receiver
         // only lives between onStart and onStop. The service kept the answer, so
@@ -3629,6 +3647,15 @@ class MainActivity : Activity() {
                 // only arrived here was shown on MAIN and never kept, which left
                 // the DNS line hidden for the whole session.
                 if (IpFormatter.isRealCountry(country)) coreExitCountry = country
+                // And the address itself. This is the ONLY exit measurement
+                // MasterDNS ever gets: its engine runs on Hev and the Go child,
+                // never on NativeCore, so the exit_ip event never arrives and
+                // lastMeasuredExitIp() stays empty for the whole session. Without
+                // this line the DNS bar had a country and no address, which is
+                // "unavailable" and therefore hidden — MAIN showed 🇸🇪 13.53.108.72
+                // while the DNS line stayed GONE forever. Gated on isTunnelActive()
+                // so a disconnected cycle cannot leave the carrier's address here.
+                if (isTunnelActive() && ip != "IP unavailable") coreExitIp = ip
                 exitNodeCard.render(ip, country.takeIf { it.isNotBlank() }, isTunnelActive())
                 renderMasterDnsBar()
                 if (isTunnelActive() && ip != "IP unavailable") {
@@ -3793,6 +3820,21 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Arms one bounded country retry, or does nothing once the budget is gone.
+     *
+     * Two callers need the same three lines: a lookup that came back empty, and
+     * a lookup that was cancelled before it could answer. The second one is the
+     * quiet failure — on the DNS page the tunnel can be up with no lookup in
+     * flight and nothing armed, so the line stayed hidden with no retry coming.
+     */
+    private fun armCountryRetry() {
+        if (countryRetryAttempt >= COUNTRY_RETRIES) return
+        countryRetryAttempt++
+        ipRetryHandler.removeCallbacks(countryRetryRunnable)
+        ipRetryHandler.postDelayed(countryRetryRunnable, COUNTRY_RETRY_DELAY_MS)
+    }
+
     private fun resolveExitCountry(ip: String) {
         if (ip.isBlank() || !exitLookupAllowed) return
         val request = ++countryRequest
@@ -3805,7 +3847,16 @@ class MainActivity : Activity() {
             val country = runCatching { fetchCountryFor(ip) { exitLookupAllowed && request == countryRequest } }.getOrNull()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                if (!exitLookupAllowed) return@runOnUiThread
+                if (!exitLookupAllowed) {
+                    // Cancelled before it answered — the connect or disconnect
+                    // that cancelled it does not always ask again, and on the
+                    // DNS page the tunnel can be up with nothing in flight and
+                    // nothing armed, so the line stayed hidden for good. Only
+                    // when no newer lookup replaced this one: if one did, it
+                    // owns the answer and will retry on its own failure.
+                    if (request == countryRequest && countryLookupIp == ip) armCountryRetry()
+                    return@runOnUiThread
+                }
                 // A newer measurement (or a disconnect) superseded this lookup.
                 // A lookup that another path already answered is not a reason
                 // to retry, so this is checked first.
@@ -3813,11 +3864,7 @@ class MainActivity : Activity() {
                 if (country.isNullOrBlank() || !IpFormatter.isRealCountry(country)) {
                     // A failed lookup used to be dropped without a word and the
                     // line stayed hidden for good. Retry a few times, spaced out.
-                    if (countryRetryAttempt < COUNTRY_RETRIES) {
-                        countryRetryAttempt++
-                        ipRetryHandler.removeCallbacks(countryRetryRunnable)
-                        ipRetryHandler.postDelayed(countryRetryRunnable, COUNTRY_RETRY_DELAY_MS)
-                    }
+                    armCountryRetry()
                     return@runOnUiThread
                 }
                 countryRetryAttempt = 0
@@ -10710,7 +10757,12 @@ class MainActivity : Activity() {
     private fun updateConnectionMode(protocol: Protocol) {
         if (selectedProtocol == protocol) return
         selectedProtocol = protocol
-        preferences().edit().putString(DEFAULT_PROTOCOL, protocol.coreName).apply()
+        // Remember the last MAIN pick separately from the active transport. The
+        // DNS page writes MASTERDNS here when a card is tapped, so this key is the
+        // only surviving record of what the rail said — MAIN's dial reads it.
+        val edit = preferences().edit().putString(DEFAULT_PROTOCOL, protocol.coreName)
+        if (protocol != Protocol.MASTERDNS) edit.putString(LAST_MAIN_PROTOCOL, protocol.coreName)
+        edit.apply()
         // The chain's outer leg follows the rail, so re-record it whenever the
         // pick changes while the card is armed. Without this, arming on MASQUE and
         // then switching to WireGuard would still tunnel Psiphon through MASQUE.
@@ -10754,6 +10806,42 @@ class MainActivity : Activity() {
     private fun disconnectTunnelFromUi() {
         startService(Intent(this, MsnGuardVpnService::class.java).setAction(MsnGuardVpnService.ACTION_DISCONNECT))
         showDisconnected(Strings.t("Disconnecting"))
+    }
+
+    /**
+     * MAIN's big dial. STOP is untouched; only the connect half is guarded.
+     *
+     * The rule is the user's: MAIN's button connects MAIN's eight rail
+     * transports and never a DNS config, and the DNS page's play button is the
+     * only way to dial DNS. `selectedProtocol` can legitimately be MASTERDNS here
+     * — a DNS card writes it — so a connect would otherwise reach the service
+     * with the DNS protocol and start that engine from the MAIN screen.
+     *
+     * The fallback is the last rail pick, not a silent no-op: the user pressed
+     * connect and expects a tunnel. Only when no MAIN pick was ever recorded is
+     * there nothing honest to dial, and then it says so instead of guessing.
+     */
+    private fun onMainDialTapped() {
+        // A live session of either kind goes down the old path untouched: the
+        // stop half must behave exactly as it did before this guard existed, and
+        // a DNS session does not set TunnelStatus, so it is named here — otherwise
+        // a tap while DNS is up would rewrite the protocol before stopping.
+        if (TunnelStatus.isActive() ||
+            MasterDnsEngine.isRunning ||
+            visualState == OrbitDialView.State.CONNECTING
+        ) {
+            toggleTunnel()
+            return
+        }
+        if (selectedProtocol == Protocol.MASTERDNS) {
+            val last = lastMainProtocol()
+            if (last == null) {
+                toastShort(Strings.t("Choose a MAIN transport first"))
+                return
+            }
+            updateConnectionMode(last)
+        }
+        toggleTunnel()
     }
 
     private fun toggleTunnel() {
@@ -12416,6 +12504,25 @@ class MainActivity : Activity() {
     }
 
 
+    /**
+     * The MAIN transport MAIN's dial should connect, or null when the user has
+     * never picked one.
+     *
+     * Deliberately not [savedProtocol]: that one can hold MASTERDNS, because
+     * tapping a DNS card writes it there. This answers the narrower question —
+     * which of the eight rail transports did this user last choose.
+     */
+    private fun lastMainProtocol(): Protocol? {
+        fun fromPref(key: String): Protocol? {
+            val name = preferences().getString(key, "") ?: ""
+            if (name.isBlank()) return null
+            return Protocol.entries.firstOrNull {
+                it.coreName == name && it != Protocol.MASTERDNS && it.androidAvailable
+            }
+        }
+        return fromPref(LAST_MAIN_PROTOCOL) ?: fromPref(DEFAULT_PROTOCOL)
+    }
+
     private fun View.highlightOnFocus(radius: Int, fill: Int, stroke: Int) {
         onFocusChangeListener = View.OnFocusChangeListener { view, focused ->
             view.background = roundedBackground(fill, radius, if (focused) primary else stroke, if (focused) 2 else 1)
@@ -13253,6 +13360,16 @@ class MainActivity : Activity() {
         const val CHAIN_ARMED_DEFAULT = false
 
         const val DEFAULT_PROTOCOL = "default_protocol"
+
+        /**
+         * The last MAIN transport the user picked.
+         *
+         * DEFAULT_PROTOCOL is not enough: tapping a DNS card writes MASTERDNS
+         * into it, so the rail's own choice is overwritten by the card. This key
+         * is written only by a non-DNS pick, which is what MAIN's dial falls back
+         * to when a DNS card is the selected transport.
+         */
+        const val LAST_MAIN_PROTOCOL = "last_main_protocol"
 
         const val LOG_LEVEL = "log_level"
         const val PERF_PROFILE = "perf_profile"

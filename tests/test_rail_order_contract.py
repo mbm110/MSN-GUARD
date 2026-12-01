@@ -65,8 +65,10 @@ class RailOrderContract(unittest.TestCase):
             'preferences().getString(DEFAULT_PROTOCOL, fallback.coreName)',
             MAIN)
         self.assertIn(
-            'preferences().edit().putString(DEFAULT_PROTOCOL, protocol.coreName).apply()',
+            'putString(DEFAULT_PROTOCOL, protocol.coreName)',
             MAIN)
+        # Still a name, never an index, and the write is still applied.
+        self.assertIn('.apply()', MAIN[MAIN.index('putString(DEFAULT_PROTOCOL, protocol.coreName)'):][:200])
         self.assertIn(
             "Protocol.entries.firstOrNull { it.coreName == name && it.androidAvailable }",
             MAIN)
