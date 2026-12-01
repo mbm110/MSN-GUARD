@@ -234,7 +234,6 @@ object Strings {
         "Checking that traffic really passes" to Triple("Checking that traffic really passes", "بررسی برقراری واقعی ترافیک", "正在验证流量连通性"),
         "Chile" to Triple("Chile", "شیلی", "智利"),
         "Choose Aether's endpoint-discovery budget and address families" to Triple("Choose Aether's endpoint-discovery budget and address families", "بودجه‌ی کشف نقطه‌ی پایانی Aether و خانواده‌های آدرس را انتخاب کن", "配置 Aether 节点探测策略与 IP 地址协议栈"),
-        "Choose a MAIN transport first" to Triple("Choose a MAIN transport first", "اول یک متد Main انتخاب کن", "请先选择一个 Main 方法"),
         "Choose TLS curve ordering for QUIC connections" to Triple("Choose TLS curve ordering for QUIC connections", "ترتیب منحنی‌های TLS را برای اتصال‌های QUIC انتخاب کن", "选择 QUIC 连接的 TLS 密码曲线顺序"),
         "Choose how MSN-GUARD connects" to Triple("Choose how MSN-GUARD connects", "نحوه‌ی اتصال MSN-GUARD را انتخاب کن", "选择 MSN-GUARD 的连接协议"),
         "Choose the app's language. You can change it later in Settings." to Triple("Choose the app's language. You can change it later in Settings.", "زبان برنامه را انتخاب کنید. بعداً در تنظیمات قابل تغییر است.", "选择应用语言。之后可在设置中更改。"),

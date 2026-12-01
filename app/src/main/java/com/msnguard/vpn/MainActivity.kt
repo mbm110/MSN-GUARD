@@ -10834,12 +10834,12 @@ class MainActivity : Activity() {
             return
         }
         if (selectedProtocol == Protocol.MASTERDNS) {
-            val last = lastMainProtocol()
-            if (last == null) {
-                toastShort(Strings.t("Choose a MAIN transport first"))
-                return
-            }
-            updateConnectionMode(last)
+            // Nothing recorded means nothing to fall back to, so pick the app's
+            // own first-run default rather than refusing the tap: the user asked
+            // for a tunnel and MASQUE is what a fresh install would have dialled
+            // anyway. Writing it through updateConnectionMode also records it, so
+            // the rail highlights it and the next tap needs no decision.
+            updateConnectionMode(lastMainProtocol() ?: Protocol.MASQUE)
         }
         toggleTunnel()
     }
@@ -12490,15 +12490,14 @@ class MainActivity : Activity() {
     )
 
     private fun savedProtocol(): Protocol {
-        // 3.4.28 (user request): the FIRST-RUN default transport follows the
-        // language picked at install — MASQUE for en/fa, Lantern for zh/ru.
-        // Only the DEFAULT: the moment the user taps a transport the stored
-        // name wins, exactly as before. Existing installs already have the
-        // key written, so they are untouched by this.
-        val fallback = when (AppLanguage.current()) {
-            "zh", "ru" -> Protocol.LANTERN
-            else -> Protocol.MASQUE
-        }
+        // 3.4.44 (user request): the FIRST-RUN default transport is MASQUE, in
+        // every language. This replaces the 3.4.28 rule that followed the install
+        // language (Lantern for zh/ru) — a user who never picked anything now gets
+        // MASQUE selected AND highlighted on the rail, and the dial connects it
+        // with no prompt. Only the DEFAULT: the moment the user taps a transport
+        // the stored name wins. Existing installs already have the key written,
+        // so they are untouched by this.
+        val fallback = Protocol.MASQUE
         val name = preferences().getString(DEFAULT_PROTOCOL, fallback.coreName)
         return Protocol.entries.firstOrNull { it.coreName == name && it.androidAvailable } ?: fallback
     }

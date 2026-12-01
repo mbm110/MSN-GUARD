@@ -72,8 +72,11 @@ class RailOrderContract(unittest.TestCase):
         self.assertIn(
             "Protocol.entries.firstOrNull { it.coreName == name && it.androidAvailable }",
             MAIN)
-        # the language rule itself, pinned:
-        self.assertIn('"zh", "ru" -> Protocol.LANTERN', MAIN)
+        # 3.4.44: the first-run default is MASQUE in every language — the
+        # 3.4.28 zh/ru -> Lantern rule is gone by request, so no language branch
+        # may reappear here.
+        self.assertIn("val fallback = Protocol.MASQUE", MAIN)
+        self.assertNotIn('"zh", "ru" -> Protocol.LANTERN', MAIN)
 
     def test_slot_cards_bind_to_the_selected_protocol_not_a_position(self):
         self.assertIn("val masqueSelected = selectedProtocol == Protocol.MASQUE", MAIN)

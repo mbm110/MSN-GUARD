@@ -705,20 +705,25 @@ class MainDialNeverDialsDns(unittest.TestCase):
     def test_connect_half_steps_off_masterdns_to_the_last_main_pick(self):
         d = self.dial()
         self.assertIn("if (selectedProtocol == Protocol.MASTERDNS) {", d)
-        self.assertIn("val last = lastMainProtocol()", d)
-        self.assertIn("updateConnectionMode(last)", d)
+        self.assertIn("updateConnectionMode(lastMainProtocol() ?: Protocol.MASQUE)", d)
         self.assertLess(
             d.index("if (selectedProtocol == Protocol.MASTERDNS) {"),
             d.rindex("toggleTunnel()"),
             "the guard runs before the shared connect path",
         )
 
-    def test_no_remembered_method_means_a_toast_and_no_connect(self):
+    def test_no_remembered_method_falls_back_to_masque_without_a_toast(self):
+        # A user whose first action was tapping a DNS card has no MAIN pick on
+        # record. The tap must still connect (MASQUE), not refuse: they asked for
+        # a tunnel, and MASQUE is the app's own first-run default.
         d = self.dial()
-        block = d[d.index("val last = lastMainProtocol()"):]
-        head = block[:block.index("updateConnectionMode(last)")]
-        self.assertIn('toastShort(Strings.t("Choose a MAIN transport first"))', head)
-        self.assertIn("return", head)
+        self.assertIn("lastMainProtocol() ?: Protocol.MASQUE", d)
+        self.assertNotIn("toastShort", d)
+        self.assertNotIn("return\n            }", d)
+        self.assertLess(
+            d.index("updateConnectionMode(lastMainProtocol() ?: Protocol.MASQUE)"),
+            d.rindex("toggleTunnel()"),
+        )
 
     def test_last_main_protocol_can_never_be_masterdns(self):
         seg = UI[UI.index("private fun lastMainProtocol("):UI.index("private fun View.highlightOnFocus(")]
@@ -737,9 +742,69 @@ class MainDialNeverDialsDns(unittest.TestCase):
         # A DNS card still writes the active transport, so the card paints.
         self.assertIn("updateConnectionMode(Protocol.MASTERDNS)", UI[UI.index("private fun selectMasterDnsConfig("):])
 
-    def test_message_is_a_real_catalog_string(self):
-        self.assertIn('"Choose a MAIN transport first" to Triple(', SOURCE)
-        self.assertIn('"Choose a MAIN transport first" to "', RUSSIAN)
+    def test_the_refusal_string_is_gone(self):
+        # The toast was removed with the refusal it carried: the fallback connects
+        # MASQUE instead, so a catalog entry nobody can reach is dead weight.
+        self.assertNotIn('"Choose a MAIN transport first"', UI)
+        self.assertNotIn('"Choose a MAIN transport first"', SOURCE)
+        self.assertNotIn('"Choose a MAIN transport first"', RUSSIAN)
+
+
+class FirstRun(unittest.TestCase):
+    """
+    A fresh install: MAIN page, MASQUE chosen and highlighted, one tap connects.
+
+    Nothing here may depend on language — the first-run transport is MASQUE for
+    every locale, which is what replaced the 3.4.28 zh/ru -> Lantern rule.
+    """
+
+    def test_fresh_install_opens_on_main_not_the_dns_page(self):
+        # The remembered-tab key defaults to MAIN, and restoreHomeTab only ever
+        # shows the DNS page when that key was written to DNS.
+        self.assertIn(
+            "val dns = preferences().getString(MasterDnsPageContract.PREF_KEY, MasterDnsPageContract.TAB_MAIN) == MasterDnsPageContract.TAB_DNS",
+            UI,
+        )
+        restore = UI[UI.index("private fun restoreHomeTab("):]
+        restore = restore[:restore.index("\n    }")]
+        self.assertIn("if (dns) showHomeTab(true, animate = false)", restore)
+        # And nothing writes DNS at startup: the only writer is the tab switch.
+        writers = [
+            UI[max(0, m.start() - 120):m.start() + 120]
+            for m in re.finditer(r"putString\(MasterDnsPageContract\.PREF_KEY", UI)
+        ]
+        self.assertEqual(len(writers), 1, "only showHomeTab persists the tab")
+        self.assertIn("if (dns) MasterDnsPageContract.TAB_DNS", writers[0])
+
+    def test_fresh_install_defaults_to_masque_in_every_language(self):
+        s = UI[UI.index("private fun savedProtocol("):]
+        s = s[:s.index("\n    }")]
+        self.assertIn("val fallback = Protocol.MASQUE", s)
+        # The language branch is gone, not merely unused.
+        self.assertNotIn('"zh", "ru" ->', s)
+        self.assertNotIn("AppLanguage.current()", s)
+
+    def test_the_rail_highlights_masque_on_a_fresh_install(self):
+        # Highlight follows selectedProtocol, and selectedProtocol is seeded from
+        # savedProtocol BEFORE the rail is built and selected.
+        seed = UI.index("selectedProtocol = savedProtocol()")
+        build = UI.index("railProtocols = Protocol.entries.filter { it != Protocol.MASTERDNS }")
+        select = UI.index("transportRail.select(railProtocols.indexOf(selectedProtocol), animate = false)")
+        self.assertLess(seed, build)
+        self.assertLess(build, select)
+        # MASQUE is in the rail's list, so indexOf resolves to a real cell.
+        self.assertIn("Protocol.entries.filter { it != Protocol.MASTERDNS }", UI)
+        self.assertIn("MASQUE(", UI[UI.index("enum class Protocol("):])
+
+    def test_one_tap_with_nothing_chosen_connects_masque_without_a_toast(self):
+        d = UI[UI.index("private fun onMainDialTapped("):]
+        d = d[:d.index("private fun toggleTunnel(")]
+        self.assertNotIn("toastShort", d)
+        # Fresh install: the protocol is already MASQUE, so the guard is skipped
+        # and the shared connect path runs with MASQUE. No prompt either way.
+        self.assertIn("if (selectedProtocol == Protocol.MASTERDNS) {", d)
+        self.assertIn("Protocol.MASQUE", d)
+        self.assertIn("toggleTunnel()", d)
 
 
 class CardSelection(unittest.TestCase):
@@ -1094,8 +1159,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 551", GRADLE)
-        self.assertIn('versionName = "3.4.43"', GRADLE)
+        self.assertIn("versionCode = 552", GRADLE)
+        self.assertIn('versionName = "3.4.44"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 
