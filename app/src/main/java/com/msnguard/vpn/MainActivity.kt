@@ -3634,7 +3634,7 @@ class MainActivity : Activity() {
             ) { picked -> update { it.copy(vaydnsRecordType = picked) } })
             root.addView(number(
                 Strings.t("Max QNAME length"), s.vaydnsMaxQnameLen, 0..255,
-                hint = Strings.t("0 uses the engine default of %s.", SlipNetSettings.DEFAULT_VAYDNS_MAX_QNAME),
+                hint = Strings.tf("0 uses the engine default of %s.", SlipNetSettings.DEFAULT_VAYDNS_MAX_QNAME),
             ) { n -> update { it.copy(vaydnsMaxQnameLen = n) } })
             root.addView(number(Strings.t("Queries per second"), s.vaydnsRps, 0..100000,
                 hint = Strings.t("0 means unlimited.")) { n -> update { it.copy(vaydnsRps = n) } })

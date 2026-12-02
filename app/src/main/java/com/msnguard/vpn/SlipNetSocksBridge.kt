@@ -143,14 +143,16 @@ object SlipNetSocksBridge {
             if (!readGreeting(cin, cout)) return
             val target = readRequest(cin, cout) ?: return
 
-            link = factory?.invoke(target.host, target.port) ?: socketLink(target)
-            if (link == null) {
+            // Held in a val so the relay's null-check is a plain smart cast.
+            val opened = factory?.invoke(target.host, target.port) ?: socketLink(target)
+            if (opened == null) {
                 reply(cout, 0x05) // connection refused upstream
                 return
             }
+            link = opened
             reply(cout, 0x00)
             client.soTimeout = RELAY_IDLE_TIMEOUT_MS
-            relay(client.getInputStream(), client.getOutputStream(), link)
+            relay(client.getInputStream(), client.getOutputStream(), opened)
         } catch (e: Exception) {
             ConnectionLog.record("SlipNet bridge: ${e.javaClass.simpleName}: ${e.message}")
         } finally {

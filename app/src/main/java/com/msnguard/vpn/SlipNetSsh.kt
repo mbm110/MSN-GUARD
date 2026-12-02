@@ -62,7 +62,11 @@ object SlipNetSsh {
                     ConnectionLog.record("SlipNet SSH: key auth selected but no private key")
                     return false
                 }
-                val pass = s.sshKeyPassphrase.ifEmpty { null }?.toByteArray(Charsets.UTF_8)
+                val pass = if (s.sshKeyPassphrase.isEmpty()) {
+                    null
+                } else {
+                    s.sshKeyPassphrase.toByteArray(Charsets.UTF_8)
+                }
                 jsch.addIdentity("slipnet", pem.toByteArray(Charsets.UTF_8), null, pass)
             }
 

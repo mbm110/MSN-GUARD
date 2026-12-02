@@ -72,7 +72,7 @@ object MasterDnsConfigs {
         ENGINE_SOAR_SSH,
     )
 
-    fun isSlipNet(engine: String?): Boolean = engine in slipnetEngines
+    fun isSlipNet(engine: String?): Boolean = engine != null && engine in slipnetEngines
 
     /** Soar is the only engine here that speaks SOCKS5 itself. */
     fun isSoar(engine: String?): Boolean = engine == ENGINE_SOAR || engine == ENGINE_SOAR_SSH
