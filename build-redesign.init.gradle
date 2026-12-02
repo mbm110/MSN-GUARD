@@ -1,0 +1,3 @@
+gradle.beforeProject { p ->
+    p.layout.buildDirectory.set(p.layout.projectDirectory.dir(".build-redesign"))
+}

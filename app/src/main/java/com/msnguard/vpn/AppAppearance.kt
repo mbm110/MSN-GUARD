@@ -50,6 +50,9 @@ object AppAppearance {
         /** Localized at call time so a language switch refreshes the label. */
         val label: String get() = Strings.t(enLabel)
 
+        /** 3.4.27: same as the label — the description rows were raw English. */
+        val localizedDescription: String get() = Strings.t(description)
+
         companion object {
             fun from(key: String?): Mode = entries.firstOrNull { it.key == key } ?: DARK
         }
@@ -128,35 +131,73 @@ object AppAppearance {
          */
         val neonBlue: Int,
         val neonViolet: Int,
+        /** State hues beyond green: negotiating, info, chrome, exposed. */
+        val accentOrange: Int = primary,
+        val accentBlue: Int = primary,
+        val accentPurple: Int = primary,
+        val accentPink: Int = danger,
         /** How sculpted surfaces are lit on this palette. */
         val lighting: Sculpt.Lighting = Sculpt.DARK_LIGHTING,
     )
 
+    /**
+     * The woven-forest palette, drawn from the launcher mark: pale mint ribbons
+     * folded over a deep forest floor.
+     *
+     * Where the old console was near-black with neon cyan/violet frames, this
+     * palette is green *throughout* — the canvas itself carries the icon's deep
+     * forest (`#0A1C15`), cards sit a luminance step above it in the same hue,
+     * and every accent belongs to the ribbon family (mint, woven teal,
+     * champagne) instead of importing console neon. The result matches the
+     * launcher icon the way the old palette never did.
+     *
+     * Contrast notes (text floors are 4.5:1, measured on the card `#12291F`
+     * unless stated):
+     *   ink 12.9 · muted 6.6 · faint 4.6 · primary ~9 · violetText 7.8
+     *   amberText 8.4 · dangerText 5.6 — shapes only: mint, teal, champagne.
+     */
     val ORBIT = Palette(
-        canvas = 0xFF04070B.toInt(),
-        surface = 0xFF0B1116.toInt(),
-        surfaceVariant = 0xFF111A20.toInt(),
-        ink = 0xFFEAF6F3.toInt(),
-        muted = 0xFF9DB0B5.toInt(),
-        divider = 0xFF1C2429.toInt(),
-        primary = 0xFF4FE3C1.toInt(),
-        primaryContainer = 0xFF04070B.toInt(),
-        selectedSurface = 0xFF04070B.toInt(),
-        connected = 0xFF5CE68F.toInt(),
-        connectedContainer = 0xFF11331F.toInt(),
-        faint = 0xFF5F7276.toInt(),
-        mint = 0xFF4FE3C1.toInt(),
-        violet = 0xFF9B8CFF.toInt(),
-        amber = 0xFFFFC46B.toInt(),
-        danger = 0xFFFF6B7F.toInt(),
-        // On the dark canvas the vivid accents already read as text (10-11:1),
+        // The icon's background floor: a green so deep it reads black at a
+        // glance but blooms against anything lighter than it.
+        canvas = 0xFF0A1C15.toInt(),
+        surface = 0xFF12291F.toInt(),
+        surfaceVariant = 0xFF1B3529.toInt(),
+        ink = 0xFFE9F2EA.toInt(),
+        muted = 0xFFA9BFB0.toInt(),
+        divider = 0xFF2A4739.toInt(),
+        // The ribbon highlight from the mark — the brand accent.
+        primary = 0xFFA8DFBC.toInt(),
+        primaryContainer = 0xFF0B2018.toInt(),
+        selectedSurface = 0xFF15352A.toInt(),
+        // Tunnel-up accent: spring mint, brighter than the ribbon so a live
+        // session reads one step hotter than the brand chrome.
+        connected = 0xFF7BE4A8.toInt(),
+        connectedContainer = 0xFF1D4A37.toInt(),
+        faint = 0xFF8AA493.toInt(),
+        mint = 0xFF8FD9AC.toInt(),
+        // Up-accent: the mark's darker ribbon fold reads as woven teal. It
+        // replaces the old neon violet, which fought the forest canvas.
+        violet = 0xFF85CDBC.toInt(),
+        // Speed accent: warm champagne — the only non-green note, and muted to
+        // the ribbon's weight rather than the old hazard amber.
+        amber = 0xFFE5C68C.toInt(),
+        danger = 0xFFEF8080.toInt(),
+        // On the dark canvas the vivid accents already read as text (7-9:1),
         // so no separate text ramp — except the failure headline, which the app
         // has always drawn in a softer red than the dial's danger ring.
         error = 0xFFFFB4AB.toInt(),
-        // Neon frame accents: bright enough to read as a lit outline on the
-        // near-black canvas, dimmer than a text colour would need to be.
-        neonBlue = 0xFF00C8FF.toInt(),
-        neonViolet = 0xFFB388FF.toInt(),
+        // Frame accents: lit *sage*, not neon. They carry the hairline glow on
+        // the home cards at ~40% alpha and must stay quieter than `primary`.
+        neonBlue = 0xFF5F9078.toInt(),
+        neonViolet = 0xFF64A08C.toInt(),
+        // Expanded token set (Phase 6): the app circled green; these give the
+        // states and the info layer their own hues - amber-orange while
+        // negotiating, blue for ping/info, purple for section chrome, pink
+        // for the exposed lock.
+        accentOrange = 0xFFE2994A.toInt(),
+        accentBlue = 0xFF5AA2D8.toInt(),
+        accentPurple = 0xFFA487E0.toInt(),
+        accentPink = 0xFFE58A96.toInt(),
         lighting = Sculpt.DARK_LIGHTING,
     )
 
@@ -222,6 +263,10 @@ object AppAppearance {
         // a deliberate accent rather than a hairline, dark enough not to glare.
         neonBlue = 0xFF0E86C7.toInt(),
         neonViolet = 0xFF7C4DFF.toInt(),
+        accentOrange = 0xFFB96E1F.toInt(),
+        accentBlue = 0xFF2B6FA0.toInt(),
+        accentPurple = 0xFF7457B8.toInt(),
+        accentPink = 0xFFB85460.toInt(),
         lighting = Sculpt.LIGHT_LIGHTING,
     )
 
