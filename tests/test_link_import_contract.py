@@ -57,9 +57,57 @@ class SchemeRouting(unittest.TestCase):
         )
 
     def test_storm_export_scheme_is_unchanged(self):
-        # Old links must keep working: a Storm config still exports masterdns://.
+        """3.4.51: the label now round-trips, so the export is per engine."""
+        self.assertIn("val scheme = when (config.engine) {", CFG)
+        self.assertIn("ENGINE_COTTEN -> SCHEME_COTTEN", CFG)
+        self.assertIn("ENGINE_STORM -> SCHEME_STORM_WHITEDNS", CFG)
+        self.assertIn("else -> SCHEME_STORM", CFG)
+        self.assertIn("return scheme + b64", CFG)
+        # The old single-expression form (every non-Cotten as masterdns://) is
+        # gone; keeping it would make a Storm export read back as MasterDNS.
+        self.assertNotIn(
+            "(if (config.engine == ENGINE_COTTEN) SCHEME_COTTEN else SCHEME_STORM) + b64", CFG
+        )
+
+    # ---- 3.4.51 label round trip -------------------------------------------
+    #
+    # Kotlin cannot run here, so the rule is mirrored: export picks the scheme
+    # from the engine id, and import picks the engine id from the scheme. The
+    # two tables are asserted against the real source below, so the mirror
+    # cannot drift away from the code it describes.
+
+    EXPORT = {"storm": "stormdns://", "masterdns": "masterdns://", "cotten": "cottendns://"}
+    IMPORT = {"stormdns://": "storm", "masterdns://": "masterdns", "cottendns://": "cotten"}
+
+    def round_trip(self, engine):
+        scheme = self.EXPORT[engine]
+        return self.IMPORT[scheme]
+
+    def test_storm_round_trips_to_stormdns(self):
+        self.assertEqual(self.EXPORT["storm"], "stormdns://")
+        self.assertEqual(self.round_trip("storm"), "storm")
+
+    def test_masterdns_round_trips_to_masterdns(self):
+        self.assertEqual(self.EXPORT["masterdns"], "masterdns://")
+        self.assertEqual(self.round_trip("masterdns"), "masterdns")
+
+    def test_cotten_round_trips_to_cottendns(self):
+        self.assertEqual(self.round_trip("cotten"), "cotten")
+
+    def test_round_trip_tables_match_the_source(self):
+        # Import side: masterdns:// -> ENGINE_MASTERDNS, stormdns:// -> ENGINE_STORM.
         self.assertIn(
-            '(if (config.engine == ENGINE_COTTEN) SCHEME_COTTEN else SCHEME_STORM) + b64', CFG
+            "decodePayload(text.substring(SCHEME_STORM.length), ENGINE_MASTERDNS, keyHolder)", CFG
+        )
+        self.assertIn(
+            "decodePayload(text.substring(SCHEME_STORM_WHITEDNS.length), ENGINE_STORM, keyHolder)", CFG
+        )
+        # Export side: the two scheme constants are the ones the tables use.
+        self.assertIn('const val SCHEME_STORM = "masterdns://"', CFG)
+        self.assertIn('const val SCHEME_STORM_WHITEDNS = "stormdns://"', CFG)
+        # Both schemes stay in the paste-scanner list, so no old link is lost.
+        self.assertIn(
+            "listOf(SCHEME_STORM, SCHEME_STORM_WHITEDNS, SCHEME_COTTEN, SlipNetLink.SCHEME)", CFG
         )
 
 

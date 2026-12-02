@@ -315,10 +315,18 @@ object MasterDnsConfigs {
         }
     }
 
-    /** Scheme a share link carries: Storm keeps masterdns://, Cotten is cottendns://. */
+    /**
+     * Scheme a share link carries, per engine (3.4.51): MasterDNS keeps
+     * `masterdns://`, StormDNS is `stormdns://`, Cotten is `cottendns://`.
+     * Both Storm-family schemes stay importable, so no old link breaks.
+     */
     const val SCHEME_STORM = "masterdns://"
     const val SCHEME_COTTEN = "cottendns://"
-    /** WhiteDNS's Storm scheme. Read-only for us; never emitted by this app. */
+    /**
+     * `stormdns://` — WhiteDNS's Storm scheme, which 3.4.51 also EMITS for our
+     * own StormDNS profiles so the label round-trips (MasterDNS keeps
+     * `masterdns://`). Import accepts both, so no earlier link breaks.
+     */
     const val SCHEME_STORM_WHITEDNS = "stormdns://"
 
     /** WhiteDNS profile envelope (3.4.47). */
@@ -355,7 +363,16 @@ object MasterDnsConfigs {
             json.toString().toByteArray(Charsets.UTF_8),
             android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP,
         )
-        return (if (config.engine == ENGINE_COTTEN) SCHEME_COTTEN else SCHEME_STORM) + b64
+        // 3.4.51: the label survives a round trip. StormDNS exports
+        // stormdns:// and the MasterDNS alias exports masterdns://; both are
+        // accepted on import, so a link already pasted around still works —
+        // it simply reads back as MasterDNS, which is the same client.
+        val scheme = when (config.engine) {
+            ENGINE_COTTEN -> SCHEME_COTTEN
+            ENGINE_STORM -> SCHEME_STORM_WHITEDNS
+            else -> SCHEME_STORM
+        }
+        return scheme + b64
     }
 
     /**

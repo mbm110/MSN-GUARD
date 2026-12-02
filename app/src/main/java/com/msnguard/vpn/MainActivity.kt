@@ -2746,7 +2746,10 @@ class MainActivity : Activity() {
         // DNS engine (3.4.46): the first field of the Basic tab. Choosing an
         // engine rebuilds only the section below it, so the form stays open and
         // nothing typed above is lost. The other engine's settings are kept.
-        masterDnsEngineValue = existing?.engine ?: MasterDnsConfigs.ENGINE_STORM
+        // 3.4.51: a NEW profile opens on MasterDNS (row 0). It is the same
+        // client as StormDNS, so an untouched dropdown saves engine="masterdns"
+        // and behaves exactly like a StormDNS profile — only the label differs.
+        masterDnsEngineValue = existing?.engine ?: MasterDnsConfigs.ENGINE_MASTERDNS
         masterDnsCotten = existing?.cotten ?: CottenDnsSettings.DEFAULTS
         masterDnsSlipnet = existing?.slipnet ?: SlipNetSettings.DEFAULTS
         masterDnsCottenNumberFields.clear()
@@ -3056,7 +3059,7 @@ class MainActivity : Activity() {
     private var masterDnsResolverSource: String = MasterDnsResolvers.DEFAULT_SOURCE
     private var masterDnsFastValue: Boolean = true
     /** Which engine the open editor would save (3.4.46). */
-    private var masterDnsEngineValue: String = MasterDnsConfigs.ENGINE_STORM
+    private var masterDnsEngineValue: String = MasterDnsConfigs.ENGINE_MASTERDNS
     /** CottenDNS settings in progress; the section rewrites this as controls move. */
     private var masterDnsCotten: CottenDnsSettings = CottenDnsSettings.DEFAULTS
 
