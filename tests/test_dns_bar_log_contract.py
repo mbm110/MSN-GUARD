@@ -43,6 +43,7 @@ LOG = body_of(UI, "private fun openLogsScreen()", "private fun closeLogsScreen()
 LIST = body_of(UI, "private fun rebuildMasterDnsCards()", "private fun masterDnsCard(")
 CARD = body_of(UI, "private fun masterDnsCard(", "private fun masterDnsIconAction(")
 HELPERS = body_of(UI, "private fun activeDnsEngineLabel()", "private fun renderMasterDnsBar()")
+SPIN = body_of(UI, "private fun setMasterDnsBarSpinning(", "private fun onMasterDnsBarInfoTapped()")
 
 
 class BarTruthTable(unittest.TestCase):
@@ -58,10 +59,10 @@ class BarTruthTable(unittest.TestCase):
     def test_verifying_is_its_own_row_above_connecting(self):
         self.assertIn("val verifying = dnsRunning && verifyInFlight", BAR)
         order = [BAR.index(x) for x in (
-            "sessionConnected -> Triple(Strings.t(\"Connected\")",
-            "verifying -> Triple(Strings.t(\"Verifying…\")",
-            "connecting -> Triple(Strings.t(\"Connecting…\")",
-            "else -> Triple(Strings.t(\"Not connected\")",
+            "sessionConnected -> BarRow(Strings.t(\"Connected\")",
+            "verifying -> BarRow(Strings.t(\"Verifying…\")",
+            "connecting -> BarRow(Strings.t(\"Connecting…\")",
+            "else -> BarRow(Strings.t(\"Not connected\")",
         )]
         self.assertEqual(order, sorted(order), "the `when` rows are out of order")
 
@@ -78,7 +79,7 @@ class BarTruthTable(unittest.TestCase):
     def test_stop_square_and_the_exit_line_follow_the_same_verdict(self):
         self.assertIn("R.drawable.ic_stop_24dp", BAR)
         self.assertIn("R.drawable.ic_play_24dp", BAR)
-        self.assertIn("if (sessionConnected) palette.danger else palette.primary,", BAR)
+        self.assertIn("if (sessionConnected || spinning) palette.danger else palette.primary,", BAR)
         self.assertIn("if (sessionConnected) {", BAR)
 
     def test_short_labels_not_the_dial_title(self):
@@ -251,6 +252,100 @@ class TransportLabel(unittest.TestCase):
         self.assertEqual(self.method("MASTERDNS"), "StormDNS")
 
 
+class BarSpin(unittest.TestCase):
+    """3.4.49 — the button's three faces, and one spin animator that cannot leak.
+
+    Row rules: idle = play on primary, no spin; Connecting…/Verifying… = stop
+    square on danger, spinning; Connected = the same square, standing still.
+    """
+
+    def test_busy_rows_show_the_spinning_stop_square(self):
+        for row, label in (("verifying", "Verifying…"), ("connecting", "Connecting…")):
+            self.assertIn(
+                'BarRow(Strings.t("%s"), palette.danger, R.drawable.ic_stop_24dp, true)' % label, BAR
+            )
+        # The idle row is still a triangle on the primary colour.
+        self.assertIn(
+            'else -> BarRow(Strings.t("Not connected"), palette.danger, R.drawable.ic_play_24dp, false)', BAR
+        )
+
+    def test_connected_is_the_same_square_without_spin(self):
+        self.assertIn(
+            'sessionConnected -> BarRow(Strings.t("Connected"), connected, R.drawable.ic_stop_24dp, false)', BAR
+        )
+
+    def test_red_covers_the_whole_session_not_just_connected(self):
+        self.assertIn("if (sessionConnected || spinning) palette.danger else palette.primary", BAR)
+
+    def test_the_rows_drive_the_spin_and_nothing_else_does(self):
+        self.assertIn("setMasterDnsBarSpinning(spinning, button)", BAR)
+        # Not the MAIN dial, not the engine process: the gate is the row flag.
+        self.assertNotIn("setMasterDnsBarSpinning(dnsRunning", BAR)
+        self.assertNotIn("setMasterDnsBarSpinning(verifyInFlight", BAR)
+
+    def test_the_old_no_rotation_law_is_gone(self):
+        self.assertNotIn("no rotation, no morph, no spinner on connect", UI)
+        self.assertIn("transform spin while the bar is starting up", UI)
+
+    def test_one_object_animator_on_rotation_linear_one_second(self):
+        self.assertIn('ObjectAnimator.ofFloat(view, View.ROTATION, 0f, 360f)', SPIN)
+        self.assertIn("duration = 1000L", SPIN)
+        self.assertIn("interpolator = LinearInterpolator()", SPIN)
+        self.assertIn("repeatCount = android.animation.ValueAnimator.INFINITE", SPIN)
+        self.assertIn("repeatMode = android.animation.ValueAnimator.RESTART", SPIN)
+
+    def test_stopping_cancels_and_zeroes_the_rotation(self):
+        self.assertIn("masterDnsBarSpin?.cancel()", SPIN)
+        self.assertIn("view.rotation = 0f", SPIN)
+
+    def test_a_second_animator_cannot_stack_on_the_same_view(self):
+        self.assertIn("if (running != null && running.isStarted && masterDnsBarSpinView === view) return", SPIN)
+        self.assertIn("masterDnsBarSpinView = view", SPIN)
+
+    def test_a_rebuilt_bar_gets_its_own_animator(self):
+        self.assertIn("if (running != null) {", SPIN)
+        self.assertIn("masterDnsBarSpinView = null", SPIN)
+
+    def test_stopped_when_the_bar_detaches(self):
+        self.assertIn("onViewDetachedFromWindow", UI)
+        self.assertIn("setMasterDnsBarSpinning(false, button)", UI)
+
+    def test_stopped_when_the_activity_dies(self):
+        destroy = body_of(UI, "override fun onDestroy()", "override fun onResume()")
+        self.assertIn("masterDnsBarButton?.let { setMasterDnsBarSpinning(false, it) }", destroy)
+
+    def test_transform_only_no_redraw_per_frame(self):
+        for banned in ("AnimatedVectorDrawable", "AnimatedImageDrawable", "lottie",
+                       "Lottie", "override fun onDraw", "AnimationDrawable", ".gif"):
+            self.assertNotIn(banned, SPIN)
+            self.assertNotIn(banned, BAR)
+
+    def test_no_new_dependency(self):
+        gradle = read("app/build.gradle.kts")
+        self.assertIn("implementation(\"com.google.android.material:material:1.12.0\")", gradle)
+        deps = re.findall(r"^\s*(?:implementation|api|ksp|testImplementation|androidTestImplementation)\(",
+                          gradle, re.M)
+        self.assertEqual(len(deps), 16, "3.4.49 must not add a dependency")
+        for banned in ("lottie", "airbnb", "animated", "gif", "webp"):
+            self.assertNotIn(banned, gradle.lower().split("dependencies {")[1].split("\n}")[0])
+
+    def face(self, connected, verifying, connecting):
+        """The button's face, from the row flags alone."""
+        if connected:
+            return ("stop", False)
+        if verifying or connecting:
+            return ("stop", True)
+        return ("play", False)
+
+    def test_face_table(self):
+        self.assertEqual(self.face(False, False, False), ("play", False))
+        self.assertEqual(self.face(True, False, False), ("stop", False))   # connected: still square
+        self.assertEqual(self.face(False, True, False), ("stop", True))    # verifying spins
+        self.assertEqual(self.face(False, False, True), ("stop", True))    # connecting spins
+        # Connected wins over a stale verifying flag: the scan is over.
+        self.assertEqual(self.face(True, True, False), ("stop", False))
+
+
 class Strings(unittest.TestCase):
     def test_verifying_exists_in_all_four_languages_exactly_once(self):
         # The dial already shipped this key; the bar reuses it rather than
@@ -269,8 +364,8 @@ class Strings(unittest.TestCase):
 class VersionPins(unittest.TestCase):
     def test_gradle(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 556", gradle)
-        self.assertIn('versionName = "3.4.48"', gradle)
+        self.assertIn("versionCode = 557", gradle)
+        self.assertIn('versionName = "3.4.49"', gradle)
 
     def test_every_contract_file_agrees(self):
         for rel in (
@@ -281,9 +376,9 @@ class VersionPins(unittest.TestCase):
             "tests/test_link_import_contract.py",
         ):
             text = read(rel)
-            self.assertIn("versionCode = 556", text, rel)
-            self.assertIn('versionName = "3.4.48"', text, rel)
-            self.assertNotIn("versionCode = 555", text, rel)
+            self.assertIn("versionCode = 557", text, rel)
+            self.assertIn('versionName = "3.4.49"', text, rel)
+            self.assertNotIn("versionCode = 556", text, rel)
 
 
 if __name__ == "__main__":

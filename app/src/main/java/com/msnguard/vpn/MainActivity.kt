@@ -15,6 +15,9 @@ import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Canvas
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ObjectAnimator
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.ColorDrawable
@@ -43,6 +46,7 @@ import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.EditText
@@ -952,6 +956,8 @@ class MainActivity : Activity() {
         // this a no-op while a Lantern connect/session is live.
         lanternPickerOpen = false
         LanternEngine.stopIdleListOnly()
+        // 3.4.49: nothing keeps turning once this instance is gone.
+        masterDnsBarButton?.let { setMasterDnsBarSpinning(false, it) }
         super.onDestroy()
     }
 
@@ -2240,8 +2246,10 @@ class MainActivity : Activity() {
         }
         addView(add, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
 
-        // The round play/stop button. Vector icon swapped instantly — no
-        // rotation, no morph, no spinner on connect.
+        // The round play/stop button. The glyph is swapped instantly; the only
+        // movement is a transform spin while the bar is starting up (3.4.49) —
+        // see setMasterDnsBarSpinning(), which owns start/stop and the stop
+        // conditions. The background is a circle, so spinning it changes nothing.
         masterDnsBarButton = ImageView(this@MainActivity).apply {
             scaleType = ImageView.ScaleType.CENTER
             setColorFilter(android.graphics.Color.WHITE)
@@ -2254,7 +2262,37 @@ class MainActivity : Activity() {
             setOnClickListener { onMasterDnsDialTapped() }
         }
         addView(masterDnsBarButton, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginStart = dp(8) })
+
+        // 3.4.49: switching tabs detaches this bar. The spin is a view animator,
+        // so it would happily keep turning off-screen; stop it on detach.
+        addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                val button = masterDnsBarButton ?: return
+                setMasterDnsBarSpinning(false, button)
+            }
+        })
     }
+
+    /** 3.4.49: one DNS bar row — what it says, and whether the button spins. */
+    private data class BarRow(
+        val label: String,
+        val dotColor: Int,
+        val icon: Int,
+        val spinning: Boolean,
+    )
+
+    /**
+     * 3.4.49: the one spin animator for the DNS bar button.
+     *
+     * A transform rotation of the existing ImageView — ViewPropertyAnimator on
+     * `rotation` (API 12) over a single shared ObjectAnimator, linear 0..360 in
+     * 1s, repeat infinite. Nothing is redrawn per frame: the vector is rasterised
+     * once and the view's matrix is rotated, so this is cheap on API 26 and needs
+     * no new dependency, drawable or custom onDraw.
+     */
+    private var masterDnsBarSpin: ObjectAnimator? = null
+    private var masterDnsBarSpinView: ImageView? = null
 
     private var masterDnsBarDot: View? = null
     private var masterDnsBarStatus: TextView? = null
@@ -2415,22 +2453,33 @@ class MainActivity : Activity() {
 
         // Verifying sits above the plain start window on purpose: during the
         // resolver scan both are true, and the scan is the more specific truth.
-        val (label, dotColor, icon) = when {
-            sessionConnected -> Triple(Strings.t("Connected"), connected, R.drawable.ic_stop_24dp)
-            verifying -> Triple(Strings.t("Verifying…"), palette.danger, R.drawable.ic_play_24dp)
-            connecting -> Triple(Strings.t("Connecting…"), palette.danger, R.drawable.ic_play_24dp)
-            else -> Triple(Strings.t("Not connected"), palette.danger, R.drawable.ic_play_24dp)
+        // Every row that is not idle shows the stop square: while starting it is
+        // a stop square that spins (cancel is exactly what a tap does), and when
+        // up it is the same square standing still. Only the idle row is a play
+        // triangle on the primary colour.
+        val row = when {
+            sessionConnected -> BarRow(Strings.t("Connected"), connected, R.drawable.ic_stop_24dp, false)
+            verifying -> BarRow(Strings.t("Verifying…"), palette.danger, R.drawable.ic_stop_24dp, true)
+            connecting -> BarRow(Strings.t("Connecting…"), palette.danger, R.drawable.ic_stop_24dp, true)
+            else -> BarRow(Strings.t("Not connected"), palette.danger, R.drawable.ic_play_24dp, false)
         }
+        val label = row.label
+        val dotColor = row.dotColor
+        val icon = row.icon
+        val spinning = row.spinning
         status.text = label
         dot.background = statusDot(dotColor)
         button.setImageResource(icon)
-        // Red while it is up — the same danger accent the app already uses for
-        // stop and failure, not the DNS tab's own red. Repaints only on a state
-        // change, so the extra drawable is not a per-frame cost.
+        // Red for the whole session, primary only when idle — the same danger
+        // accent the app already uses for stop and failure. Painted on a state
+        // change only, so it is not a per-frame cost.
         button.background = roundedBackground(
-            if (sessionConnected) palette.danger else palette.primary,
+            if (sessionConnected || spinning) palette.danger else palette.primary,
             999, android.graphics.Color.TRANSPARENT,
         )
+        // The spin is driven by this bar's own rows alone — not by the MAIN dial,
+        // not by the engine process. Leaving Connecting/Verifying stops it.
+        setMasterDnsBarSpinning(spinning, button)
 
         // The info line is the exit, the same pair MAIN's exit card shows: flag,
         // then address. It is read from the values MAIN already measures — the
@@ -2452,6 +2501,57 @@ class MainActivity : Activity() {
         } else {
             info.visibility = View.GONE
         }
+    }
+
+    /**
+     * 3.4.49: starts or stops the bar button's spin.
+     *
+     * Started only while this bar's own row is Connecting… or Verifying…, and
+     * stopped the moment it leaves them — including on error and disconnect —
+     * with `rotation` put back to 0 so the square never freezes at an angle.
+     *
+     * Stopping is idempotent and starting while it already runs is a no-op, so
+     * a state flapping between two rows cannot stack two animators on the view.
+     * Linear on purpose: a stop square that eases in and out reads as a pulse,
+     * and the point here is "still working", not decoration.
+     */
+    private fun setMasterDnsBarSpinning(spinning: Boolean, view: ImageView) {
+        if (!spinning) {
+            masterDnsBarSpin?.cancel()
+            masterDnsBarSpin = null
+            masterDnsBarSpinView = null
+            view.rotation = 0f
+            return
+        }
+        // A rebuilt bar brings a new ImageView. Reusing the old animator would
+        // leave the new square frozen, so only the same view may keep spinning.
+        val running = masterDnsBarSpin
+        if (running != null && running.isStarted && masterDnsBarSpinView === view) return
+        if (running != null) {
+            running.cancel()
+            masterDnsBarSpin = null
+        }
+        val animator = ObjectAnimator.ofFloat(view, View.ROTATION, 0f, 360f).apply {
+            // One turn per second, constant speed, forever — View.rotation is a
+            // transform, so this rotates the rasterised vector instead of
+            // redrawing it every frame.
+            duration = 1000L
+            interpolator = LinearInterpolator()
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            repeatMode = android.animation.ValueAnimator.RESTART
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                if (masterDnsBarSpin === animation) {
+                    masterDnsBarSpin = null
+                    masterDnsBarSpinView = null
+                }
+                view.rotation = 0f
+            }
+        })
+        masterDnsBarSpin = animator
+        masterDnsBarSpinView = view
+        animator.start()
     }
 
     /**

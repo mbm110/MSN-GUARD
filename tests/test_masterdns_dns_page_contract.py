@@ -461,7 +461,7 @@ class OneWayBar(unittest.TestCase):
         self.assertIn("visualState == OrbitDialView.State.CONNECTED ||", r)
         self.assertIn("visualState == OrbitDialView.State.DEGRADED", r)
         self.assertIn(
-            "sessionConnected -> Triple(Strings.t(\"Connected\")", r)
+            "sessionConnected -> BarRow(Strings.t(\"Connected\")", r)
         # Neither derivation may read the shared state on its own.
         self.assertNotIn("val isConnected = dnsRunning && !verifyInFlight", r)
         self.assertNotIn(
@@ -477,7 +477,7 @@ class OneWayBar(unittest.TestCase):
         self.assertIn("masterDnsSwitchPending))", r)
         # 3.4.48: the scan has its own row above the plain start window.
         self.assertIn("val verifying = dnsRunning && verifyInFlight", r)
-        self.assertIn("verifying -> Triple(Strings.t(\"Verifying…\")", r)
+        self.assertIn("verifying -> BarRow(Strings.t(\"Verifying…\")", r)
         self.assertIn(
             "val connecting = (dnsRunning && visualState == OrbitDialView.State.CONNECTING) ||", r)
 
@@ -488,7 +488,8 @@ class OneWayBar(unittest.TestCase):
 
     def test_red_dial_while_up_primary_while_down(self):
         r = self.render()
-        self.assertIn("if (sessionConnected) palette.danger else palette.primary", r)
+        # 3.4.49: the button is red for the whole session — up, or starting.
+        self.assertIn("if (sessionConnected || spinning) palette.danger else palette.primary", r)
         self.assertIn("999", r)
         # Repaint, not a per-frame rebuild.
         self.assertIn("button.background = roundedBackground(", r)
@@ -1176,8 +1177,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 556", GRADLE)
-        self.assertIn('versionName = "3.4.48"', GRADLE)
+        self.assertIn("versionCode = 557", GRADLE)
+        self.assertIn('versionName = "3.4.49"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 
