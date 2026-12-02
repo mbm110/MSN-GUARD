@@ -2354,7 +2354,7 @@ class MainActivity : Activity() {
      */
     private fun activeDnsEngineLabel(): String {
         val activeId = preferences().getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "").orEmpty()
-        val configs = MasterDnsConfigs.load(this)
+        val configs = MasterDnsConfigs.list(this)
         val active = configs.firstOrNull { it.id == activeId } ?: configs.firstOrNull()
         return MasterDnsConfigs.engineLabel(active)
     }

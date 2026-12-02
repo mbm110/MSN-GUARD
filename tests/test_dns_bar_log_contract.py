@@ -208,7 +208,7 @@ class TransportLabel(unittest.TestCase):
 
     def test_active_config_is_the_one_the_list_marks(self):
         self.assertIn('preferences().getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "")', HELPERS)
-        self.assertIn("val configs = MasterDnsConfigs.load(this)", HELPERS)
+        self.assertIn("val configs = MasterDnsConfigs.list(this)", HELPERS)
         self.assertIn("configs.firstOrNull { it.id == activeId } ?: configs.firstOrNull()", HELPERS)
 
     def test_all_four_detail_branches_use_the_helper(self):
