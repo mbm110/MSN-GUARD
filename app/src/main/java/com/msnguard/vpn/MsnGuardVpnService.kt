@@ -6382,8 +6382,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             // waker that must not survive the session. destroyForcibly inside
             // stop() covers a process ignoring SIGTERM.
             MasterDnsEngine.stop()
-            // 3.4.51: the SlipNet engines are in-process (JNI), so their
-            // listeners, bridge and SSH session all have to come down here.
+            // 3.4.51: the SlipNet engines are a child process, so their
+            // listeners, bridge and SSH session all have to come down here —
+            // and stop() is what sends the sidecar its SIGTERM.
             SlipNetEngine.stop()
             vpnModeActive.set(false)
             tun?.close()

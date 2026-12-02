@@ -170,6 +170,30 @@ tasks.named("preBuild").configure {
     dependsOn(buildLanternSidecar)
 }
 
+// 3.4.51: the SlipNet DNS engines run as the libslipnetsvc.so sidecar, built by
+// .github/workflows/slipnet-binary.yml and committed under jniLibs/. There is
+// no way to build it on a developer machine (it needs SlipNet's Go module plus
+// the NDK), so an absent binary must fail here — loudly — instead of producing
+// an APK whose DNS engines silently cannot start. Same reasoning as the
+// Tor/Xray/StormDNS binaries: a missing sidecar is a broken feature, not a
+// smaller APK.
+val verifySlipNetSidecar = tasks.register("verifySlipNetSidecar") {
+    group = "verification"
+    description = "Fails when the SlipNet DNS-engine sidecar is missing for a shipped ABI"
+    doLast {
+        val missing = targetAbis.filter {
+            !file("src/main/jniLibs/$it/libslipnetsvc.so").isFile
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "libslipnetsvc.so is missing for $missing — run the SlipNet sidecar " +
+                    "workflow and commit app/src/main/jniLibs/<abi>/libslipnetsvc.so"
+            )
+        }
+    }
+}
+tasks.named("preBuild").configure { dependsOn(verifySlipNetSidecar) }
+
     dependencies {
     testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core-ktx:1.15.0")

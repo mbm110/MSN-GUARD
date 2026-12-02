@@ -38,22 +38,70 @@ def body_of(source, start, end):
 
 
 class AarContract(unittest.TestCase):
-    def test_lite_aar_is_shipped(self):
-        self.assertTrue((ROOT / "app/libs/golibs-lite.aar").is_file())
+    """
+    3.4.51 ships a sidecar executable, not a gomobile AAR.
 
-    def test_workflow_builds_lite_only(self):
-        wf = read(".github/workflows/build-golibs-aar.yml")
-        self.assertIn("make build-lite", wf)
-        # Snowflake is deliberately out of this build; build-full would pull it.
-        self.assertNotIn("make build-full", wf)
-        self.assertIn("golibs-lite.aar", wf)
+    The AAR route is closed for good: psiphon.aar already owns libgojni.so and
+    the go/Seq glue, so :app:mergeReleaseNativeLibs fails with "2 files found
+    with path 'lib/arm64-v8a/libgojni.so'" before anything can be packaged.
+    """
 
-    def test_go_bindings_are_imported_not_exec_d(self):
-        for pkg in ("mobile.Mobile", "vaydns.Vaydns", "soar.Soar"):
-            self.assertIn(pkg, ENGINE)
-        # In-process JNI: no child process may be spawned for these engines.
-        self.assertNotIn("Runtime.getRuntime().exec", ENGINE)
-        self.assertNotIn("ProcessBuilder", ENGINE)
+    def test_the_aar_is_gone(self):
+        self.assertFalse((ROOT / "app/libs/golibs-lite.aar").exists())
+        self.assertFalse((ROOT / ".github/workflows/build-golibs-aar.yml").exists())
+
+    def test_sidecar_is_gated_in_gradle(self):
+        """
+        The binary cannot be built locally (SlipNet's Go module + NDK), so the
+        build must refuse to produce an APK without it. The file itself is
+        committed by the workflow run; the gate is what makes its absence loud.
+        """
+        self.assertIn('tasks.register("verifySlipNetSidecar")', GRADLE)
+        self.assertIn("libslipnetsvc.so is missing for", GRADLE)
+        self.assertIn('tasks.named("preBuild").configure { dependsOn(verifySlipNetSidecar) }', GRADLE)
+
+    def test_vendored_binary_is_a_valid_android_pie_when_present(self):
+        for abi, machine in (("arm64-v8a", 0xB7), ("armeabi-v7a", 0x28)):
+            f = ROOT / ("app/src/main/jniLibs/%s/libslipnetsvc.so" % abi)
+            if not f.is_file():
+                continue  # gated by verifySlipNetSidecar in the build
+            head = f.read_bytes()[:20]
+            self.assertEqual(head[:4], b"\x7fELF", "%s is not an ELF" % f)
+            self.assertEqual(int.from_bytes(head[18:20], "little"), machine, "%s wrong machine" % f)
+            self.assertEqual(int.from_bytes(head[16:18], "little") & 0x3, 0x3,
+                             "%s is not PIE (ET_DYN/ET_EXEC mismatch)" % f)
+            self.assertIn(b"/system/bin/linker", f.read_bytes(), "%s is not linked for Android" % f)
+
+    def test_workflow_builds_the_sidecar(self):
+        wf = read(".github/workflows/slipnet-binary.yml")
+        self.assertIn("core/slipnetsvc/main.go", wf)
+        self.assertIn("libslipnetsvc.so", wf)
+        self.assertIn("-buildmode=pie", wf)
+        # Snowflake is deliberately out of this build; it is a Tor transport.
+        self.assertNotIn("build-full", wf)
+
+    def test_engine_execs_the_sidecar(self):
+        self.assertIn("ProcessBuilder(binary.absolutePath, \"--config\"", ENGINE)
+        self.assertIn('File(context.applicationInfo.nativeLibraryDir, "libslipnetsvc.so")', ENGINE)
+        self.assertIn("awaitReady(child)", ENGINE)
+        # No JNI bindings may come back.
+        for pkg in ("mobile.Mobile", "vaydns.Vaydns", "soar.Soar", "import go."):
+            self.assertNotIn(pkg, ENGINE)
+
+    def test_kotlin_config_keys_are_all_consumed_by_go(self):
+        """Every key the app writes must exist as a json tag in the sidecar.
+
+        A typo here is invisible until a device run — the process would just
+        start with the engine's defaults — so it is pinned statically.
+        """
+        go = read("core/slipnetsvc/main.go")
+        tags = set(re.findall(r'json:"(\w+)"', go))
+        written = set(re.findall(r'json\.put\("(\w+)"', ENGINE))
+        self.assertTrue(written, "the engine no longer writes a config")
+        self.assertEqual(sorted(written - tags), [], "keys with no Go field")
+        # The JSON file must also be the argv contract's only input.
+        self.assertIn('"--config"', ENGINE)
+        self.assertIn('json.put("engine", engine)', ENGINE)
 
 
 class ModeContract(unittest.TestCase):
@@ -120,33 +168,59 @@ class KeyContract(unittest.TestCase):
 
 
 class WiringContract(unittest.TestCase):
+    """
+    The wiring now crosses a process boundary, so it is pinned on both sides:
+    the Kotlin JSON the app writes, and the Go setters the sidecar calls.
+    """
+
+    GO = read("core/slipnetsvc/main.go")
+
+    def go_block(self, start, end=None):
+        i = self.GO.index(start)
+        return self.GO[i:] if end is None else self.GO[i:self.GO.index(end, i)]
+
     def test_payload_reaches_dnstt_and_vaydns(self):
-        dnstt = body_of(ENGINE, "private fun startDnstt(", "private fun startVaydns(")
-        vay = body_of(ENGINE, "private fun startVaydns(", "private fun startSoar(")
+        dnstt = self.go_block("func startDnstt(", "func startVaydns(")
+        vay = self.go_block("func startVaydns(", "func startSoar(")
         # The gap this version closes: SlipNet hardcoded maxPayload=0 for VayDNS.
-        self.assertIn("setMaxPayload(s.dnsPayloadSize.toLong())", dnstt)
-        self.assertIn("setMaxPayload(s.dnsPayloadSize.toLong())", vay)
-        self.assertIn("setMaxQnameLen", vay)
+        self.assertIn("c.SetMaxPayload(cfg.PayloadSize)", dnstt)
+        self.assertIn("c.SetMaxPayload(cfg.PayloadSize)", vay)
+        self.assertIn("c.SetMaxQnameLen(cfg.MaxQnameLen)", vay)
+        # ...and the app must send that number for every family.
+        self.assertIn('json.put("payloadSize", s.dnsPayloadSize)', ENGINE)
 
     def test_soar_query_size_uses_safe_qname(self):
-        soar = body_of(ENGINE, "private fun startSoar(", "private fun soarCandidates(")
-        self.assertIn("setSafeQName(s.soarQuerySize.toLong())", soar)
-        self.assertIn("setDiscovery(s.soarDiscovery, s.soarCountry)", soar)
-        self.assertIn("setTCPMode(s.soarTcpMode)", soar)
+        soar = self.go_block("func startSoar(")
+        self.assertIn("c.SetSafeQName(cfg.SafeQName)", soar)
+        self.assertIn("c.SetDiscovery(cfg.Discovery, cfg.Country)", soar)
+        self.assertIn("c.SetTCPMode(cfg.TCPMode)", soar)
+        self.assertIn('json.put("safeQName", s.soarQuerySize)', ENGINE)
 
     def test_noizdns_mode_and_stealth(self):
-        dnstt = body_of(ENGINE, "private fun startDnstt(", "private fun startVaydns(")
-        self.assertIn("c.setNoizMode(true)", dnstt)
-        self.assertIn("c.setStealthMode(true)", dnstt)
-        self.assertIn("setDeviceManufacturer", dnstt)
+        dnstt = self.go_block("func startDnstt(", "func startVaydns(")
+        self.assertIn("c.SetNoizMode(true)", dnstt)
+        self.assertIn("c.SetStealthMode(true)", dnstt)
+        self.assertIn("c.SetDeviceManufacturer(cfg.Manufacturer)", dnstt)
+        # NoizDNS is only NoizMode when the mode says so — not for plain DNSTT.
+        self.assertIn('json.put("noiz", true)', ENGINE)
 
     def test_setters_precede_start(self):
-        for name in ("private fun startDnstt(", "private fun startVaydns(", "private fun startSoar("):
-            block = body_of(ENGINE, name, "\n    private fun ")
-            self.assertLess(block.index(".start()"), len(block))
-            # Every setter line must appear before the single start() call.
-            for m in re.finditer(r"c\.set\w+\(", block):
-                self.assertLess(m.start(), block.index("c.start()"))
+        # Every setter must run before Start(); the bindings read them once.
+        for name, end in (("func startDnstt(", "func startVaydns("),
+                          ("func startVaydns(", "func startSoar("),
+                          ("func startSoar(", None)):
+            block = self.go_block(name, end)
+            self.assertIn("c.Start()", block)
+            start_at = block.index("c.Start()")
+            for m in re.finditer(r"c\.Set\w+\(", block):
+                self.assertLess(m.start(), start_at)
+
+    def test_sidecar_refuses_unknown_engines(self):
+        self.assertIn('return fmt.Errorf("unsupported engine %q", cfg.Engine)', self.GO)
+        # All eight modes route here; the switch is grouped by engine family.
+        for mode in ("dnstt", "dnstt_ssh", "sayedns", "sayedns_ssh",
+                     "vaydns", "vaydns_ssh", "soar", "soar_ssh"):
+            self.assertIn('"%s"' % mode, self.GO, "%s is not routed" % mode)
 
     def test_bridge_and_ssh_ports(self):
         self.assertIn("const val BRIDGE_PORT = 10886", ENGINE)

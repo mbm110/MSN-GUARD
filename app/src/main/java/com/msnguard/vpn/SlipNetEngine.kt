@@ -1,20 +1,29 @@
 package com.msnguard.vpn
 
 import android.content.Context
-import android.os.Build
+import org.json.JSONObject
+import java.io.File
 import java.net.Inet4Address
 import java.net.InetAddress
 
 /**
- * 3.4.51: runs the SlipNet DNS engines in-process.
+ * 3.4.51: runs the SlipNet DNS engines as a child process.
  *
- * Unlike [MasterDnsEngine], nothing is exec'd: `golibs-lite.aar` binds the Go
- * clients through JNI, so each engine is a local listener opened inside this
- * process. The TUN is still built by the VpnService and still routed by Hev,
- * exactly like MasterDNS — the engine only replaces what listens on the far
- * end of the SOCKS5 dial.
+ * Same shape as [MasterDnsEngine]: the engine is a PIE executable shipped as
+ * `jniLibs/<abi>/libslipnetsvc.so` (renamed `lib*.so` so the APK packager gives
+ * it the execute bit and `nativeLibraryDir` can launch it), driven by a JSON
+ * config file and a `ready:` handshake on stdout.
  *
- * Address plan (both bound to 127.0.0.1 only):
+ * Why a process and not the gomobile AAR: `psiphon.aar` already ships
+ * `libgojni.so` and the `go/Seq` glue, so a second gomobile AAR fails
+ * `:app:mergeReleaseNativeLibs` ("2 files found with path
+ * 'lib/arm64-v8a/libgojni.so'") and would collide on the `go.Seq` classes even
+ * if it merged. The repo's answer for extra Go code is a sidecar executable —
+ * this is that.
+ *
+ * The TUN is still built by the VpnService and still routed by Hev, exactly
+ * like MasterDNS; the engine only replaces what listens on the far end of the
+ * SOCKS5 dial. Address plan (both bound to 127.0.0.1 only):
  *  - [ENGINE_PORT] 10885 — the engine's own endpoint. For DNSTT / NoizDNS /
  *    VayDNS this is a RAW TCP endpoint that carries streams to the server's
  *    Dante proxy; for Soar it is a real SOCKS5 server (CONNECT only).
@@ -26,15 +35,20 @@ object SlipNetEngine {
     const val ENGINE_PORT = 10885
     const val BRIDGE_PORT = 10886
 
+    /** How long the child gets to print `ready:` before we call it dead. */
+    private const val READY_TIMEOUT_MS = 12_000L
+
     @Volatile
     private var running = false
 
     @Volatile
     private var errorText = ""
 
-    /** The live gomobile client; typed as Any to keep the three bindings apart. */
     @Volatile
-    private var client: Any? = null
+    private var process: Process? = null
+
+    @Volatile
+    private var configFile: File? = null
 
     val isRunning: Boolean get() = running
 
@@ -78,24 +92,27 @@ object SlipNetEngine {
             // starts with the measured value instead of the manual one.
             val settings = tuned(base, addrs, domain, engine)
             val listen = "127.0.0.1:$ENGINE_PORT"
-
-            val c: Any = when {
-                soar -> startSoar(addrs, domain, key, listen, settings)
-                MasterDnsConfigs.isVaydns(engine) ->
-                    startVaydns(dnsAddress(settings, addrs), domain, key, listen, settings)
-                else -> startDnstt(
-                    dnsAddress(settings, addrs),
-                    domain,
-                    key,
-                    listen,
-                    settings,
-                    noiz = engine == MasterDnsConfigs.ENGINE_SAYEDNS,
-                )
+            val binary = File(context.applicationInfo.nativeLibraryDir, "libslipnetsvc.so")
+            if (!binary.isFile) {
+                errorText = "SlipNet: the engine binary is missing from this build"
+                return false
             }
-            client = c
-            if (!awaitRunning(c)) {
-                errorText = "SlipNet: ${MasterDnsConfigs.engineLabelFor(engine)} did not report running"
-                stopClientOnly(c)
+            val cfgFile = writeConfig(context, engine, settings, domain, key, listen, addrs)
+            configFile = cfgFile
+            val child = ProcessBuilder(binary.absolutePath, "--config", cfgFile.absolutePath)
+                .redirectErrorStream(false)
+                .apply {
+                    environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+                }
+                .start()
+            process = child
+            drain(child.errorStream, "SlipNet")
+            val ready = awaitReady(child)
+            if (!ready) {
+                val tail = lastErrorText(child)
+                errorText = "SlipNet: ${MasterDnsConfigs.engineLabelFor(engine)} did not start" +
+                    if (tail.isBlank()) "" else " — $tail"
+                stop()
                 return false
             }
 
@@ -111,7 +128,7 @@ object SlipNetEngine {
             }
             if (!bridged) {
                 errorText = "SlipNet: could not open the local SOCKS5 front"
-                stopClientOnly(c)
+                stop()
                 return false
             }
             running = true
@@ -138,121 +155,137 @@ object SlipNetEngine {
             SlipNetSocksBridge.stop()
         } catch (_: Throwable) {
         }
-        client?.let { stopClientOnly(it) }
-        client = null
-    }
-
-    private fun stopClientOnly(c: Any) {
-        try {
-            when (c) {
-                is mobile.DnsttClient -> c.stop()
-                is vaydns.VaydnsClient -> c.stop()
-                is soar.SoarClient -> c.stop()
+        val child = process
+        process = null
+        if (child != null) {
+            try {
+                // SIGTERM lets the sidecar stop its listeners cleanly; destroy()
+                // is the fallback for a wedged child.
+                child.destroy()
+                if (!child.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)) child.destroyForcibly()
+            } catch (_: Throwable) {
             }
-        } catch (_: Throwable) {
         }
+        configFile?.delete()
+        configFile = null
     }
 
-    // ---- engine construction (setters BEFORE start(), always) ----
+    // ---- the JSON contract with core/slipnetsvc/main.go ----
 
-    private fun startDnstt(
-        dnsAddr: String,
+    private fun writeConfig(
+        context: Context,
+        engine: String,
+        s: SlipNetSettings,
         domain: String,
         key: String,
         listen: String,
-        s: SlipNetSettings,
-        noiz: Boolean,
-    ): mobile.DnsttClient {
-        val c = mobile.Mobile.newClient(dnsAddr, domain, key, listen)
-        c.setAuthoritativeMode(s.dnsttAuthoritative)
-        // KCP MTU ceiling — the payload knob of this family.
-        if (s.dnsPayloadSize > 0) c.setMaxPayload(s.dnsPayloadSize.toLong())
-        if (noiz) {
-            // NoizMode ships cover traffic and shortens the QNAME; stealth adds
-            // variable label lengths and random padding on top of it.
-            c.setNoizMode(true)
-            c.setDeviceManufacturer(Build.MANUFACTURER ?: "")
-            if (s.noizdnsStealth) c.setStealthMode(true)
-        }
-        c.setResolverMode(s.resolverMode)
-        c.setRRSpreadCount(s.rrSpreadCount.toLong())
-        c.start()
-        return c
-    }
-
-    private fun startVaydns(
-        dnsAddr: String,
-        domain: String,
-        key: String,
-        listen: String,
-        s: SlipNetSettings,
-    ): vaydns.VaydnsClient {
-        val c = vaydns.Vaydns.newClient(dnsAddr, domain, key, listen)
-        c.setDnsttCompat(s.vaydnsDnsttCompat)
-        c.setRecordType(s.vaydnsRecordType)
-        if (s.vaydnsMaxQnameLen > 0) c.setMaxQnameLen(s.vaydnsMaxQnameLen.toLong())
-        // The gap SlipNet leaves open: it hardcodes maxPayload = 0 for VayDNS
-        // even though the setter exists, so a user-chosen ceiling was ignored.
-        if (s.dnsPayloadSize > 0) c.setMaxPayload(s.dnsPayloadSize.toLong())
-        if (s.vaydnsRps > 0) c.setRPS(s.vaydnsRps.toDouble())
-        if (s.vaydnsIdleTimeout > 0) c.setIdleTimeout(s.vaydnsIdleTimeout.toLong())
-        if (s.vaydnsKeepalive > 0) c.setKeepAlive(s.vaydnsKeepalive.toLong())
-        if (s.vaydnsUdpTimeout > 0) c.setUDPTimeout(s.vaydnsUdpTimeout.toLong())
-        if (s.vaydnsMaxNumLabels > 0) c.setMaxNumLabels(s.vaydnsMaxNumLabels.toLong())
-        if (s.vaydnsClientIdSize > 0) c.setClientIDSize(s.vaydnsClientIdSize.toLong())
-        c.setResolverMode(s.resolverMode)
-        c.setRRSpreadCount(s.rrSpreadCount.toLong())
-        c.start()
-        return c
-    }
-
-    private fun startSoar(
         addrs: List<String>,
-        zone: String,
-        key: String,
-        listen: String,
-        s: SlipNetSettings,
-    ): soar.SoarClient {
-        // Same order as SlipNet's SoarBridge: discovery, candidates, tcp mode.
-        // The profile's own resolvers are always the base list; candidates only
-        // augment discovery.
-        val base = if (addrs.isEmpty()) soarCandidates(s) else addrs
-        val c = soar.Soar.newClient(base.joinToString(","), zone, key, listen)
-        c.setDiscovery(s.soarDiscovery, s.soarCountry)
-        if (s.soarDiscovery) {
-            val candidates = when (s.soarDiscoveryList) {
-                SlipNetSettings.LIST_CUSTOM -> soarCandidates(s)
-                SlipNetSettings.LIST_APP -> addrs
-                else -> emptyList()
+    ): File {
+        val json = JSONObject()
+        json.put("engine", engine)
+        json.put("domain", domain)
+        json.put("publicKey", key)
+        json.put("listen", listen)
+        json.put("resolverMode", s.resolverMode)
+        json.put("rrSpread", s.rrSpreadCount)
+        json.put("authoritative", s.dnsttAuthoritative)
+        json.put("payloadSize", s.dnsPayloadSize)
+        json.put("socksUser", s.socksUsername)
+        json.put("socksPass", s.socksPassword)
+        if (MasterDnsConfigs.isSoar(engine)) {
+            val base = if (addrs.isEmpty()) soarCandidates(s) else addrs
+            json.put("resolvers", base.joinToString(","))
+            json.put("discovery", s.soarDiscovery)
+            json.put("country", s.soarCountry)
+            json.put("tcpMode", s.soarTcpMode)
+            json.put("safeQName", s.soarQuerySize)
+            if (s.soarDiscovery) {
+                val candidates = when (s.soarDiscoveryList) {
+                    SlipNetSettings.LIST_CUSTOM -> soarCandidates(s)
+                    SlipNetSettings.LIST_APP -> addrs
+                    else -> emptyList()
+                }
+                if (candidates.isNotEmpty()) json.put("candidates", candidates.joinToString(","))
             }
-            if (candidates.isNotEmpty()) c.setDiscoveryCandidates(candidates.joinToString(","))
+        } else {
+            json.put("dnsAddr", dnsAddress(s, addrs))
+            if (engine == MasterDnsConfigs.ENGINE_SAYEDNS || engine == MasterDnsConfigs.ENGINE_SAYEDNS_SSH) {
+                json.put("noiz", true)
+                json.put("stealth", s.noizdnsStealth)
+                json.put("manufacturer", android.os.Build.MANUFACTURER ?: "")
+            }
+            if (MasterDnsConfigs.isVaydns(engine)) {
+                json.put("dnsttCompat", s.vaydnsDnsttCompat)
+                json.put("recordType", s.vaydnsRecordType)
+                json.put("maxQnameLen", s.vaydnsMaxQnameLen)
+                json.put("rps", s.vaydnsRps)
+                json.put("idleTimeout", s.vaydnsIdleTimeout)
+                json.put("keepalive", s.vaydnsKeepalive)
+                json.put("udpTimeout", s.vaydnsUdpTimeout)
+                json.put("maxNumLabels", s.vaydnsMaxNumLabels)
+                json.put("clientIdSize", s.vaydnsClientIdSize)
+            }
         }
-        c.setTCPMode(s.soarTcpMode)
-        // Soar probes every path itself; this is the only manual size handle.
-        if (s.soarQuerySize > 0) c.setSafeQName(s.soarQuerySize.toLong())
-        c.start()
-        return c
+        val dir = File(context.cacheDir, "slipnet")
+        dir.mkdirs()
+        val file = File(dir, "engine-$engine.json")
+        file.writeText(json.toString())
+        return file
     }
+
+    private fun drain(stream: java.io.InputStream, tag: String) {
+        Thread {
+            try {
+                stream.bufferedReader().forEachLine { line ->
+                    if (line.isNotBlank()) ConnectionLog.record("$tag: $line")
+                }
+            } catch (_: Throwable) {
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    @Volatile
+    private var readyLine = false
+
+    /**
+     * One reader thread owns the child's stdout for the process lifetime: the
+     * `ready:` line flips [readyLine] and every other line goes to the log.
+     * Reading inline instead would park on a blocking read and swallow the
+     * engine's own diagnostics.
+     */
+    private fun awaitReady(child: Process): Boolean {
+        readyLine = false
+        Thread {
+            try {
+                child.inputStream.bufferedReader().forEachLine { line ->
+                    if (line.isNotBlank()) ConnectionLog.record("SlipNet: $line")
+                    if (line.startsWith("ready:")) readyLine = true
+                }
+            } catch (_: Throwable) {
+            }
+        }.apply { isDaemon = true }.start()
+        val deadline = System.currentTimeMillis() + READY_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (readyLine) return true
+            if (!child.isAlive) return false
+            Thread.sleep(100)
+        }
+        return false
+    }
+
+    private fun lastErrorText(child: Process): String =
+        try {
+            val text = child.errorStream.bufferedReader().readText().trim()
+            text.lines().lastOrNull { it.isNotBlank() }?.take(300) ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
 
     private fun soarCandidates(s: SlipNetSettings): List<String> {
         // Hostnames are refused here by contract: Go cannot resolve them on
         // Android, and Soar's candidate list must be addresses.
         return SlipNetSettings.resolverTokens(s.soarDiscoveryCustom)
             .mapNotNull { token -> tokenToAddress(token) }
-    }
-
-    private fun awaitRunning(c: Any): Boolean {
-        repeat(25) {
-            Thread.sleep(100)
-            val ok = when (c) {
-                is mobile.DnsttClient -> c.isRunning
-                is vaydns.VaydnsClient -> c.isRunning
-                is soar.SoarClient -> c.isRunning
-                else -> false
-            }
-            if (ok) return true
-        }
-        return false
     }
 
     // ---- addresses ----

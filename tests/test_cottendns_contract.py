@@ -59,8 +59,12 @@ class CottenEngine(unittest.TestCase):
 
     def test_soar_is_wired_through_its_own_engine_only(self):
         # 3.4.51 reverse of this guard: Soar IS shipped now, but only as one of
-        # the eight SlipNet modes — through SlipNetEngine, in-process.
-        self.assertIn("soar.Soar.newClient", read("app/src/main/java/com/msnguard/vpn/SlipNetEngine.kt"))
+        # the eight SlipNet modes — through the sidecar that binds Soar's own
+        # client, never by teaching another engine Soar's protocol.
+        go = read("core/slipnetsvc/main.go")
+        self.assertIn('"soar-mobile/soar"', go)
+        self.assertIn("soar.NewClient(", go)
+        self.assertNotIn("soar", read("app/src/main/java/com/msnguard/vpn/MasterDnsEngine.kt").lower())
         cfg = read("app/src/main/java/com/msnguard/vpn/MasterDnsConfigs.kt")
         self.assertIn('const val ENGINE_SOAR = "soar"', cfg)
         self.assertIn('const val ENGINE_SOAR_SSH = "soar_ssh"', cfg)
