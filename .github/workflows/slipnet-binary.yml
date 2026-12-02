@@ -123,6 +123,7 @@ jobs:
           }
           build arm64-v8a   arm64 ""  aarch64-linux-android21-clang
           build armeabi-v7a arm   7   armv7a-linux-androideabi21-clang
+          build x86_64      amd64 ""  x86_64-linux-android21-clang
 
       - name: Verify the binaries are Android PIE executables
         env:
@@ -135,6 +136,7 @@ jobs:
             case "$f" in
               */arm64-v8a/*)   want="AArch64"; class="ELF64" ;;
               */armeabi-v7a/*) want="ARM";     class="ELF32" ;;
+              */x86_64/*)      want="X86-64";  class="ELF64" ;;
               *) echo "unknown ABI dir"; exit 1 ;;
             esac
             "$READELF" -h "$f" | grep -q "Class:.*$class"   || { echo "not $class"; exit 1; }
@@ -144,7 +146,7 @@ jobs:
           done
           {
             echo "### SlipNet sidecar"
-            for abi in arm64-v8a armeabi-v7a; do
+            for abi in arm64-v8a armeabi-v7a x86_64; do
               echo "- $abi: $(du -h "out/$abi/libslipnetsvc.so" | cut -f1) ($(stat -c%s "out/$abi/libslipnetsvc.so") bytes)"
             done
           } >> "$GITHUB_STEP_SUMMARY"
@@ -162,5 +164,13 @@ jobs:
         with:
           name: slipnet-sidecar-armeabi-v7a
           path: out/armeabi-v7a/libslipnetsvc.so
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload x86_64
+        uses: actions/upload-artifact@v4
+        with:
+          name: slipnet-sidecar-x86_64
+          path: out/x86_64/libslipnetsvc.so
           retention-days: 7
           if-no-files-found: error

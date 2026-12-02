@@ -61,7 +61,7 @@ class AarContract(unittest.TestCase):
         self.assertIn('tasks.named("preBuild").configure { dependsOn(verifySlipNetSidecar) }', GRADLE)
 
     def test_vendored_binary_is_a_valid_android_pie_when_present(self):
-        for abi, machine in (("arm64-v8a", 0xB7), ("armeabi-v7a", 0x28)):
+        for abi, machine in (("arm64-v8a", 0xB7), ("armeabi-v7a", 0x28), ("x86_64", 0x3E)):
             f = ROOT / ("app/src/main/jniLibs/%s/libslipnetsvc.so" % abi)
             if not f.is_file():
                 continue  # gated by verifySlipNetSidecar in the build
