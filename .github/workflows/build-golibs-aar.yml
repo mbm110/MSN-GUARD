@@ -40,12 +40,11 @@ jobs:
       - name: Check out the submodules build-lite needs
         run: |
           cd slipnet
+          # Named paths, not `recursive`: dnstt-mobile is gone upstream (404) and
+          # build-lite never binds it.
+          git submodule update --init --depth 1 dnstt noizdns vaydns vaydns-mobile
           for sub in dnstt noizdns vaydns vaydns-mobile; do
-            url=$(git config -f .gitmodules --get "submodule.$sub.url")
-            sha=$(git ls-tree HEAD "$sub" | awk '{print $3}')
-            echo "$sub <- $url @ $sha"
-            git clone --quiet "$url" "$sub"
-            git -C "$sub" checkout --quiet "$sha"
+            echo "$sub @ $(git -C $sub rev-parse HEAD)"
           done
 
       - name: Record the exact source revisions
