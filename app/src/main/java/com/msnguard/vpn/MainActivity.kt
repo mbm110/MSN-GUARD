@@ -690,12 +690,12 @@ class MainActivity : Activity() {
             isFocusable = true
             setOnClickListener { pingConnection() }
         }
-        chipProtocol = label(selectedProtocol.label.uppercase(), 12f, MUTED, TypefaceStyle.MEDIUM).apply {
+        chipProtocol = label(transportLabel().uppercase(), 12f, MUTED, TypefaceStyle.MEDIUM).apply {
             gravity = Gravity.CENTER
             letterSpacing = spacing(0.08f)
         }
         selectedProtocol = savedProtocol()
-        chipProtocol.text = selectedProtocol.label.uppercase()
+        chipProtocol.text = transportLabel().uppercase()
         // One accent per tile, as in the approved mock: download mint, upload
         // violet, speed amber. They were all `primary` before, which is why every
         // sparkline looked identical.
@@ -2086,8 +2086,9 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(3) })
 
-            // Row 3: the transport tag.
-            addView(masterDnsPill("MasterDNS", 0xFF2EC4C0.toInt(), 0xFF06201F.toInt()), LinearLayout.LayoutParams(
+            // Row 3: the transport tag — the card's own engine, not the family
+            // name (3.4.48). Shape and colour stay as they were.
+            addView(masterDnsPill(MasterDnsConfigs.engineLabel(config), 0xFF2EC4C0.toInt(), 0xFF06201F.toInt()), LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(10) })
         }
@@ -2345,6 +2346,30 @@ class MainActivity : Activity() {
     private fun stopForMasterDnsDial() = disconnectTunnelFromUi()
 
     /**
+     * 3.4.48: the label of the DNS engine the active config runs.
+     *
+     * Reads the same active id the card list marks as selected, so the name on
+     * MAIN is the name of the card the user picked; no config at all still means
+     * Storm, because that is what connecting would start.
+     */
+    private fun activeDnsEngineLabel(): String {
+        val activeId = preferences().getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "").orEmpty()
+        val configs = MasterDnsConfigs.load(this)
+        val active = configs.firstOrNull { it.id == activeId } ?: configs.firstOrNull()
+        return MasterDnsConfigs.engineLabel(active)
+    }
+
+    /**
+     * 3.4.48: what MAIN should call the transport that is running.
+     *
+     * Every text that names the transport goes through here — the detail line,
+     * the protocol chip, the "starting" line — so a DNS session says StormDNS or
+     * CottenDNS while the eight MAIN methods keep their own labels untouched.
+     */
+    private fun transportLabel(forProtocol: Protocol = selectedProtocol): String =
+        if (forProtocol == Protocol.MASTERDNS) activeDnsEngineLabel() else forProtocol.label
+
+    /**
      * Repaints the DNS bar from the shared connection state. Called on every
      * connection state change (see renderStatusLed), so the bar cannot drift
      * from the MAIN dial.
@@ -2367,18 +2392,32 @@ class MainActivity : Activity() {
         // are untouched), but MAIN never shows up here.
         val dnsRunning = MasterDnsEngine.isRunning
         val dnsSelected = selectedProtocol == Protocol.MASTERDNS
-        val isConnected = dnsRunning && !verifyInFlight
+        // 3.4.48: a live process is NOT a connected session. The engine is
+        // spawned before the service sends STATUS_CONNECTED and before the
+        // verification gate closes, so through the whole resolver scan
+        // "!verifyInFlight" was true while the dial still said CONNECTING — and
+        // the bar claimed Connected first. The dial owns the verdict (only
+        // showConnected()/showDegraded() set CONNECTED/DEGRADED, and only after
+        // verification), so the bar mirrors that instead of inferring its own.
+        val sessionConnected = dnsRunning && (
+            visualState == OrbitDialView.State.CONNECTED ||
+                visualState == OrbitDialView.State.DEGRADED
+            )
+        val verifying = dnsRunning && verifyInFlight
         // The engine is started by the service after the TUN is up, so between
         // the tap and process?.isAlive there is a window where dnsRunning is
         // still false; visualState CONNECTING covers it while DNS is selected.
         // masterDnsSwitchPending covers the swap window the tap opened: MAIN is
         // down, the DNS connect has not been issued yet, so neither dnsRunning
         // nor CONNECTING is true and the bar would flash "Not connected".
-        val connecting = (dnsRunning && verifyInFlight) ||
+        val connecting = (dnsRunning && visualState == OrbitDialView.State.CONNECTING) ||
             (dnsSelected && (visualState == OrbitDialView.State.CONNECTING || masterDnsSwitchPending))
 
+        // Verifying sits above the plain start window on purpose: during the
+        // resolver scan both are true, and the scan is the more specific truth.
         val (label, dotColor, icon) = when {
-            isConnected -> Triple(Strings.t("Connected"), connected, R.drawable.ic_stop_24dp)
+            sessionConnected -> Triple(Strings.t("Connected"), connected, R.drawable.ic_stop_24dp)
+            verifying -> Triple(Strings.t("Verifying…"), palette.danger, R.drawable.ic_play_24dp)
             connecting -> Triple(Strings.t("Connecting…"), palette.danger, R.drawable.ic_play_24dp)
             else -> Triple(Strings.t("Not connected"), palette.danger, R.drawable.ic_play_24dp)
         }
@@ -2389,7 +2428,7 @@ class MainActivity : Activity() {
         // stop and failure, not the DNS tab's own red. Repaints only on a state
         // change, so the extra drawable is not a per-frame cost.
         button.background = roundedBackground(
-            if (isConnected) palette.danger else palette.primary,
+            if (sessionConnected) palette.danger else palette.primary,
             999, android.graphics.Color.TRANSPARENT,
         )
 
@@ -2399,7 +2438,7 @@ class MainActivity : Activity() {
         // nothing new is looked up here. When either is missing the line is
         // hidden rather than showing a guess (IpFormatter.flag() falls back to
         // the globe for anything it cannot place).
-        if (isConnected && !verifyInFlight) {
+        if (sessionConnected) {
             val ip = MsnGuardVpnService.lastMeasuredExitIp().ifBlank { coreExitIp }
             val country = coreExitCountry
             val unavailable = ip.isBlank() || ip == Strings.t("IP unavailable") ||
@@ -4381,6 +4420,46 @@ class MainActivity : Activity() {
     // in the ActionBar, and PERF moved into Settings — it is a once-a-year knob
     // that was occupying a quarter of the home screen.
 
+    /** 3.4.48: the line a reader's eye is on, and where it sits in the viewport. */
+    private data class LogLineAnchor(val text: String, val offset: Int, val ordinal: Int)
+
+    /**
+     * 3.4.48: the line at the top of a log viewport.
+     *
+     * [offset] is how far above the viewport's top edge that line starts, so a
+     * half-scrolled line stays half-scrolled. [ordinal] counts earlier lines with
+     * the same text: a log repeats itself ("connecting", "retry"), and matching
+     * the first identical line would jump to the wrong place.
+     */
+    private fun topVisibleLogLine(view: TextView, scrollY: Int): LogLineAnchor? {
+        val layout = view.layout ?: return null
+        if (layout.lineCount == 0) return null
+        val body = view.text ?: return null
+        val line = layout.getLineForVertical(scrollY)
+        fun lineText(index: Int): String =
+            body.subSequence(layout.getLineStart(index), layout.getLineEnd(index)).toString().trimEnd('\n')
+        val text = lineText(line)
+        if (text.isBlank()) return null
+        var ordinal = 0
+        for (above in 0 until line) if (lineText(above) == text) ordinal++
+        return LogLineAnchor(text, scrollY - layout.getLineTop(line), ordinal)
+    }
+
+    /** 3.4.48: which line [anchor] names in the view's current text, or -1. */
+    private fun lineOf(view: TextView, anchor: LogLineAnchor): Int {
+        val layout = view.layout ?: return -1
+        val body = view.text ?: return -1
+        var seen = 0
+        for (line in 0 until layout.lineCount) {
+            val text = body.subSequence(layout.getLineStart(line), layout.getLineEnd(line))
+                .toString().trimEnd('\n')
+            if (text != anchor.text) continue
+            if (seen == anchor.ordinal) return line
+            seen++
+        }
+        return -1
+    }
+
     private fun openLogsScreen() {
         showingLogs = true
         logsPage?.let(pageHost::removeView)
@@ -4591,18 +4670,45 @@ class MainActivity : Activity() {
                     val updatedLogs = connectionLogText(selectedLogTab)
                     if (updatedLogs != renderedLogs) {
                         val keepAtBottom = followLatest || renderedLogs == null
+                        // 3.4.48: a raw Y does not survive a refresh. setText()
+                        // drops the scroll position before the new text is laid
+                        // out, so the restore below ran against the OLD layout —
+                        // and the ring buffer throws its oldest lines away, so the
+                        // same Y would land on a different line even when it did
+                        // work. Anchor the LINE the reader is on instead.
                         val keepScrollY = scroll.scrollY
+                        val anchor = if (keepAtBottom) null else topVisibleLogLine(events, keepScrollY)
                         events.text = colorizeLogText(updatedLogs)
                         renderedLogs = updatedLogs
-                        scroll.post {
-                            if (keepAtBottom) {
-                                scroll.scrollTo(0, ((scroll.getChildAt(0)?.height ?: 0) - scroll.height).coerceAtLeast(0))
-                            } else {
-                                // Refreshing the TextView must not throw a reader to
-                                // the top or bottom. Keep the exact viewport.
-                                scroll.scrollTo(0, keepScrollY.coerceAtLeast(0))
+                        // Layout.text is the sequence the current layout was built
+                        // from, so its identity is the honest "the new text has
+                        // been laid out" test. Retrying on the next frame is not a
+                        // delay: it is the same frame the layout lands in.
+                        var attempts = 0
+                        fun restoreLogScroll() {
+                            val laid = events.layout
+                            // Identity first: it is what TextView normally gives
+                            // back. A copy (precomputed or wrapped text) still
+                            // has the right content, so compare once before
+                            // spending another frame.
+                            val painted = laid != null && (laid.text === events.text ||
+                                laid.text.toString() == events.text.toString())
+                            if (laid == null || !painted) {
+                                if (attempts++ < 4) events.post { restoreLogScroll() }
+                                return
                             }
+                            if (keepAtBottom) {
+                                val height = scroll.getChildAt(0)?.height ?: 0
+                                scroll.scrollTo(0, (height - scroll.height).coerceAtLeast(0))
+                                return
+                            }
+                            // Looked up in the NEW text, so the lines the buffer
+                            // dropped shift the anchor up by themselves.
+                            val line = anchor?.let { lineOf(events, it) } ?: -1
+                            val y = if (line >= 0) laid.getLineTop(line) - (anchor?.offset ?: 0) else keepScrollY
+                            scroll.scrollTo(0, y.coerceAtLeast(0))
                         }
+                        scroll.post { restoreLogScroll() }
                     }
                 }
                 if (showingLogs) refreshHandler.postDelayed(this, LOG_REFRESH_MS)
@@ -4865,7 +4971,7 @@ class MainActivity : Activity() {
             append("MSN-GUARD ")
             append(appVersionOrNull() ?: "?")
             append(" · ")
-            append(selectedProtocol.label)
+            append(transportLabel())
             if (chainRunning()) append(" over WARP")
             append('\n')
             append(app.trimEnd())
@@ -11265,7 +11371,7 @@ class MainActivity : Activity() {
         chipProtocol.animate().alpha(0f).setDuration(80)
             .setInterpolator(DecelerateInterpolator())
             .withEndAction {
-                chipProtocol.text = protocol.label.uppercase()
+                chipProtocol.text = transportLabel(protocol).uppercase()
                 chipProtocol.animate().alpha(1f)
                     .setDuration(160)
                     .setInterpolator(DecelerateInterpolator())
@@ -12057,7 +12163,7 @@ class MainActivity : Activity() {
         // "· 2/5" step counter: derived from the same percentage the service
         // publishes, so the dial (percent) and the line (n/N) can never disagree.
         // steps == 0 (Tor: continuous bootstrap %) → no counter.
-        val base = detail ?: Strings.tf("Starting %s tunnel", selectedProtocol.label)
+        val base = detail ?: Strings.tf("Starting %s tunnel", transportLabel())
         val line = if (steps > 0 && progress in 1..100) {
             val step = (steps * progress + 99) / 100
             "$base · ${step.coerceIn(1, steps)}/$steps"
@@ -12071,7 +12177,7 @@ class MainActivity : Activity() {
         // STARTING and SCANNING are also CONNECTING on the dial, so a stale
         // percentage from the previous attempt would still be drawn.
         orbitDial.progressPercent = -1
-        showConnectionProgress(Strings.t("Starting"), "Preparing ${selectedProtocol.label} tunnel")
+        showConnectionProgress(Strings.t("Starting"), "Preparing ${transportLabel()} tunnel")
     }
 
     private fun showScanning() {
@@ -12129,10 +12235,10 @@ class MainActivity : Activity() {
             // Say what is actually carrying traffic. With the chain armed the rail
             // reads PSIPHON or TOR, so "<transport> tunnel is active" hides the WARP
             // leg that is doing the circumvention.
-            chainRunning() && restored -> Strings.tf("%s over WARP recovered", selectedProtocol.label)
-            chainRunning() -> Strings.tf("%s over WARP is active", selectedProtocol.label)
-            restored -> Strings.tf("%s tunnel recovered", selectedProtocol.label)
-            else -> Strings.tf("%s tunnel is active", selectedProtocol.label)
+            chainRunning() && restored -> Strings.tf("%s over WARP recovered", transportLabel())
+            chainRunning() -> Strings.tf("%s over WARP is active", transportLabel())
+            restored -> Strings.tf("%s tunnel recovered", transportLabel())
+            else -> Strings.tf("%s tunnel is active", transportLabel())
         }
         footerWave.setLit(true)
         chipLatency.text = Strings.t("Latency …")

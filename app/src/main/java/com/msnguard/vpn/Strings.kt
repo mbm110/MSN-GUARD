@@ -252,6 +252,7 @@ object Strings {
         "Connecting \\\$inner through WARP…" to Triple("Connecting \\\$inner through WARP…", "اتصال \\\$inner از طریق WARP…", "正在通过 WARP 连接 \\\$inner…"),
         "Connecting \\\$label…" to Triple("Connecting \\\$label…", "در حال اتصال \\\$label…", "正在连接 \\\$label…"),
         "Connecting…" to Triple("Connecting…", "در حال اتصال…", "正在连接…"),
+        "Starting the %s engine…" to Triple("Starting the %s engine…", "در حال روشن کردن موتور %s…", "正在启动 %s 引擎…"),
         "Connection degraded" to Triple("Connection degraded", "اتصال ضعیف شده است", "连接质量下降"),
         "Connection failed" to Triple("Connection failed", "اتصال ناموفق بود", "连接失败"),
         "Connection mode" to Triple("Connection mode", "حالت اتصال", "连接模式"),

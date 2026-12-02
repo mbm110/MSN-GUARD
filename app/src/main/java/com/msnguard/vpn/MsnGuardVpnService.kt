@@ -3758,7 +3758,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     .establish() ?: error("Android could not establish the VPN interface")
                 vpnModeActive.set(true)
 
-                sendStatus(STATUS_CONNECTING, Strings.t("Starting the MasterDNS engine…"), 20)
+                sendStatus(STATUS_CONNECTING, Strings.tf("Starting the %s engine…", MasterDnsConfigs.engineLabel(config)), 20)
                 MasterDnsEngine.start(this, config, key)
                 publishProgress(60) // engine session ready
 

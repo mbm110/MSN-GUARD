@@ -454,8 +454,16 @@ class OneWayBar(unittest.TestCase):
     def test_connected_is_the_engine_not_the_shared_state(self):
         r = self.render()
         self.assertIn("val dnsRunning = MasterDnsEngine.isRunning", r)
-        self.assertIn("val isConnected = dnsRunning && !verifyInFlight", r)
-        # The old derivation is what showed MAIN's session on the DNS bar.
+        # 3.4.48: a live process is not a session. "Connected" needs the engine
+        # AND the dial's own post-verification verdict, so the resolver scan no
+        # longer paints Connected first.
+        self.assertIn("val sessionConnected = dnsRunning && (", r)
+        self.assertIn("visualState == OrbitDialView.State.CONNECTED ||", r)
+        self.assertIn("visualState == OrbitDialView.State.DEGRADED", r)
+        self.assertIn(
+            "sessionConnected -> Triple(Strings.t(\"Connected\")", r)
+        # Neither derivation may read the shared state on its own.
+        self.assertNotIn("val isConnected = dnsRunning && !verifyInFlight", r)
         self.assertNotIn(
             "val isConnected = visualState == OrbitDialView.State.CONNECTED", r)
         self.assertNotIn("val connecting = visualState == OrbitDialView.State.CONNECTING", r)
@@ -466,8 +474,12 @@ class OneWayBar(unittest.TestCase):
         # Between the tap and process?.isAlive there is no engine yet; only a
         # selected-MASTERDNS CONNECTING covers that window.
         # A swap tap opened by this bar has no engine and no CONNECTING yet.
-        self.assertIn("masterDnsSwitchPending)", r)
-        self.assertIn("(dnsRunning && verifyInFlight)", r)
+        self.assertIn("masterDnsSwitchPending))", r)
+        # 3.4.48: the scan has its own row above the plain start window.
+        self.assertIn("val verifying = dnsRunning && verifyInFlight", r)
+        self.assertIn("verifying -> Triple(Strings.t(\"Verifying…\")", r)
+        self.assertIn(
+            "val connecting = (dnsRunning && visualState == OrbitDialView.State.CONNECTING) ||", r)
 
     def test_the_glyph_is_still_the_24dp_vector(self):
         r = self.render()
@@ -476,7 +488,7 @@ class OneWayBar(unittest.TestCase):
 
     def test_red_dial_while_up_primary_while_down(self):
         r = self.render()
-        self.assertIn("if (isConnected) palette.danger else palette.primary", r)
+        self.assertIn("if (sessionConnected) palette.danger else palette.primary", r)
         self.assertIn("999", r)
         # Repaint, not a per-frame rebuild.
         self.assertIn("button.background = roundedBackground(", r)
@@ -1164,8 +1176,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 555", GRADLE)
-        self.assertIn('versionName = "3.4.47"', GRADLE)
+        self.assertIn("versionCode = 556", GRADLE)
+        self.assertIn('versionName = "3.4.48"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

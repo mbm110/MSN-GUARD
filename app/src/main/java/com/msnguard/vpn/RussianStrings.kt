@@ -240,6 +240,7 @@ internal object RussianStrings {
         "Connecting \\\$inner through WARP…" to "Подключение \\\$inner через WARP…",
         "Connecting \\\$label…" to "Подключение \\\$label…",
         "Connecting…" to "Подключение…",
+        "Starting the %s engine…" to "Запуск движка %s…",
         "Connection degraded" to "Соединение работает нестабильно",
         "Connection failed" to "Не удалось установить соединение",
         "Connection mode" to "Режим подключения",

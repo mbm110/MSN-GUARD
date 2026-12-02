@@ -71,8 +71,8 @@ class CottenEngine(unittest.TestCase):
 
     def test_version_is_3_4_46_everywhere(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 555", gradle)
-        self.assertIn('versionName = "3.4.47"', gradle)
+        self.assertIn("versionCode = 556", gradle)
+        self.assertIn('versionName = "3.4.48"', gradle)
 
 
 if __name__ == "__main__":

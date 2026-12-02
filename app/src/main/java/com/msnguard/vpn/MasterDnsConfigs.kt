@@ -244,6 +244,18 @@ object MasterDnsConfigs {
     }
 
     /**
+     * 3.4.48: the name a config's engine shows to the user.
+     *
+     * The tag on a card, the MAIN detail line, the protocol chip and the
+     * service's "starting" notice all print this, so one mapping keeps them
+     * from disagreeing with each other. A config written before the engine
+     * field existed has no engine and is Storm — the same fallback load()
+     * already applies, so an old config never shows a wrong name.
+     */
+    fun engineLabel(config: Config?): String =
+        if (config?.engine == ENGINE_COTTEN) Strings.t("CottenDNS") else Strings.t("StormDNS")
+
+    /**
      * 3.4.47: one payload, two shapes.
      *
      * Our own flat object is {remark, domain, method, resolvers, source, key}
