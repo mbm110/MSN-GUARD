@@ -96,10 +96,10 @@ class MultiLinkExtraction(unittest.TestCase):
     """5 — every link in a pasted blob, not the whole blob as one link."""
 
     def test_scan_covers_exactly_the_three_schemes(self):
-        self.assertIn(
-            "private val importSchemes = listOf(SCHEME_STORM, SCHEME_STORM_WHITEDNS, SCHEME_COTTEN)",
-            CFG,
-        )
+        # 3.4.51 adds SlipNet's own scheme as the fourth (still input-only for
+        # the others): masterdns, stormdns, cottendns, slipnet.
+        self.assertIn("SCHEME_STORM, SCHEME_STORM_WHITEDNS, SCHEME_COTTEN, SlipNetLink.SCHEME", CFG)
+        self.assertEqual(CFG.count("Scheme a share link carries"), 1)
         self.assertNotIn('"soar://"', CFG)
 
     def test_link_ends_at_whitespace_and_loses_its_fragment(self):
@@ -116,7 +116,9 @@ class MultiLinkExtraction(unittest.TestCase):
     def test_import_creates_a_new_config_per_link_and_counts_failures(self):
         self.assertIn("fun importShareLinks(context: Context, text: String): ImportResult", CFG)
         self.assertIn("data class ImportResult(val added: Int, val failed: Int)", CFG)
-        self.assertIn("if (config == null || key.isEmpty()) { failed++; continue }", CFG)
+        # 3.4.51: a SlipNet link carries no SecureStore key, so the gate splits.
+        self.assertIn("if (config == null) { failed++; continue }", CFG)
+        self.assertIn("if (key.isEmpty() && !isSlipNet(config.engine)) { failed++; continue }", CFG)
 
 
 class RoundTrip(unittest.TestCase):
@@ -183,7 +185,10 @@ class Rejections(unittest.TestCase):
         self.assertNotIn('android:scheme="soar"', MANIFEST)
         # Only prose may mention it; no branch and no decoder accepts it.
         self.assertNotIn('"soar://"', CFG)
-        self.assertNotIn('"soar"', CFG)
+        # 3.4.51: "soar" is now an engine id, but no soar:// SCHEME exists —
+        # a SlipNet profile travels in SlipNet's own slipnet:// layout.
+        self.assertNotIn('"soar://"', CFG)
+        self.assertIn('const val SCHEME = "slipnet://"', read("app/src/main/java/com/msnguard/vpn/SlipNetLink.kt"))
 
     def test_pingng_is_untouched(self):
         # Out of scope this round: the old readers are still there, verbatim.
@@ -249,8 +254,8 @@ class VersionPins(unittest.TestCase):
 
     def test_gradle(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 558", gradle)
-        self.assertIn('versionName = "3.4.50"', gradle)
+        self.assertIn("versionCode = 559", gradle)
+        self.assertIn('versionName = "3.4.51"', gradle)
 
     def test_no_stale_pin_survives(self):
         for rel in (
@@ -260,8 +265,8 @@ class VersionPins(unittest.TestCase):
             "tests/test_cottendns_contract.py",
         ):
             text = read(rel)
-            self.assertIn("versionCode = 558", text, rel)
-            self.assertIn('versionName = "3.4.50"', text, rel)
+            self.assertIn("versionCode = 559", text, rel)
+            self.assertIn('versionName = "3.4.51"', text, rel)
             self.assertNotIn("versionCode = 554", text, rel)
             self.assertNotIn('versionName = "3.4.46"', text, rel)
 

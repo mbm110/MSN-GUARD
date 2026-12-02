@@ -1940,7 +1940,7 @@ class MainActivity : Activity() {
             // country lookup was lost while another tab was up. The bar itself
             // stays pure (no network, no thread); the restart lives here. Only
             // when the address is known and its country is not.
-            if (MasterDnsEngine.isRunning && !verifyInFlight &&
+            if ((MasterDnsEngine.isRunning || SlipNetEngine.isRunning) && !verifyInFlight &&
                 coreExitCountry.isBlank() && coreExitIp.isNotBlank()
             ) {
                 resolveExitCountry(coreExitIp)
@@ -2142,8 +2142,13 @@ class MainActivity : Activity() {
     }
 
     private fun shareMasterDnsConfig(config: MasterDnsConfigs.Config) {
-        val key = MasterDnsConfigs.getKey(this, config.id)
-        if (key.isBlank()) { toastShort(Strings.t("This config has no encryption key to share")); return }
+        // 3.4.51: a SlipNet profile shares its PUBLIC key inside the profile, so
+        // there is nothing secret to read — and nothing to refuse for.
+        val slipnet = MasterDnsConfigs.isSlipNet(config.engine)
+        val key = if (slipnet) "" else MasterDnsConfigs.getKey(this, config.id)
+        if (!slipnet && key.isBlank()) {
+            toastShort(Strings.t("This config has no encryption key to share")); return
+        }
         val link = MasterDnsConfigs.encodeShareLink(config, key)
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("MasterDNS", link))
@@ -2343,7 +2348,9 @@ class MainActivity : Activity() {
         if (selectedProtocol != Protocol.MASTERDNS) {
             updateConnectionMode(Protocol.MASTERDNS)
         }
-        val dnsRunning = MasterDnsEngine.isRunning
+        // 3.4.51: the SlipNet engines are the same transport from the UI's point
+        // of view, so every "is DNS up" read covers both.
+        val dnsRunning = MasterDnsEngine.isRunning || SlipNetEngine.isRunning
         val dnsSelected = selectedProtocol == Protocol.MASTERDNS
         val busy = TunnelStatus.isActive() || visualState == OrbitDialView.State.CONNECTING
         when {
@@ -2428,7 +2435,7 @@ class MainActivity : Activity() {
         // it reads now. The relationship is deliberately one-way: DNS shows up
         // on MAIN (showConnectionProgress / showConnected / beginVerification
         // are untouched), but MAIN never shows up here.
-        val dnsRunning = MasterDnsEngine.isRunning
+        val dnsRunning = MasterDnsEngine.isRunning || SlipNetEngine.isRunning
         val dnsSelected = selectedProtocol == Protocol.MASTERDNS
         // 3.4.48: a live process is NOT a connected session. The engine is
         // spawned before the service sends STATUS_CONNECTED and before the
@@ -2563,7 +2570,7 @@ class MainActivity : Activity() {
         // Gated on the engine, like the bar itself: otherwise tapping the DNS
         // bar while MAIN is up ran the probe through the MAIN tunnel and
         // reported its result on the DNS bar.
-        if (!MasterDnsEngine.isRunning) return
+        if (!MasterDnsEngine.isRunning && !SlipNetEngine.isRunning) return
         if (verifyInFlight) return
         Thread {
             val result = pingAnyEndpoint()
@@ -2707,6 +2714,7 @@ class MainActivity : Activity() {
         fun field(
             key: String, title: String, initial: String,
             inputType: Int, multiline: Boolean = false,
+            host: LinearLayout = basicBody,
         ): com.google.android.material.textfield.TextInputEditText {
             val box = outline()
             val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
@@ -2731,7 +2739,7 @@ class MainActivity : Activity() {
                     override fun afterTextChanged(s: android.text.Editable?) {}
                 })
             }
-            basicBody.addView(group(title, box))
+            host.addView(group(title, box))
             return edit
         }
 
@@ -2740,8 +2748,11 @@ class MainActivity : Activity() {
         // nothing typed above is lost. The other engine's settings are kept.
         masterDnsEngineValue = existing?.engine ?: MasterDnsConfigs.ENGINE_STORM
         masterDnsCotten = existing?.cotten ?: CottenDnsSettings.DEFAULTS
+        masterDnsSlipnet = existing?.slipnet ?: SlipNetSettings.DEFAULTS
         masterDnsCottenNumberFields.clear()
-        val engineLabels = listOf(Strings.t("StormDNS"), Strings.t("CottenDNS"))
+        // 3.4.51: the dropdown carries all ten modes; the label comes from the
+        // engine id so a new mode never needs a second list kept in sync here.
+        val engineLabels = MasterDnsConfigs.engines.map { MasterDnsConfigs.engineLabelFor(it) }
         val engineBox = masterDnsDropdown(
             engineLabels,
             MasterDnsConfigs.engines.indexOf(masterDnsEngineValue).coerceAtLeast(0),
@@ -2754,28 +2765,41 @@ class MainActivity : Activity() {
         }
         basicBody.addView(group(Strings.t("DNS engine"), engineBox))
 
-        // Container for the CottenDNS settings: empty for StormDNS, rebuilt in
-        // place when the engine or any Cotten control changes.
+        // Container for the per-engine settings: empty for StormDNS, Cotten for
+        // CottenDNS, the SlipNet block for the eight SlipNet modes. Rebuilt in
+        // place when the engine or any control inside it changes.
         val cottenHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         basicBody.addView(cottenHost)
+        // The MasterDNS-only fields (SecureStore key + encryption method) live
+        // in their own container: a SlipNet profile has a public key inside the
+        // profile and its engines fix their own crypto, so showing them there
+        // would offer choices that do nothing.
+        val legacyHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         rebuildCottenSection = {
             cottenHost.removeAllViews()
             masterDnsCottenNumberFields.clear()
-            if (masterDnsEngineValue == MasterDnsConfigs.ENGINE_COTTEN) {
-                cottenHost.addView(buildCottenSection(onRebuild = { rebuildCottenSection?.invoke() }))
+            when {
+                masterDnsEngineValue == MasterDnsConfigs.ENGINE_COTTEN ->
+                    cottenHost.addView(buildCottenSection(onRebuild = { rebuildCottenSection?.invoke() }))
+                MasterDnsConfigs.isSlipNet(masterDnsEngineValue) ->
+                    cottenHost.addView(buildSlipNetSection(onRebuild = { rebuildCottenSection?.invoke() }))
             }
+            legacyHost.visibility =
+                if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) View.GONE else View.VISIBLE
         }
         rebuildCottenSection?.invoke()
 
         field("remark", Strings.t("Remark"), existing?.remark ?: "", InputType.TYPE_CLASS_TEXT)
         field("domain", Strings.t("Domain"), existing?.domain ?: "", InputType.TYPE_CLASS_TEXT)
+        basicBody.addView(legacyHost)
         field("key", Strings.t("Encryption key"),
             existing?.let { MasterDnsConfigs.getKey(this, it.id) } ?: "",
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            host = legacyHost)
 
         // Method: a real dropdown, default XOR (index 1) — the model's own
         // fallback, and what the commit that added this page promised.
-        basicBody.addView(group(
+        legacyHost.addView(group(
             Strings.t("Method"),
             masterDnsDropdown(masterDnsMethodLabels(), masterDnsMethodValue.coerceIn(0, 5)) { pos ->
                 masterDnsMethodValue = pos
@@ -3033,6 +3057,9 @@ class MainActivity : Activity() {
     private var masterDnsEngineValue: String = MasterDnsConfigs.ENGINE_STORM
     /** CottenDNS settings in progress; the section rewrites this as controls move. */
     private var masterDnsCotten: CottenDnsSettings = CottenDnsSettings.DEFAULTS
+
+    /** 3.4.51: the SlipNet block of the profile being edited. */
+    private var masterDnsSlipnet: SlipNetSettings = SlipNetSettings.DEFAULTS
     /** Numeric CottenMax inputs of the open editor, keyed by their settings name. */
     private val masterDnsCottenNumberFields: MutableMap<String, EditText> = mutableMapOf()
     /** The range each numeric input must satisfy, so save can reject by name. */
@@ -3380,6 +3407,329 @@ class MainActivity : Activity() {
     }
 
     /** Writes one numeric input back into the settings it belongs to. */
+    /**
+     * 3.4.51: the SlipNet block of the DNS editor.
+     *
+     * Same shape as [buildCottenSection] — the controls write straight into
+     * [masterDnsSlipnet] through a lambda, so nothing is lost when another
+     * engine is picked and this section is torn down. Only the fields that
+     * belong to the selected engine family are shown: the common DNS/MTU block,
+     * NoizDNS's stealth switch, VayDNS's nine knobs, Soar's discovery group, and
+     * the SSH group for the four `*_ssh` modes.
+     *
+     * There is deliberately NO encryption-method control here: these engines fix
+     * their own crypto (Noise+KCP for DNSTT/NoizDNS/VayDNS, X25519+ChaCha20-
+     * Poly1305 for Soar), so a selector would be a knob that does nothing.
+     */
+    private fun buildSlipNetSection(onRebuild: () -> Unit): LinearLayout {
+        val engine = masterDnsEngineValue
+        val s = masterDnsSlipnet
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun caption(text: String): TextView = label(text, 12f, MUTED, TypefaceStyle.REGULAR)
+        fun group(title: String, control: View): LinearLayout =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(12), 0, 0)
+                if (title.isNotEmpty()) addView(caption(title))
+                addView(control, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = if (title.isEmpty()) 0 else dp(4) })
+            }
+        fun outline(): com.google.android.material.textfield.TextInputLayout =
+            com.google.android.material.textfield.TextInputLayout(this).apply {
+                isHintEnabled = false
+                boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+                setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
+                boxStrokeColor = DIVIDER
+            }
+
+        /** Free-text field; [onChange] sees every keystroke. */
+        fun text(
+            title: String,
+            initial: String,
+            multiline: Boolean = false,
+            password: Boolean = false,
+            onChange: (String) -> Unit,
+        ): LinearLayout {
+            val box = outline()
+            val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                setText(initial)
+                setTextColor(INK)
+                textSize = 14f
+                inputType = when {
+                    multiline -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    password -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    else -> InputType.TYPE_CLASS_TEXT
+                }
+                if (multiline) {
+                    minLines = 3
+                    gravity = Gravity.TOP or Gravity.START
+                } else setSingleLine(true)
+            }
+            box.addView(edit)
+            edit.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
+                override fun onTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {
+                    onChange(c?.toString().orEmpty())
+                }
+                override fun afterTextChanged(e: android.text.Editable?) {}
+            })
+            return group(title, box)
+        }
+
+        /** Integer field with its accepted range as a caption. */
+        fun number(
+            title: String,
+            value: Int,
+            range: IntRange,
+            hint: String = "",
+            onChange: (Int) -> Unit,
+        ): LinearLayout {
+            val box = outline()
+            val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                setText(value.toString())
+                setTextColor(INK)
+                textSize = 14f
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setSingleLine(true)
+            }
+            box.addView(edit)
+            edit.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
+                override fun onTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {
+                    val n = c?.toString()?.toIntOrNull() ?: return
+                    onChange(n)
+                }
+                override fun afterTextChanged(e: android.text.Editable?) {}
+            })
+            val wrap = group(title, box)
+            val note = hint.ifBlank { Strings.tf("Range %s to %s", range.first, range.last) }
+            wrap.addView(caption(note).apply { setPadding(0, dp(2), 0, 0) })
+            return wrap
+        }
+
+        /** Dropdown over a value list; the label list is shown, the value is stored. */
+        fun choice(
+            title: String,
+            labels: List<String>,
+            values: List<String>,
+            selected: String,
+            onChange: (String) -> Unit,
+        ): LinearLayout {
+            val index = values.indexOf(selected).coerceAtLeast(0)
+            val box = masterDnsDropdown(labels, index) { pos ->
+                onChange(values.getOrElse(pos) { values.first() })
+            }
+            return group(title, box)
+        }
+
+        fun toggle(title: String, checked: Boolean, note: String = "", onChange: (Boolean) -> Unit): LinearLayout {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(label(title, 13f, INK, TypefaceStyle.REGULAR), LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f,
+            ))
+            val sw = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+                isChecked = checked
+                setOnCheckedChangeListener { _, value -> onChange(value) }
+            }
+            row.addView(sw)
+            val wrap = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(12), 0, 0)
+                addView(row)
+            }
+            if (note.isNotEmpty()) wrap.addView(caption(note).apply { setPadding(0, dp(2), 0, 0) })
+            return wrap
+        }
+
+        val ssh = MasterDnsConfigs.isSshMode(engine)
+        val noiz = engine == MasterDnsConfigs.ENGINE_SAYEDNS || engine == MasterDnsConfigs.ENGINE_SAYEDNS_SSH
+        val vay = MasterDnsConfigs.isVaydns(engine)
+        val soar = MasterDnsConfigs.isSoar(engine)
+
+        // ---- live-updating holder: every control below writes through this ----
+        fun update(block: (SlipNetSettings) -> SlipNetSettings) {
+            masterDnsSlipnet = block(masterDnsSlipnet).normalized()
+        }
+
+        // ---- the profile's own identity ----
+        root.addView(text(
+            Strings.t("Public key"), s.publicKey,
+            multiline = true,
+        ) { raw -> update { it.copy(publicKey = raw.trim()) } })
+        root.addView(caption(if (soar) {
+            Strings.t("Soar: Ed25519 public key from `soar-server pubkey` (base64 or hex).")
+        } else {
+            Strings.t("64 hex characters (the server's Noise public key).")
+        }).apply { setPadding(0, dp(2), 0, 0) })
+
+        root.addView(text(
+            Strings.t("SOCKS username"), s.socksUsername,
+        ) { raw -> update { it.copy(socksUsername = raw.trim()) } })
+        root.addView(text(
+            Strings.t("SOCKS password"), s.socksPassword, password = true,
+        ) { raw -> update { it.copy(socksPassword = raw) } })
+
+        // ---- DNS transport (ignored by Soar, which picks its own paths) ----
+        if (!soar) {
+            val labels = listOf("UDP", "TCP", "DoT", "DoH")
+            root.addView(choice(
+                Strings.t("DNS transport"), labels, SlipNetSettings.TRANSPORTS, s.dnsTransport,
+            ) { picked -> update { it.copy(dnsTransport = picked) } })
+            if (s.dnsTransport == SlipNetSettings.TRANSPORT_DOH) {
+                root.addView(text(
+                    Strings.t("DoH URL"), s.dohUrl,
+                ) { raw -> update { it.copy(dohUrl = raw.trim()) } })
+                root.addView(caption(Strings.tf("Blank means %s", SlipNetSettings.DEFAULT_DOH_URL))
+                    .apply { setPadding(0, dp(2), 0, 0) })
+            }
+            root.addView(choice(
+                Strings.t("Resolver mode"), listOf("Fanout", "Round-robin"),
+                SlipNetSettings.RESOLVER_MODES, s.resolverMode,
+            ) { picked -> update { it.copy(resolverMode = picked) } })
+            root.addView(number(
+                Strings.t("Round-robin spread"), s.rrSpreadCount, 1..64,
+            ) { n -> update { it.copy(rrSpreadCount = n) } })
+        }
+
+        // ---- sizing ----
+        root.addView(number(
+            Strings.t("Per-query payload"), s.dnsPayloadSize, 0..1500,
+            hint = Strings.t("KCP MTU ceiling per query. 0 means full capacity."),
+        ) { n -> update { it.copy(dnsPayloadSize = n) } })
+        root.addView(number(
+            Strings.t("Tunnel MTU"), s.tunMtu, SlipNetSettings.MIN_TUN_MTU..SlipNetSettings.MAX_TUN_MTU,
+        ) { n -> update { it.copy(tunMtu = n) } })
+        root.addView(toggle(
+            Strings.t("Auto-tune sizes"), s.dnsAutoTune,
+            note = Strings.t("Probe the resolvers first and adopt the largest name that answers."),
+        ) { on -> update { it.copy(dnsAutoTune = on) } })
+        if (!soar) {
+            root.addView(toggle(
+                Strings.t("Authoritative mode"), s.dnsttAuthoritative,
+                note = Strings.t("Aggressive query rate — only for your own server."),
+            ) { on -> update { it.copy(dnsttAuthoritative = on) } })
+        }
+
+        // ---- NoizDNS ----
+        if (noiz) {
+            root.addView(toggle(
+                Strings.t("Stealth mode"), s.noizdnsStealth,
+                note = Strings.t("Trades speed for DPI resistance: jitter, slow polling, cover traffic."),
+            ) { on -> update { it.copy(noizdnsStealth = on) } })
+        }
+
+        // ---- VayDNS ----
+        if (vay) {
+            root.addView(toggle(
+                Strings.t("DNSTT compatibility"), s.vaydnsDnsttCompat,
+            ) { on -> update { it.copy(vaydnsDnsttCompat = on) } })
+            root.addView(choice(
+                Strings.t("Record type"),
+                SlipNetSettings.RECORD_TYPES.map { it.uppercase() },
+                SlipNetSettings.RECORD_TYPES, s.vaydnsRecordType,
+            ) { picked -> update { it.copy(vaydnsRecordType = picked) } })
+            root.addView(number(
+                Strings.t("Max QNAME length"), s.vaydnsMaxQnameLen, 0..255,
+                hint = Strings.t("0 uses the engine default of %s.", SlipNetSettings.DEFAULT_VAYDNS_MAX_QNAME),
+            ) { n -> update { it.copy(vaydnsMaxQnameLen = n) } })
+            root.addView(number(Strings.t("Queries per second"), s.vaydnsRps, 0..100000,
+                hint = Strings.t("0 means unlimited.")) { n -> update { it.copy(vaydnsRps = n) } })
+            root.addView(number(Strings.t("Idle timeout (s)"), s.vaydnsIdleTimeout, 0..86400,
+                hint = Strings.t("smux session idle timeout. 0 uses the engine default.")) { n ->
+                update { it.copy(vaydnsIdleTimeout = n) }
+            })
+            root.addView(number(Strings.t("Keepalive (s)"), s.vaydnsKeepalive, 0..86400,
+                hint = Strings.t("smux keepalive interval. 0 uses the engine default.")) { n ->
+                update { it.copy(vaydnsKeepalive = n) }
+            })
+            root.addView(number(Strings.t("UDP timeout (ms)"), s.vaydnsUdpTimeout, 0..60000,
+                hint = Strings.t("Per-query response timeout. 0 uses the engine default.")) { n ->
+                update { it.copy(vaydnsUdpTimeout = n) }
+            })
+            root.addView(number(Strings.t("Max data labels"), s.vaydnsMaxNumLabels, 0..64,
+                hint = Strings.t("0 means unlimited.")) { n -> update { it.copy(vaydnsMaxNumLabels = n) } })
+            root.addView(number(Strings.t("Client ID size"), s.vaydnsClientIdSize, 0..8,
+                hint = Strings.t("Bytes. 0 uses the engine default of 2.")) { n ->
+                update { it.copy(vaydnsClientIdSize = n) }
+            })
+        }
+
+        // ---- Soar ----
+        if (soar) {
+            root.addView(toggle(
+                Strings.t("Resolver discovery"), s.soarDiscovery,
+                note = Strings.t("Let Soar probe resolver candidates itself."),
+            ) { on -> update { it.copy(soarDiscovery = on) } })
+            if (s.soarDiscovery) {
+                val countryLabels = listOf(Strings.t("Global"), "IR", "RU", "CN")
+                root.addView(choice(
+                    Strings.t("Discovery country"), countryLabels, SlipNetSettings.SOAR_COUNTRIES, s.soarCountry,
+                ) { picked -> update { it.copy(soarCountry = picked) } })
+                root.addView(choice(
+                    Strings.t("Discovery list"),
+                    listOf(Strings.t("Soar lists"), Strings.t("App list"), Strings.t("Custom")),
+                    SlipNetSettings.DISCOVERY_LISTS, s.soarDiscoveryList,
+                ) { picked -> update { it.copy(soarDiscoveryList = picked) } })
+                if (s.soarDiscoveryList == SlipNetSettings.LIST_CUSTOM) {
+                    root.addView(text(
+                        Strings.t("Custom candidates"), s.soarDiscoveryCustom, multiline = true,
+                    ) { raw -> update { it.copy(soarDiscoveryCustom = raw) } })
+                    root.addView(caption(Strings.t("IP or IP:port, one per line. Hostnames are refused."))
+                        .apply { setPadding(0, dp(2), 0, 0) })
+                }
+            }
+            root.addView(choice(
+                Strings.t("TCP/53 mode"),
+                listOf(Strings.t("Auto"), Strings.t("On"), Strings.t("Only"), Strings.t("Off")),
+                SlipNetSettings.TCP_MODES, s.soarTcpMode,
+            ) { picked -> update { it.copy(soarTcpMode = picked) } })
+            root.addView(number(
+                Strings.t("Query size"), s.soarQuerySize,
+                SlipNetSettings.MIN_SOAR_QUERY..SlipNetSettings.MAX_SOAR_QUERY,
+            ) { n -> update { it.copy(soarQuerySize = n) } })
+        }
+
+        // ---- SSH hop (the *_ssh modes only) ----
+        if (ssh) {
+            root.addView(text(Strings.t("SSH username"), s.sshUsername) { raw ->
+                update { it.copy(sshUsername = raw.trim()) }
+            })
+            root.addView(text(Strings.t("SSH password"), s.sshPassword, password = true) { raw ->
+                update { it.copy(sshPassword = raw) }
+            })
+            root.addView(number(Strings.t("SSH port"), s.sshPort, 0..65535) { n ->
+                update { it.copy(sshPort = n) }
+            })
+            root.addView(text(
+                Strings.t("SSH host"), s.sshHost,
+            ) { raw -> update { it.copy(sshHost = raw.trim()) } })
+            root.addView(caption(Strings.t("As seen from the DNS server; 127.0.0.1 means the same box."))
+                .apply { setPadding(0, dp(2), 0, 0) })
+            root.addView(choice(
+                Strings.t("SSH authentication"),
+                // Deliberately spelled out: a bare "Password" label in this file
+                // is what the Foxy parity guard forbids, and "Password auth" is
+                // the clearer wording in an SSH context anyway.
+                listOf(Strings.t("Password auth"), Strings.t("Key auth")),
+                SlipNetSettings.AUTH_TYPES, s.sshAuthType,
+            ) { picked -> update { it.copy(sshAuthType = picked) }; onRebuild() })
+            if (s.sshAuthType == SlipNetSettings.AUTH_KEY) {
+                root.addView(text(
+                    Strings.t("Private key (PEM)"), s.sshPrivateKey, multiline = true,
+                ) { raw -> update { it.copy(sshPrivateKey = raw) } })
+                root.addView(text(
+                    Strings.t("Key passphrase"), s.sshKeyPassphrase, password = true,
+                ) { raw -> update { it.copy(sshKeyPassphrase = raw) } })
+            }
+        }
+
+        return root
+    }
+
     private fun withCottenNumber(
         settings: CottenDnsSettings, key: String, value: Int,
     ): CottenDnsSettings {
@@ -3912,8 +4262,13 @@ class MainActivity : Activity() {
         if (domain.any { it.isWhitespace() || it == '"' || it == '\\' } || domain.contains('/')) {
             toastShort(Strings.t("Domain must not contain spaces, quotes or backslashes")); return
         }
-        if (key.isEmpty()) { toastShort(Strings.t("Key is required")); return }
-        if (masterDnsMethodValue !in 0..5) { toastShort(Strings.t("Method must be 0 to 5")); return }
+        // 3.4.51: a SlipNet profile has no SecureStore key and no encryption
+        // method — its engines fix their own crypto.
+        val slipnetEngine = MasterDnsConfigs.isSlipNet(masterDnsEngineValue)
+        if (!slipnetEngine && key.isEmpty()) { toastShort(Strings.t("Key is required")); return }
+        if (!slipnetEngine && masterDnsMethodValue !in 0..5) {
+            toastShort(Strings.t("Method must be 0 to 5")); return
+        }
         if (customResolvers &&
             boxResolvers.lineSequence().none { it.trim().isNotEmpty() && !it.trim().startsWith("#") }
         ) {
@@ -3951,6 +4306,30 @@ class MainActivity : Activity() {
             }
         }
 
+        val slipnet = masterDnsSlipnet.normalized()
+        if (slipnetEngine) {
+            if (!SlipNetSettings.isValidPublicKey(masterDnsEngineValue, slipnet.publicKey)) {
+                toastShort(if (MasterDnsConfigs.isSoar(masterDnsEngineValue)) {
+                    Strings.t("Enter Soar's Ed25519 public key (base64 or hex)")
+                } else {
+                    Strings.t("Enter the server's 64-character hex public key")
+                })
+                return
+            }
+            if (MasterDnsConfigs.isSshMode(masterDnsEngineValue) && slipnet.sshUsername.isBlank()) {
+                toastShort(Strings.t("SSH username is required")); return
+            }
+            if (MasterDnsConfigs.isSoar(masterDnsEngineValue) &&
+                slipnet.soarDiscovery && slipnet.soarDiscoveryList == SlipNetSettings.LIST_CUSTOM
+            ) {
+                val bad = SlipNetSettings.resolverTokens(slipnet.soarDiscoveryCustom)
+                    .firstOrNull { !SlipNetSettings.isIpLiteral(it) }
+                if (bad != null) {
+                    toastShort(Strings.tf("\"%s\" is not an IP address", bad)); return
+                }
+            }
+        }
+
         val config = MasterDnsConfigs.Config(
             id = existing?.id ?: java.util.UUID.randomUUID().toString(),
             remark = remark,
@@ -3962,9 +4341,12 @@ class MainActivity : Activity() {
             resolverSource = source,
             engine = masterDnsEngineValue,
             cotten = cotten,
+            slipnet = slipnet,
         )
         MasterDnsConfigs.upsert(this, config)
-        MasterDnsConfigs.putKey(this, config.id, key)
+        // SlipNet profiles never touch SecureStore; skip the write entirely so a
+        // stale MasterDNS key can't linger under a reused id.
+        if (!slipnetEngine && key.isNotEmpty()) MasterDnsConfigs.putKey(this, config.id, key)
         // A new config is NOT selected. Selection is an explicit tap on its card;
         // auto-selecting on save painted the card as chosen before the user had
         // touched it.
@@ -11580,6 +11962,7 @@ class MainActivity : Activity() {
         // a tap while DNS is up would rewrite the protocol before stopping.
         if (TunnelStatus.isActive() ||
             MasterDnsEngine.isRunning ||
+            SlipNetEngine.isRunning ||
             visualState == OrbitDialView.State.CONNECTING
         ) {
             toggleTunnel()
@@ -13421,6 +13804,11 @@ class MainActivity : Activity() {
             // closed socket on this transport, so every reachability probe was
             // refused instantly and the gate read a working tunnel as dead.
             com.msnguard.vpn.foxy.FoxyTunnel.SOCKS_PORT
+        } else if (TunnelStatus.isActive() && SlipNetEngine.isRunning) {
+            // 3.4.51: SlipNet's engines sit behind the local SOCKS5 front, and
+            // that front is what Hev dials — the engine's own port is raw (or a
+            // SOCKS5 with no front when SSH owns the chain).
+            SlipNetEngine.BRIDGE_PORT
         } else if (TunnelStatus.isActive() && MasterDnsEngine.isRunning) {
             // 3.4.31: MASTERDNS's listener is the Go engine's 18000 — the
             // aether default below is a closed socket on this transport, so

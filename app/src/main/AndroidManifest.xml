@@ -82,6 +82,9 @@
                 <data android:scheme="masterdns" />
                 <data android:scheme="stormdns" />
                 <data android:scheme="cottendns" />
+                <!-- 3.4.51: SlipNet's own scheme, so a profile exported there
+                     imports here unchanged (v30 pipe record, see SlipNetLink). -->
+                <data android:scheme="slipnet" />
             </intent-filter>
             <!--
               Long-pressing the Quick Settings tile lands here.

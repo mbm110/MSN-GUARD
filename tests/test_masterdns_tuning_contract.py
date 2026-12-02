@@ -109,7 +109,7 @@ assert "74385bc9854d4f4aab9cb7d78dc8c90de75860bd" in WF, \
 SERVICE = (ROOT / "app/src/main/java/com/msnguard/vpn/MsnGuardVpnService.kt").read_text()
 warp_poll = SERVICE.split("fun startWarpTrafficPolling", 1)[1]
 lantern_guard = warp_poll.index("if (LanternEngine.isRunning) return@scheduleAtFixedRate")
-mdns_guard = warp_poll.index("if (MasterDnsEngine.isRunning) return@scheduleAtFixedRate")
+mdns_guard = warp_poll.index("if (MasterDnsEngine.isRunning || SlipNetEngine.isRunning) return@scheduleAtFixedRate")
 assert lantern_guard < mdns_guard, "WARP poller lost its MasterDNS zero-fabrication guard"
 
 print("PASS masterdns StormDNS tuning base contracts")

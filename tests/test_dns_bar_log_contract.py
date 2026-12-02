@@ -177,14 +177,20 @@ class EngineTag(unittest.TestCase):
         self.assertNotIn('masterDnsPill("MasterDNS"', CARD)
         self.assertIn("masterDnsPill(MasterDnsConfigs.engineLabel(config)", CARD)
 
-    def test_one_mapping_names_the_two_engines(self):
-        self.assertIn("fun engineLabel(config: Config?): String =", CFG)
-        self.assertIn('if (config?.engine == ENGINE_COTTEN) Strings.t("CottenDNS") else Strings.t("StormDNS")', CFG)
+    def test_one_mapping_names_every_engine(self):
+        # 3.4.51: the mapping still lives in one place; it now covers ten modes.
+        self.assertIn("fun engineLabel(config: Config?): String = engineLabelFor(", CFG)
+        self.assertIn("fun engineLabelFor(engine: String?): String {", CFG)
+        labels = CFG[CFG.index("SLIPNET_LABELS = mapOf("):]
+        labels = labels[: labels.index(")")]
+        for name in ("DNSTT", "NoizDNS", "VayDNS", "Soar"):
+            self.assertIn('"%s"' % name, labels)
 
     def test_an_old_config_without_engine_reads_as_storm(self):
         # engine defaults to Storm at load(), and the null case falls through too.
         self.assertIn("ENGINE_STORM", CFG)
-        self.assertIn("config?.engine == ENGINE_COTTEN", CFG)
+        self.assertIn("engineLabelFor(config?.engine ?: ENGINE_STORM)", CFG)
+        self.assertIn("if (engine == ENGINE_COTTEN) Strings.t(\"CottenDNS\") else Strings.t(\"StormDNS\")", CFG)
 
     def test_family_name_is_still_used_for_the_family(self):
         self.assertIn('Strings.t("No MasterDNS configs yet — add your server\'s domain and key")', UI)
@@ -325,7 +331,8 @@ class BarSpin(unittest.TestCase):
         self.assertIn("implementation(\"com.google.android.material:material:1.12.0\")", gradle)
         deps = re.findall(r"^\s*(?:implementation|api|ksp|testImplementation|androidTestImplementation)\(",
                           gradle, re.M)
-        self.assertEqual(len(deps), 16, "3.4.49 must not add a dependency")
+        # 3.4.51 adds jsch + bcprov (the SlipNet SSH hop); nothing else.
+        self.assertEqual(len(deps), 18, "only the 3.4.51 SSH pair may be added")
         for banned in ("lottie", "airbnb", "animated", "gif", "webp"):
             self.assertNotIn(banned, gradle.lower().split("dependencies {")[1].split("\n}")[0])
 
@@ -364,8 +371,8 @@ class Strings(unittest.TestCase):
 class VersionPins(unittest.TestCase):
     def test_gradle(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 558", gradle)
-        self.assertIn('versionName = "3.4.50"', gradle)
+        self.assertIn("versionCode = 559", gradle)
+        self.assertIn('versionName = "3.4.51"', gradle)
 
     def test_every_contract_file_agrees(self):
         for rel in (
@@ -376,8 +383,8 @@ class VersionPins(unittest.TestCase):
             "tests/test_link_import_contract.py",
         ):
             text = read(rel)
-            self.assertIn("versionCode = 558", text, rel)
-            self.assertIn('versionName = "3.4.50"', text, rel)
+            self.assertIn("versionCode = 559", text, rel)
+            self.assertIn('versionName = "3.4.51"', text, rel)
             self.assertNotIn("versionCode = 556", text, rel)
 
 

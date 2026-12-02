@@ -24,13 +24,28 @@ jobs:
     timeout-minutes: 90
 
     steps:
-      - name: Check out SlipNet with its submodules
+      # Only the submodules build-lite actually binds are checked out.
+      # `submodules: recursive` fails the whole job: the repo's .gitmodules still
+      # lists dnstt-mobile, which upstream has deleted (404), and build-lite does
+      # not use it (the `mobile` package comes from noizdns/mobile, which carries
+      # both DNSTT and NoizDNS).
+      - name: Check out SlipNet
         uses: actions/checkout@v4
         with:
           repository: anonvector/SlipNet
           ref: ${{ inputs.upstream_ref }}
-          submodules: recursive
+          submodules: false
           path: slipnet
+
+      - name: Check out the submodules build-lite needs
+        run: |
+          cd slipnet
+          # Named paths, not `recursive`: dnstt-mobile is gone upstream (404) and
+          # build-lite never binds it.
+          git submodule update --init --depth 1 dnstt noizdns vaydns vaydns-mobile
+          for sub in dnstt noizdns vaydns vaydns-mobile; do
+            echo "$sub @ $(git -C $sub rev-parse HEAD)"
+          done
 
       - name: Record the exact source revisions
         run: |

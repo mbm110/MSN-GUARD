@@ -3726,20 +3726,30 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 if (config == null) {
                     error(Strings.t("No MasterDNS config selected — add one on the DNS page"))
                 }
-                val key = MasterDnsConfigs.getKey(this, config.id)
-                if (key.isBlank()) {
+                // 3.4.51: a SlipNet profile carries its PUBLIC key inside the
+                // profile and has no SecureStore secret, so the key check only
+                // applies to the MasterDNS engines.
+                val slipnet = MasterDnsConfigs.isSlipNet(config.engine)
+                val key = if (slipnet) "" else MasterDnsConfigs.getKey(this, config.id)
+                if (!slipnet && key.isBlank()) {
                     error(Strings.t("This MasterDNS config has no encryption key — edit it on the DNS page"))
                 }
 
                 val address = Tun2SocksManager.selectPrivateAddress()
                 ConnectionLog.record("MasterDNS: creating TUN before the engine starts")
-                val mtu = MtuAutoScan.tunMtu(
-                    this,
-                    MtuConfig.Method.MASTERDNS,
-                    MtuConfig.get(this, MtuConfig.Method.MASTERDNS),
-                )
+                val mtu = if (slipnet) {
+                    // A SlipNet profile declares its own interface MTU; the
+                    // scan measures the carrier, not the tunnel's own sizing.
+                    config.slipnet.normalized().tunMtu
+                } else {
+                    MtuAutoScan.tunMtu(
+                        this,
+                        MtuConfig.Method.MASTERDNS,
+                        MtuConfig.get(this, MtuConfig.Method.MASTERDNS),
+                    )
+                }
                 currentTunMtu = mtu
-                ConnectionLog.record("MTU: $mtu for MasterDNS")
+                ConnectionLog.record("MTU: $mtu for ${MasterDnsConfigs.engineLabel(config)}")
                 tun = Builder()
                     .setSession("MSN-GUARD")
                     .setMtu(mtu)
@@ -3759,7 +3769,13 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 vpnModeActive.set(true)
 
                 sendStatus(STATUS_CONNECTING, Strings.tf("Starting the %s engine…", MasterDnsConfigs.engineLabel(config)), 20)
-                MasterDnsEngine.start(this, config, key)
+                if (slipnet) {
+                    if (!SlipNetEngine.start(this, config)) {
+                        error(SlipNetEngine.lastError().ifBlank { "SlipNet engine failed to start" })
+                    }
+                } else {
+                    MasterDnsEngine.start(this, config, key)
+                }
                 publishProgress(60) // engine session ready
 
                 sendStatus(STATUS_CONNECTING, Strings.t("Starting device routing…"), 70)
@@ -3771,15 +3787,20 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     "MasterDNS: tun2socks engine = Hev (mapdns ${HevEngine.MAP_DNS_ADDRESS}) — " +
                         "fixed for this transport, the TUN engine setting does not apply"
                 )
-                activeSocksPort = MasterDnsEngine.PORT
-                if (!TunEngineManager.start(this, tun!!, MasterDnsEngine.PORT, mtu = mtu)) {
+                // SlipNet's engines are bridged to a local SOCKS5 front at
+                // BRIDGE_PORT; the MasterDNS engines listen on their own PORT.
+                val dnsSocksPort = if (slipnet) SlipNetEngine.BRIDGE_PORT else MasterDnsEngine.PORT
+                activeSocksPort = dnsSocksPort
+                if (!TunEngineManager.start(this, tun!!, dnsSocksPort, mtu = mtu)) {
                     error("Could not start the Hev tun2socks engine")
                 }
                 publishProgress(90) // engine + tun2socks running — verification remains
 
                 currentVpnIp = ""
                 sendStatus(STATUS_CONNECTED, Strings.tf("MasterDNS connected via %s", config.domain))
-                ConnectionLog.record("MasterDNS: connected — DNS tunnel up on port ${MasterDnsEngine.PORT}")
+                ConnectionLog.record(
+                    "MasterDNS: connected — ${MasterDnsConfigs.engineLabel(config)} up on port $dnsSocksPort"
+                )
                 repostNotification()
                 startMasterDnsTrafficPolling()
                 startWatchdog()
@@ -3795,6 +3816,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     ConnectionLog.record("MasterDNS: $it")
                 }
                 MasterDnsEngine.stop()
+                SlipNetEngine.stop()
                 failAndStop(e.message ?: "MasterDNS start failed")
             }
         }
@@ -3818,7 +3840,8 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         masterDnsRxBase = -1L
         torTrafficTask = ladderScheduler.scheduleAtFixedRate({
             try {
-                if (!MasterDnsEngine.isRunning) return@scheduleAtFixedRate
+                // 3.4.51: the SlipNet engines feed the same uid counters.
+                if (!MasterDnsEngine.isRunning && !SlipNetEngine.isRunning) return@scheduleAtFixedRate
                 if (!shouldSampleTraffic()) return@scheduleAtFixedRate
                 val tx = android.net.TrafficStats.getUidTxBytes(android.os.Process.myUid())
                 val rx = android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())
@@ -4038,7 +4061,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 // fabricated zeros — no native core runs on that transport.
                 // The field log shows the zero lines interleaved with a live
                 // session; the same trap and same fix as Lantern (3.3.5).
-                if (MasterDnsEngine.isRunning) return@scheduleAtFixedRate
+                if (MasterDnsEngine.isRunning || SlipNetEngine.isRunning) return@scheduleAtFixedRate
                 // 2.3.18: the screen-off throttle is back, narrower than before.
                 // 2.3.15 removed it because the guards swallowed samples while
                 // `connected` was still being latched — but that is now the only
@@ -6359,6 +6382,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             // waker that must not survive the session. destroyForcibly inside
             // stop() covers a process ignoring SIGTERM.
             MasterDnsEngine.stop()
+            // 3.4.51: the SlipNet engines are in-process (JNI), so their
+            // listeners, bridge and SSH session all have to come down here.
+            SlipNetEngine.stop()
             vpnModeActive.set(false)
             tun?.close()
             tun = null

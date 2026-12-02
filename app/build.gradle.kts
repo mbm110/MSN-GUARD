@@ -185,6 +185,11 @@ tasks.named("preBuild").configure {
     implementation("org.conscrypt:conscrypt-android:2.5.2")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
     implementation("org.tomlj:tomlj:2.2.0")
+    // 3.4.51: the SSH hop of the SlipNet *_ssh modes. Pinned on purpose — the
+    // engine bindings are built against these two, and an unpinned JSch has
+    // changed its key-parsing surface across minors before.
+    implementation("com.github.mwiede:jsch:2.27.7")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.80")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.core:core-splashscreen:1.0.1")

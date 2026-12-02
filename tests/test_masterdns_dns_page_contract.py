@@ -497,7 +497,7 @@ class OneWayBar(unittest.TestCase):
     def test_probe_is_gated_on_the_engine(self):
         start = UI.index("private fun onMasterDnsBarInfoTapped(")
         body = UI[start:start + 700]
-        self.assertIn("if (!MasterDnsEngine.isRunning) return", body)
+        self.assertIn("if (!MasterDnsEngine.isRunning && !SlipNetEngine.isRunning) return", body)
         self.assertNotIn("if (!(visualState == OrbitDialView.State.CONNECTED", body)
 
 
@@ -1177,8 +1177,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 558", GRADLE)
-        self.assertIn('versionName = "3.4.50"', GRADLE)
+        self.assertIn("versionCode = 559", GRADLE)
+        self.assertIn('versionName = "3.4.51"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

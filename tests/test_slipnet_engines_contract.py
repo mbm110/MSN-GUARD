@@ -1,0 +1,225 @@
+"""Contract: the SlipNet engines added in 3.4.51 (eight modes, one AAR).
+
+These are source-level checks bound to the exact places that make the feature
+work, not to "a string exists somewhere". The eight modes are pinned by their
+SlipNet TunnelType names (NoizDNS is `sayedns`, never `noizdns`), the AAR must
+be the lite build that excludes Snowflake, the MTU wiring must reach the right
+setter per family, and a SlipNet profile must never require a SecureStore key.
+"""
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+APP = ROOT / "app/src/main/java/com/msnguard/vpn"
+
+
+def read(rel):
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+SETTINGS = read("app/src/main/java/com/msnguard/vpn/SlipNetSettings.kt")
+ENGINE = read("app/src/main/java/com/msnguard/vpn/SlipNetEngine.kt")
+BRIDGE = read("app/src/main/java/com/msnguard/vpn/SlipNetSocksBridge.kt")
+SSH = read("app/src/main/java/com/msnguard/vpn/SlipNetSsh.kt")
+LINK = read("app/src/main/java/com/msnguard/vpn/SlipNetLink.kt")
+PROBE = read("app/src/main/java/com/msnguard/vpn/SlipNetProbe.kt")
+CONFIGS = read("app/src/main/java/com/msnguard/vpn/MasterDnsConfigs.kt")
+SERVICE = read("app/src/main/java/com/msnguard/vpn/MsnGuardVpnService.kt")
+STATUS = read("app/src/main/java/com/msnguard/vpn/TunnelStatus.kt")
+UI = read("app/src/main/java/com/msnguard/vpn/MainActivity.kt")
+MANIFEST = read("app/src/main/AndroidManifest.xml")
+GRADLE = read("app/build.gradle.kts")
+
+
+def body_of(source, start, end):
+    i = source.index(start)
+    return source[i:source.index(end, i)]
+
+
+class AarContract(unittest.TestCase):
+    def test_lite_aar_is_shipped(self):
+        self.assertTrue((ROOT / "app/libs/golibs-lite.aar").is_file())
+
+    def test_workflow_builds_lite_only(self):
+        wf = read(".github/workflows/build-golibs-aar.yml")
+        self.assertIn("make build-lite", wf)
+        # Snowflake is deliberately out of this build; build-full would pull it.
+        self.assertNotIn("make build-full", wf)
+        self.assertIn("golibs-lite.aar", wf)
+
+    def test_go_bindings_are_imported_not_exec_d(self):
+        for pkg in ("mobile.Mobile", "vaydns.Vaydns", "soar.Soar"):
+            self.assertIn(pkg, ENGINE)
+        # In-process JNI: no child process may be spawned for these engines.
+        self.assertNotIn("Runtime.getRuntime().exec", ENGINE)
+        self.assertNotIn("ProcessBuilder", ENGINE)
+
+
+class ModeContract(unittest.TestCase):
+    def test_eight_modes_with_slipnet_names(self):
+        expected = {
+            "ENGINE_DNSTT": "dnstt",
+            "ENGINE_DNSTT_SSH": "dnstt_ssh",
+            "ENGINE_SAYEDNS": "sayedns",
+            "ENGINE_SAYEDNS_SSH": "sayedns_ssh",
+            "ENGINE_VAYDNS": "vaydns",
+            "ENGINE_VAYDNS_SSH": "vaydns_ssh",
+            "ENGINE_SOAR": "soar",
+            "ENGINE_SOAR_SSH": "soar_ssh",
+        }
+        for name, value in expected.items():
+            self.assertRegex(CONFIGS, r'const val %s = "%s"' % (name, re.escape(value)))
+
+    def test_noizdns_is_never_spelled_noizdns_as_a_mode(self):
+        # The trap: the mode id is SlipNet's "sayedns", not a transliteration.
+        self.assertNotRegex(CONFIGS, r'ENGINE_\w+ = "noizdns(_ssh)?"')
+        self.assertNotIn('"noizdns" to', CONFIGS)
+
+    def test_slipnet_list_has_exactly_eight(self):
+        block = body_of(CONFIGS, "val slipnetEngines = listOf(", ")")
+        self.assertEqual(len(re.findall(r"ENGINE_[A-Z_]+", block)), 8)
+
+    def test_helpers_classify_every_family(self):
+        self.assertIn("engine == ENGINE_SOAR || engine == ENGINE_SOAR_SSH", CONFIGS)
+        self.assertIn("engine == ENGINE_VAYDNS || engine == ENGINE_VAYDNS_SSH", CONFIGS)
+        self.assertIn('engine?.endsWith("_ssh") == true', CONFIGS)
+
+
+class DefaultsContract(unittest.TestCase):
+    def test_defaults_match_slipnet(self):
+        self.assertIn("val dnsPayloadSize: Int = 0", SETTINGS)
+        self.assertIn("const val DEFAULT_VAYDNS_MAX_QNAME = 101", SETTINGS)
+        self.assertIn('const val TCP_AUTO = "auto"', SETTINGS)
+        self.assertIn('const val MODE_FANOUT = "fanout"', SETTINGS)
+        self.assertIn("val rrSpreadCount: Int = 3", SETTINGS)
+        self.assertIn("val sshPort: Int = 22", SETTINGS)
+        self.assertIn('const val DEFAULT_SSH_HOST = "127.0.0.1"', SETTINGS)
+        self.assertIn("val dnsTransport: String = TRANSPORT_UDP", SETTINGS)
+        self.assertIn("val dnsAutoTune: Boolean = false", SETTINGS)
+
+    def test_no_encryption_method_field(self):
+        # These engines fix their crypto; a method selector would be dead UI.
+        self.assertNotIn("encryptionMethod", SETTINGS)
+        self.assertNotIn("cipher", SETTINGS.lower())
+
+
+class KeyContract(unittest.TestCase):
+    def test_key_rules_per_family(self):
+        block = body_of(SETTINGS, "fun isValidPublicKey(", "fun hexBytes(")
+        # 32 bytes either way: 64 hex, or base64 for Soar's Ed25519 key.
+        self.assertIn("hexBytes(k)?.size == 32", block)
+        self.assertIn("base64Bytes(k)?.size == 32", block)
+        self.assertIn("MasterDnsConfigs.isSoar(engine)", block)
+
+    def test_base64_accepts_url_safe_and_unpadded(self):
+        block = body_of(SETTINGS, "fun base64Bytes(", "fun resolverTokens(")
+        self.assertIn("replace('-', '+')", block)
+        self.assertIn("replace('_', '/')", block)
+        self.assertIn("NO_WRAP", block)
+
+
+class WiringContract(unittest.TestCase):
+    def test_payload_reaches_dnstt_and_vaydns(self):
+        dnstt = body_of(ENGINE, "private fun startDnstt(", "private fun startVaydns(")
+        vay = body_of(ENGINE, "private fun startVaydns(", "private fun startSoar(")
+        # The gap this version closes: SlipNet hardcoded maxPayload=0 for VayDNS.
+        self.assertIn("setMaxPayload(s.dnsPayloadSize.toLong())", dnstt)
+        self.assertIn("setMaxPayload(s.dnsPayloadSize.toLong())", vay)
+        self.assertIn("setMaxQnameLen", vay)
+
+    def test_soar_query_size_uses_safe_qname(self):
+        soar = body_of(ENGINE, "private fun startSoar(", "private fun soarCandidates(")
+        self.assertIn("setSafeQName(s.soarQuerySize.toLong())", soar)
+        self.assertIn("setDiscovery(s.soarDiscovery, s.soarCountry)", soar)
+        self.assertIn("setTCPMode(s.soarTcpMode)", soar)
+
+    def test_noizdns_mode_and_stealth(self):
+        dnstt = body_of(ENGINE, "private fun startDnstt(", "private fun startVaydns(")
+        self.assertIn("c.setNoizMode(true)", dnstt)
+        self.assertIn("c.setStealthMode(true)", dnstt)
+        self.assertIn("setDeviceManufacturer", dnstt)
+
+    def test_setters_precede_start(self):
+        for name in ("private fun startDnstt(", "private fun startVaydns(", "private fun startSoar("):
+            block = body_of(ENGINE, name, "\n    private fun ")
+            self.assertLess(block.index(".start()"), len(block))
+            # Every setter line must appear before the single start() call.
+            for m in re.finditer(r"c\.set\w+\(", block):
+                self.assertLess(m.start(), block.index("c.start()"))
+
+    def test_bridge_and_ssh_ports(self):
+        self.assertIn("const val BRIDGE_PORT = 10886", ENGINE)
+        self.assertIn("const val ENGINE_PORT = 10885", ENGINE)
+        self.assertIn("SlipNetEngine.BRIDGE_PORT", BRIDGE)
+        # Raw engines dial the engine port directly; Soar rides its own SOCKS5.
+        self.assertIn("if (upstreamIsSocks5) {\n                sess.setProxy(ProxySOCKS5", SSH)
+        self.assertIn('"direct-tcpip"', SSH)
+
+    def test_service_uses_the_bridge_and_its_own_mtu(self):
+        self.assertIn("SlipNetEngine.start(this, config)", SERVICE)
+        self.assertIn("SlipNetEngine.BRIDGE_PORT", SERVICE)
+        self.assertIn("config.slipnet.normalized().tunMtu", SERVICE)
+        self.assertIn("SlipNetEngine.stop()", SERVICE)
+
+    def test_status_counts_the_new_engines(self):
+        self.assertGreaterEqual(STATUS.count("SlipNetEngine.isRunning"), 2)
+
+    def test_prober_is_real_dns(self):
+        self.assertIn("DatagramPacket", PROBE)
+        self.assertIn("fun maxQnameLen", PROBE)
+        self.assertIn("fun payloadForQname", PROBE)
+
+
+class LinkContract(unittest.TestCase):
+    def test_scheme_and_layout(self):
+        self.assertIn('const val SCHEME = "slipnet://"', LINK)
+        self.assertIn('private const val VERSION = "30"', LINK)
+        self.assertIn("private const val FIELD_COUNT = 84", LINK)
+        self.assertIn("check(fields.size == FIELD_COUNT)", LINK)
+
+    def test_manifest_and_importer_accept_it(self):
+        self.assertIn('android:scheme="slipnet"', MANIFEST)
+        self.assertIn("SlipNetLink.SCHEME", CONFIGS)
+        self.assertIn("SlipNetLink.decode(text)", CONFIGS)
+
+    def test_profiles_need_no_securestore_key(self):
+        # Import must not reject a SlipNet link for lacking a SecureStore key.
+        self.assertIn("key.isEmpty() && !isSlipNet(", CONFIGS)
+        self.assertIn("if (!slipnet && key.isBlank())", SERVICE)
+        self.assertIn("if (isSlipNet(config.engine)) return SlipNetLink.encode(config)", CONFIGS)
+
+    def test_unsupported_engines_are_refused(self):
+        self.assertIn("is not supported by this build", LINK)
+
+
+class StorageContract(unittest.TestCase):
+    def test_schema_bumped_and_block_persisted(self):
+        self.assertIn("private const val SCHEMA_VERSION = 4", CONFIGS)
+        self.assertIn('put("slipnet", c.slipnet.toJson())', CONFIGS)
+        self.assertIn('slipnet = SlipNetSettings.fromJson(o.optJSONObject("slipnet"))', CONFIGS)
+
+
+class EditorContract(unittest.TestCase):
+    def test_slipnet_section_exists_and_has_no_method_selector(self):
+        self.assertIn("private fun buildSlipNetSection(", UI)
+        block = body_of(UI, "private fun buildSlipNetSection(", "private fun withCottenNumber(")
+        self.assertNotIn("masterDnsMethodLabels", block)
+
+    def test_masterdns_only_fields_hidden_for_slipnet(self):
+        self.assertIn("if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) View.GONE else View.VISIBLE", UI)
+        self.assertIn("masterDnsSlipnet = existing?.slipnet ?: SlipNetSettings.DEFAULTS", UI)
+
+    def test_dropdown_covers_all_ten_modes(self):
+        self.assertIn("MasterDnsConfigs.engines.map { MasterDnsConfigs.engineLabelFor(it) }", UI)
+
+
+class DependencyContract(unittest.TestCase):
+    def test_pinned_ssh_dependencies(self):
+        self.assertIn('com.github.mwiede:jsch:2.27.7', GRADLE)
+        self.assertIn('org.bouncycastle:bcprov-jdk18on:1.80', GRADLE)
+        self.assertNotIn('com.jcraft:jsch:', GRADLE)
+
+
+if __name__ == "__main__":
+    unittest.main()

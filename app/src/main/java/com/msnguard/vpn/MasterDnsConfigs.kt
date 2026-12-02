@@ -27,12 +27,78 @@ object MasterDnsConfigs {
     private const val KEY_PREFIX = "masterdns_key_"
     /** Schema marker written by 3.4.37+. Its absence = a pre-3.4.37 entry. */
     private const val SCHEMA_KEY = "schema"
-    /** 3 (3.4.46): entries carry an [Config.engine] and a CottenDNS block. */
-    private const val SCHEMA_VERSION = 3
+    /** 3 (3.4.46): entries carry an [Config.engine] and a CottenDNS block.
+     *  4 (3.4.51): entries also carry a SlipNet block. */
+    private const val SCHEMA_VERSION = 4
 
     const val ENGINE_STORM = "storm"
     const val ENGINE_COTTEN = "cotten"
-    val engines = listOf(ENGINE_STORM, ENGINE_COTTEN)
+
+    // 3.4.51: the SlipNet engines, one constant per engine MODE (the strings
+    // are SlipNet's own TunnelType names). NoizDNS is "sayedns", not
+    // "noizdns" — that is the name its profiles and links actually carry.
+    const val ENGINE_DNSTT = "dnstt"
+    const val ENGINE_DNSTT_SSH = "dnstt_ssh"
+    const val ENGINE_SAYEDNS = "sayedns"
+    const val ENGINE_SAYEDNS_SSH = "sayedns_ssh"
+    const val ENGINE_VAYDNS = "vaydns"
+    const val ENGINE_VAYDNS_SSH = "vaydns_ssh"
+    const val ENGINE_SOAR = "soar"
+    const val ENGINE_SOAR_SSH = "soar_ssh"
+
+    /** Every mode in dropdown order. */
+    val engines = listOf(
+        ENGINE_STORM,
+        ENGINE_COTTEN,
+        ENGINE_DNSTT,
+        ENGINE_DNSTT_SSH,
+        ENGINE_SAYEDNS,
+        ENGINE_SAYEDNS_SSH,
+        ENGINE_VAYDNS,
+        ENGINE_VAYDNS_SSH,
+        ENGINE_SOAR,
+        ENGINE_SOAR_SSH,
+    )
+
+    /** The eight SlipNet modes — the ones [SlipNetEngine] can run. */
+    val slipnetEngines = listOf(
+        ENGINE_DNSTT,
+        ENGINE_DNSTT_SSH,
+        ENGINE_SAYEDNS,
+        ENGINE_SAYEDNS_SSH,
+        ENGINE_VAYDNS,
+        ENGINE_VAYDNS_SSH,
+        ENGINE_SOAR,
+        ENGINE_SOAR_SSH,
+    )
+
+    fun isSlipNet(engine: String?): Boolean = engine in slipnetEngines
+
+    /** Soar is the only engine here that speaks SOCKS5 itself. */
+    fun isSoar(engine: String?): Boolean = engine == ENGINE_SOAR || engine == ENGINE_SOAR_SSH
+
+    fun isVaydns(engine: String?): Boolean =
+        engine == ENGINE_VAYDNS || engine == ENGINE_VAYDNS_SSH
+
+    /** The *_ssh modes take the SSH hop after the engine is up. */
+    fun isSshMode(engine: String?): Boolean = engine?.endsWith("_ssh") == true
+
+    private val SLIPNET_LABELS = mapOf(
+        ENGINE_DNSTT to "DNSTT",
+        ENGINE_DNSTT_SSH to "DNSTT+SSH",
+        ENGINE_SAYEDNS to "NoizDNS",
+        ENGINE_SAYEDNS_SSH to "NoizDNS+SSH",
+        ENGINE_VAYDNS to "VayDNS",
+        ENGINE_VAYDNS_SSH to "VayDNS+SSH",
+        ENGINE_SOAR to "Soar",
+        ENGINE_SOAR_SSH to "Soar+SSH",
+    )
+
+    /** Display name of an engine id, without needing a stored config. */
+    fun engineLabelFor(engine: String?): String {
+        SLIPNET_LABELS[engine]?.let { return Strings.t(it) }
+        return if (engine == ENGINE_COTTEN) Strings.t("CottenDNS") else Strings.t("StormDNS")
+    }
 
     /** Pinging state is not persisted; only the configs themselves are. */
     data class Config(
@@ -66,6 +132,12 @@ object MasterDnsConfigs {
         val engine: String = ENGINE_STORM,
         /** CottenDNS tuning, kept even while the engine is Storm. */
         val cotten: CottenDnsSettings = CottenDnsSettings.DEFAULTS,
+        /**
+         * 3.4.51: SlipNet tuning (all eight SlipNet modes share this block).
+         * Stored for every config, like [cotten], so switching engines never
+         * discards another engine's choices.
+         */
+        val slipnet: SlipNetSettings = SlipNetSettings.DEFAULTS,
     )
 
     private fun storage(context: Context) = context.profiled()
@@ -107,6 +179,7 @@ object MasterDnsConfigs {
                     // CottenDNS engine existed — it is a StormDNS profile.
                     engine = o.optString("engine").takeIf { it in engines } ?: ENGINE_STORM,
                     cotten = CottenDnsSettings.fromJson(o.optJSONObject("cotten")),
+                    slipnet = SlipNetSettings.fromJson(o.optJSONObject("slipnet")),
                 ))
             }
             out
@@ -129,6 +202,7 @@ object MasterDnsConfigs {
                 put("fast", c.fastMode)
                 put("engine", c.engine)
                 put("cotten", c.cotten.toJson())
+                put("slipnet", c.slipnet.toJson())
                 put(SCHEMA_KEY, SCHEMA_VERSION)
             })
         }
@@ -196,6 +270,11 @@ object MasterDnsConfigs {
                 decodePayload(text.substring(SCHEME_STORM_WHITEDNS.length), ENGINE_STORM, keyHolder)
             text.startsWith(SCHEME_COTTEN, ignoreCase = true) ->
                 decodePayload(text.substring(SCHEME_COTTEN.length), ENGINE_COTTEN, keyHolder)
+            // 3.4.51: SlipNet's own scheme. The public key travels INSIDE the
+            // profile (it is not a secret), so keyHolder stays empty and the
+            // importer must not demand a SecureStore key for it.
+            text.startsWith(SlipNetLink.SCHEME, ignoreCase = true) ->
+                SlipNetLink.decode(text)
             text.startsWith("PingNG-MasterDNS://", ignoreCase = true) ->
                 decodePingNg(text.substring("PingNG-MasterDNS://".length))
             text.startsWith("pmd://", ignoreCase = true) ->
@@ -215,6 +294,10 @@ object MasterDnsConfigs {
     private const val WHITEDNS_VERSION = 1
 
     fun encodeShareLink(config: Config, key: String): String {
+        // 3.4.51: a SlipNet profile carries its PUBLIC key inside the profile
+        // and has no SecureStore secret, so it travels in SlipNet's own
+        // slipnet:// layout instead of this JSON envelope.
+        if (isSlipNet(config.engine)) return SlipNetLink.encode(config)
         val json = JSONObject().apply {
             put("remark", config.remark)
             put("domain", config.domain)
@@ -252,8 +335,7 @@ object MasterDnsConfigs {
      * field existed has no engine and is Storm — the same fallback load()
      * already applies, so an old config never shows a wrong name.
      */
-    fun engineLabel(config: Config?): String =
-        if (config?.engine == ENGINE_COTTEN) Strings.t("CottenDNS") else Strings.t("StormDNS")
+    fun engineLabel(config: Config?): String = engineLabelFor(config?.engine ?: ENGINE_STORM)
 
     /**
      * 3.4.47: one payload, two shapes.
@@ -399,7 +481,8 @@ object MasterDnsConfigs {
     }
 
     /** The schemes [extractShareLinks] knows; the third engine's is absent. */
-    private val importSchemes = listOf(SCHEME_STORM, SCHEME_STORM_WHITEDNS, SCHEME_COTTEN)
+    private val importSchemes =
+        listOf(SCHEME_STORM, SCHEME_STORM_WHITEDNS, SCHEME_COTTEN, SlipNetLink.SCHEME)
 
     /** Punctuation that glue itself to a pasted link's tail. */
     private const val LINK_TRAILING = ".,;:!?)]}>\"'،؛؟»”’…"
@@ -462,8 +545,9 @@ object MasterDnsConfigs {
                 ?: decodeShareLink(text, holder)
                 ?: return ImportResult(0, 0)
             val key = holder.firstOrNull()?.trim().orEmpty()
-            if (key.isEmpty()) return ImportResult(0, 1)
-            putKey(context, single.id, key)
+            // SlipNet profiles carry no SecureStore key (see decodeShareLink).
+            if (key.isEmpty() && !isSlipNet(single.engine)) return ImportResult(0, 1)
+            if (key.isNotEmpty()) putKey(context, single.id, key)
             upsert(context, single)
             return ImportResult(1, 0)
         }
@@ -473,9 +557,11 @@ object MasterDnsConfigs {
             val holder = mutableListOf<String>()
             val config = decodeShareLink(link, holder)
             val key = holder.firstOrNull()?.trim().orEmpty()
-            if (config == null || key.isEmpty()) { failed++; continue }
+            if (config == null) { failed++; continue }
+            // SlipNet profiles carry their public key in the profile itself.
+            if (key.isEmpty() && !isSlipNet(config.engine)) { failed++; continue }
             // Key first: a config must never be visible without its secret.
-            putKey(context, config.id, key)
+            if (key.isNotEmpty()) putKey(context, config.id, key)
             upsert(context, config)
             added++
         }

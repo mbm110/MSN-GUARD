@@ -42,7 +42,7 @@ object TunnelStatus {
      */
     fun isActive(): Boolean = NativeCore.isRunning() || TunEngineManager.isRunningAny ||
         isProxyMode || com.msnguard.vpn.foxy.FoxyHevEngine.isRunning ||
-        LanternEngine.isSessionActive || MasterDnsEngine.isRunning
+        LanternEngine.isSessionActive || MasterDnsEngine.isRunning || SlipNetEngine.isRunning
 
     /**
      * True when the whole device is being routed through tun2socks.
@@ -53,7 +53,8 @@ object TunnelStatus {
      */
     val isWholeDeviceRouting: Boolean
         get() = TunEngineManager.isRunningAny || LanternEngine.isSessionActive ||
-            com.msnguard.vpn.foxy.FoxyHevEngine.isRunning || MasterDnsEngine.isRunning
+            com.msnguard.vpn.foxy.FoxyHevEngine.isRunning || MasterDnsEngine.isRunning ||
+            SlipNetEngine.isRunning
 
     /**
      * True while the Rust core is driving an Android TUN directly.

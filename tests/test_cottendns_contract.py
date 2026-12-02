@@ -1,10 +1,11 @@
 """Contract: CottenDNS as the second DNS engine (3.4.46).
 
 Pins the facts a regression would break silently: the engine list, the binary
-name the spawner launches, the reserved Soar exclusion, the version pins, and
-the CI workflow's pinned upstream commit.
+name the spawner launches, the Soar wiring (3.4.51 ships it as a SlipNet mode),
+the version pins, and the CI workflow's pinned upstream commit.
 """
 import pathlib
+import re
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -19,7 +20,13 @@ class CottenEngine(unittest.TestCase):
     def test_engine_list_is_storm_then_cotten(self):
         cfg = read("app/src/main/java/com/msnguard/vpn/MasterDnsConfigs.kt")
         self.assertIn('const val ENGINE_COTTEN = "cotten"', cfg)
-        self.assertIn("val engines = listOf(ENGINE_STORM, ENGINE_COTTEN)", cfg)
+        # 3.4.51 appends the eight SlipNet modes AFTER these two; the order that
+        # matters is Storm, Cotten, then the SlipNet block.
+        engines = cfg[cfg.index("val engines = listOf("):]
+        engines = engines[: engines.index(")")]
+        self.assertLess(engines.index("ENGINE_STORM"), engines.index("ENGINE_COTTEN"))
+        self.assertLess(engines.index("ENGINE_COTTEN"), engines.index("ENGINE_DNSTT"))
+        self.assertEqual(len(re.findall(r"ENGINE_[A-Z_]+", engines)), 10)
 
     def test_spawner_picks_the_cotten_binary_and_root(self):
         eng = read("app/src/main/java/com/msnguard/vpn/MasterDnsEngine.kt")
@@ -50,9 +57,13 @@ class CottenEngine(unittest.TestCase):
         ui = read("app/src/main/java/com/msnguard/vpn/MainActivity.kt")
         self.assertIn("setTextColor(ERROR_TEXT)", ui)
 
-    def test_soar_is_not_in_the_app(self):
-        for p in VPN.glob("*.kt"):
-            self.assertNotIn("soar", p.read_text(encoding="utf-8").lower(), p.name)
+    def test_soar_is_wired_through_its_own_engine_only(self):
+        # 3.4.51 reverse of this guard: Soar IS shipped now, but only as one of
+        # the eight SlipNet modes — through SlipNetEngine, in-process.
+        self.assertIn("soar.Soar.newClient", read("app/src/main/java/com/msnguard/vpn/SlipNetEngine.kt"))
+        cfg = read("app/src/main/java/com/msnguard/vpn/MasterDnsConfigs.kt")
+        self.assertIn('const val ENGINE_SOAR = "soar"', cfg)
+        self.assertIn('const val ENGINE_SOAR_SSH = "soar_ssh"', cfg)
 
     def test_range_table_matches_the_engine_bounds(self):
         ui = read("app/src/main/java/com/msnguard/vpn/MainActivity.kt")
@@ -71,8 +82,8 @@ class CottenEngine(unittest.TestCase):
 
     def test_version_is_3_4_46_everywhere(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 558", gradle)
-        self.assertIn('versionName = "3.4.50"', gradle)
+        self.assertIn("versionCode = 559", gradle)
+        self.assertIn('versionName = "3.4.51"', gradle)
 
 
 if __name__ == "__main__":

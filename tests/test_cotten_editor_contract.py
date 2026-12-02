@@ -243,8 +243,8 @@ class SevenStringKeys(unittest.TestCase):
 class Scope(unittest.TestCase):
     def test_version(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 558", gradle)
-        self.assertIn('versionName = "3.4.50"', gradle)
+        self.assertIn("versionCode = 559", gradle)
+        self.assertIn('versionName = "3.4.51"', gradle)
 
     def test_no_new_dependency(self):
         gradle = read("app/build.gradle.kts")
@@ -252,7 +252,9 @@ class Scope(unittest.TestCase):
             r"^\s*(?:implementation|api|ksp|testImplementation|androidTestImplementation)\(",
             gradle, re.M,
         )
-        self.assertEqual(len(deps), 16)
+        # 3.4.51 adds exactly two pinned dependencies: the SSH client and the
+        # BouncyCastle provider that parses its key formats.
+        self.assertEqual(len(deps), 18)
 
     def test_model_and_engine_were_not_edited_for_this(self):
         # The TOML writer and the settings model already knew these fields; the

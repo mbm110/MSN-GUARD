@@ -44,7 +44,8 @@ class MasterDnsStep2Contract(unittest.TestCase):
         self.assertIn(".establish() ?: error(", start)
         self.assertLess(start.index(".establish()"), start.index("MasterDnsEngine.start"))
         # Hev drives the TUN into the engine's SOCKS port, mapdns as resolver.
-        self.assertIn("TunEngineManager.start(this, tun!!, MasterDnsEngine.PORT, mtu = mtu)", start)
+        self.assertIn("val dnsSocksPort = if (slipnet) SlipNetEngine.BRIDGE_PORT else MasterDnsEngine.PORT", start)
+        self.assertIn("TunEngineManager.start(this, tun!!, dnsSocksPort, mtu = mtu)", start)
         self.assertIn("HevEngine.MAP_DNS_ADDRESS", start)
         # Engine stop is wired into the disconnect path (the LAST branch, in
         # stopTunnel — earlier occurrences are the proxy refusal and the start
