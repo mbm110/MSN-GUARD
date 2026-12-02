@@ -245,6 +245,119 @@ class WiringContract(unittest.TestCase):
         self.assertIn("fun payloadForQname", PROBE)
 
 
+class ResolverAuthContract(unittest.TestCase):
+    """
+    SlipNet exports resolvers as `host:port:auth` and the auth flag is NUMERIC
+    (0 or 1). A guard requiring a NON-numeric third field therefore left
+    "8.8.8.8:53:0" intact, and the engine got "[8.8.8.8:53:0]:53" — an address
+    no engine can dial, so the eight DNS engines never started from a link.
+
+    Kotlin cannot run here, so the decode rule is mirrored in Python and pinned
+    to the real sources by the assertions at the bottom of this class; the last
+    test demonstrates the old rule producing the broken string, so this file
+    fails if the guard ever comes back.
+    """
+
+    # A real v30 record: 84 pipe fields, the resolver list in field 4 exactly as
+    # SlipNet writes it. Field 70 is SlipNet's "reserved empty" slot, so the
+    # empty fields are meaningful, not sloppy.
+    LINK = (
+        "slipnet://MzB8ZG5zdHR8YXV0aDAgcmVzb2x2ZXJzfHQuZXhhbXBsZS5jb218OC44LjguODo1Mzow"
+        "LDEuMS4xLjE6NTM6MHx8fHx8fHwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAw"
+        "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwfHx8fHx8fHx8fHx1ZHB8fHx8fHx8fHx8fHx8fHx8"
+        "fHx8fHx8fHx8fHx8fHx8fHx8fHx8fGZhbm91dHwzfHx8fHx8fHx8MXx8fHx8fHx8fDB8fGF1dG98"
+        "c29hcnw="
+    )
+
+    @staticmethod
+    def tokens(text):
+        import re as _re
+        return [x for x in _re.split(r"[,\s]+", text.strip()) if x]
+
+    @staticmethod
+    def split(host_port, keep_numeric_auth=False):
+        """Mirror of splitHostPort in SlipNetLink.kt / SlipNetEngine.kt."""
+        if host_port.startswith("["):
+            close = host_port.index("]")
+            rest = host_port[close + 1:].lstrip(":")
+            return host_port[1:close], (int(rest.split(":")[0]) if rest.split(":")[0] else None)
+        parts = host_port.split(":")
+        n = len(parts)
+        if n == 2:
+            return parts[0], (int(parts[1]) if parts[1] else None)
+        if n == 3:
+            if keep_numeric_auth and parts[2].lstrip("-").isdigit():
+                return host_port, None          # the OLD, broken guard
+            return parts[0], (int(parts[1]) if parts[1] else None)
+        if n > 1:
+            return host_port, None              # bare IPv6 literal
+        return host_port, None
+
+    @staticmethod
+    def host_port(ip, port):
+        return "[%s]:%d" % (ip, port) if ":" in ip else "%s:%d" % (ip, port)
+
+    @classmethod
+    def resolvers(cls, field, keep_numeric_auth=False):
+        out = []
+        for tok in cls.tokens(field):
+            host, port = cls.split(tok, keep_numeric_auth)
+            out.append(host if port is None else cls.host_port(host, port))
+        return out
+
+    @classmethod
+    def dns_addr(cls, addrs):
+        """Mirror of dnsAddress() for the default udp transport."""
+        def with_default(a):
+            if a.startswith("["):
+                return a if a[a.index("]") + 1:].startswith(":") else cls.host_port(a[1:a.index("]")], 53)
+            return a if a.count(":") == 1 else cls.host_port(a, 53)
+        return ",".join(with_default(a) for a in addrs)
+
+    def decoded_fields(self):
+        import base64
+        payload = self.LINK[len("slipnet://"):]
+        return base64.b64decode(payload).decode("utf-8").split("|")
+
+    def test_real_link_decodes_with_clean_resolvers(self):
+        fields = self.decoded_fields()
+        self.assertEqual(len(fields), 84)
+        self.assertEqual(fields[1], "dnstt")
+        self.assertEqual(fields[3], "t.example.com")
+        self.assertEqual(fields[4], "8.8.8.8:53:0,1.1.1.1:53:0")
+        # 64 hex is the DNSTT-family key rule; the link must carry one.
+        self.assertEqual(len(fields[11]), 64)
+
+    def test_auth_digit_is_dropped_not_kept(self):
+        fields = self.decoded_fields()
+        self.assertEqual(self.resolvers(fields[4]), ["8.8.8.8:53", "1.1.1.1:53"])
+        self.assertEqual(self.dns_addr(self.resolvers(fields[4])), "8.8.8.8:53,1.1.1.1:53")
+
+    def test_old_guard_would_produce_an_undialable_address(self):
+        """The regression this class exists for — must never match the code."""
+        fields = self.decoded_fields()
+        broken = self.resolvers(fields[4], keep_numeric_auth=True)
+        self.assertEqual(broken, ["8.8.8.8:53:0", "1.1.1.1:53:0"])
+        self.assertEqual(self.dns_addr(broken), "[8.8.8.8:53:0]:53,[1.1.1.1:53:0]:53")
+        self.assertNotEqual(self.resolvers(fields[4]), broken)
+
+    def test_both_sources_drop_numeric_auth(self):
+        # Pins the mirror above to the actual Kotlin: the non-numeric guard is
+        # gone from BOTH files, and a 3-part token is split unconditionally.
+        for name, src in (("SlipNetLink.kt", LINK), ("SlipNetEngine.kt", ENGINE)):
+            self.assertNotIn("parts[2].toIntOrNull() == null", src, name)
+            block = body_of(src, "private fun splitHostPort(", "\n    }")
+            self.assertIn("parts.size == 3 ->", block, name)
+
+    def test_three_part_token_is_not_a_bare_ipv6(self):
+        # The split must keep the host/port pair, not fall through to the
+        # "bare IPv6 literal" branch that returns the token untouched.
+        block = body_of(ENGINE, "private fun splitHostPort(", "\n    }")
+        three = block.index("parts.size == 3 ->")
+        ipv6 = block.index("parts.size > 1 ->")
+        self.assertLess(three, ipv6)
+
+
 class LinkContract(unittest.TestCase):
     def test_scheme_and_layout(self):
         self.assertIn('const val SCHEME = "slipnet://"', LINK)

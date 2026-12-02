@@ -316,10 +316,11 @@ object SlipNetEngine {
         val parts = token.split(':')
         return when {
             parts.size == 2 -> parts[0] to parts[1].toIntOrNull()
-            // host:port:auth — the third field is Dante's per-resolver auth,
-            // which this app carries globally in socksUsername/socksPassword.
-            parts.size == 3 && parts[2].toIntOrNull() == null ->
-                parts[0] to parts[1].toIntOrNull()
+            // `host:port:auth` — auth is NUMERIC in SlipNet's export (0 or 1),
+            // so it must be dropped here, not treated as a marker that the
+            // token is something else. Leaving it attached produced
+            // "[8.8.8.8:53:0]:53", which the engine cannot dial.
+            parts.size == 3 -> parts[0] to parts[1].toIntOrNull()
             parts.size > 1 -> token to null // bare IPv6 literal
             else -> token to null
         }

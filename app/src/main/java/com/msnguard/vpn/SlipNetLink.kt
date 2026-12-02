@@ -276,7 +276,13 @@ object SlipNetLink {
         val parts = token.split(':')
         return when {
             parts.size == 2 -> parts[0] to parts[1].toIntOrNull()
-            parts.size == 3 && parts[2].toIntOrNull() == null -> parts[0] to parts[1].toIntOrNull()
+            // SlipNet's resolver list is `host:port:auth`, and auth is NUMERIC
+            // (0 or 1). Requiring a non-numeric third field here left
+            // "8.8.8.8:53:0" whole, which then went to the engine as
+            // "[8.8.8.8:53:0]:53" — an address no engine can dial. The auth
+            // flag is per-resolver in SlipNet and carried globally here in
+            // socksUsername/socksPassword, so it is dropped, not parsed.
+            parts.size == 3 -> parts[0] to parts[1].toIntOrNull()
             parts.size > 1 -> token to null // bare IPv6
             else -> token to null
         }
