@@ -881,6 +881,19 @@ class MainActivity : Activity() {
         // the whole first frame is built (see onCreate's ordering) so the DNS
         // page, when remembered, covers the console only after it rendered.
         restoreHomeTab()
+        // 3.4.47: the app was opened BY a share link. Posted, so the DNS page
+        // exists before the import asks to show it; only on a cold start, since
+        // onNewIntent owns every later one.
+        if (savedInstanceState == null && intent?.data != null) {
+            mainRoot.post { handleShareLinkIntent(intent) }
+        }
+    }
+
+    /** 3.4.47: a share link tapped while the app is already open. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.data != null) mainRoot.post { handleShareLinkIntent(intent) }
     }
 
     override fun onStart() {
@@ -3590,7 +3603,7 @@ class MainActivity : Activity() {
         return popup
     }
 
-    /** Reads a share link from the clipboard; any of the three families. */
+    /** Reads a share link — or several, inside a text — from the clipboard. */
     private fun pasteMasterDnsLink() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
@@ -3598,17 +3611,41 @@ class MainActivity : Activity() {
             toastShort(Strings.t("Clipboard is empty"))
             return
         }
-        val keyHolder = mutableListOf<String>()
-        val config = MasterDnsConfigs.decodeShareLink(text)
-            ?: MasterDnsConfigs.parsePingNgJson(text, keyHolder)
-        if (config == null) {
+        importMasterDnsLinks(text, openPage = false)
+    }
+
+    /**
+     * 3.4.47: the one import path for the clipboard and for a tapped link.
+     *
+     * Every valid link adds its own config AND its key; a link that carries no
+     * key is refused instead of leaving a config that cannot connect. Nothing
+     * connects by itself — a deep link only opens the DNS page, so the user
+     * still presses the button.
+     */
+    private fun importMasterDnsLinks(text: String, openPage: Boolean) {
+        val result = MasterDnsConfigs.importShareLinks(this, text)
+        if (!result.found) {
             toastShort(Strings.t("Not a MasterDNS share link"))
             return
         }
-        MasterDnsConfigs.upsert(this, config)
-        if (keyHolder.isNotEmpty()) MasterDnsConfigs.putKey(this, config.id, keyHolder.first())
-        rebuildMasterDnsCards()
-        toastShort(Strings.t("Config added"))
+        if (result.added > 0) {
+            rebuildMasterDnsCards()
+            if (openPage) showHomeTab(dns = true)
+        }
+        when {
+            result.added > 0 && result.failed > 0 ->
+                toastShort(Strings.tf("%d configs added, %d links were invalid", result.added, result.failed))
+            result.added > 1 -> toastShort(Strings.tf("%d configs added", result.added))
+            result.added == 1 -> toastShort(Strings.t("Config added"))
+            else -> toastShort(Strings.t("Invalid share link"))
+        }
+    }
+
+    /** A tapped masterdns:// / stormdns:// / cottendns:// link. */
+    private fun handleShareLinkIntent(intent: Intent?) {
+        val shared = intent?.data?.toString()?.trim().orEmpty()
+        if (shared.isEmpty()) return
+        importMasterDnsLinks(shared, openPage = true)
     }
 
     /** SAF picker for a resolver-list TXT; fills a new config's resolvers. */

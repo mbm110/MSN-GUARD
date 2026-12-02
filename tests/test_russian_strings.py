@@ -25,7 +25,7 @@ class RussianStringsContract(unittest.TestCase):
         # validation and connection-test keys. "DNS" predates the pill. The
         # count pins accidental deletions, not additions — new strings only
         # ever ADD.
-        self.assertEqual(len(keys), 1015)
+        self.assertEqual(len(keys), 1018)
 
     def test_placeholders_and_russian_copy(self):
         for key, value in RUSSIAN_ROWS:

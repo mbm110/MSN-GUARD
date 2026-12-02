@@ -58,6 +58,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:theme="@style/Theme.MsnGuard.Starting">
@@ -67,6 +68,20 @@
                 <!-- Upstream v0.8.0 gain: Android TV / leanback launcher support.
                      Harmless on phones, and there is no reason to drop it. -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <!--
+              3.4.47: a share link tapped in Telegram/WhatsApp/a browser. Three
+              schemes, no host restriction; singleTop above makes a tap while
+              the app is open arrive as onNewIntent instead of a second copy.
+              No fourth scheme: this app ships two engines.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="masterdns" />
+                <data android:scheme="stormdns" />
+                <data android:scheme="cottendns" />
             </intent-filter>
             <!--
               Long-pressing the Quick Settings tile lands here.

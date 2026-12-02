@@ -181,15 +181,23 @@ object MasterDnsConfigs {
     // The decode is best-effort and never throws: an unrecognized or malformed
     // link returns null and the UI asks for manual entry.
 
-    fun decodeShareLink(link: String): Config? {
+    fun decodeShareLink(
+        link: String,
+        keyHolder: MutableList<String> = mutableListOf(),
+    ): Config? {
         val text = link.trim()
         return when {
             text.startsWith(SCHEME_STORM, ignoreCase = true) ->
-                decodePlain(text.removePrefix(SCHEME_STORM))
+                decodePayload(text.substring(SCHEME_STORM.length), ENGINE_STORM, keyHolder)
+            // 3.4.47: WhiteDNS emits "stormdns://" for its Storm profiles. It is
+            // INPUT ONLY — our own Storm export stays masterdns:// so links
+            // already pasted around keep working.
+            text.startsWith(SCHEME_STORM_WHITEDNS, ignoreCase = true) ->
+                decodePayload(text.substring(SCHEME_STORM_WHITEDNS.length), ENGINE_STORM, keyHolder)
             text.startsWith(SCHEME_COTTEN, ignoreCase = true) ->
-                decodePlain(text.removePrefix(SCHEME_COTTEN))
+                decodePayload(text.substring(SCHEME_COTTEN.length), ENGINE_COTTEN, keyHolder)
             text.startsWith("PingNG-MasterDNS://", ignoreCase = true) ->
-                decodePingNg(text.removePrefix("PingNG-MasterDNS://"))
+                decodePingNg(text.substring("PingNG-MasterDNS://".length))
             text.startsWith("pmd://", ignoreCase = true) ->
                 decodePingNg(text.substringAfter("pmd://").substringAfter('/').substringAfter('?').trimStart('d', '='))
             else -> null
@@ -199,6 +207,12 @@ object MasterDnsConfigs {
     /** Scheme a share link carries: Storm keeps masterdns://, Cotten is cottendns://. */
     const val SCHEME_STORM = "masterdns://"
     const val SCHEME_COTTEN = "cottendns://"
+    /** WhiteDNS's Storm scheme. Read-only for us; never emitted by this app. */
+    const val SCHEME_STORM_WHITEDNS = "stormdns://"
+
+    /** WhiteDNS profile envelope (3.4.47). */
+    private const val WHITEDNS_SCHEMA = "whitedns.profile"
+    private const val WHITEDNS_VERSION = 1
 
     fun encodeShareLink(config: Config, key: String): String {
         val json = JSONObject().apply {
@@ -210,6 +224,11 @@ object MasterDnsConfigs {
             // to travel or the recipient would silently land on the default.
             put("source", config.resolverSource)
             put("key", key)
+            // 3.4.47: Fast and the Advance overrides are part of the profile; a
+            // link that dropped them produced a config that behaved differently
+            // from the one it was copied from.
+            put("fast", config.fastMode)
+            if (config.advanced.isNotBlank()) put("advanced", config.advanced)
             // 3.4.46: the engine and its settings travel with the profile. A
             // Storm link omits the block, so an older app reads it unchanged.
             if (config.engine == ENGINE_COTTEN) {
@@ -224,14 +243,48 @@ object MasterDnsConfigs {
         return (if (config.engine == ENGINE_COTTEN) SCHEME_COTTEN else SCHEME_STORM) + b64
     }
 
-    private fun decodePlain(payload: String): Config? = try {
-        val json = JSONObject(String(
-            android.util.Base64.decode(payload, android.util.Base64.URL_SAFE),
-            Charsets.UTF_8,
-        ))
+    /**
+     * 3.4.47: one payload, two shapes.
+     *
+     * Our own flat object is {remark, domain, method, resolvers, source, key}
+     * (+ engine/cotten, + fast/advanced). WhiteDNS wraps the same facts in a
+     * schema'd envelope — {"schema","version","profile":{name,server,…}} — so
+     * the presence of "schema"/"profile" picks the reader. Both are
+     * base64url; a fragment or query is not part of the payload.
+     */
+    private fun decodePayload(payload: String, engine: String, keyHolder: MutableList<String>): Config? {
+        val clean = payload.trim().substringBefore('#').substringBefore('?').trim()
+        if (clean.isEmpty()) return null
+        val json = try {
+            JSONObject(String(decodeBase64(clean), Charsets.UTF_8))
+        } catch (_: Exception) { return null }
+        return if (json.has("schema") || json.has("profile")) {
+            decodeWhiteDns(json, engine, keyHolder)
+        } else {
+            decodePlain(json, engine, keyHolder)
+        }
+    }
+
+    /** URL-safe first (what both apps write), standard alphabet second. */
+    private fun decodeBase64(payload: String): ByteArray {
+        val padded = payload.padEnd(payload.length + ((4 - payload.length % 4) % 4), '=')
+        return try {
+            android.util.Base64.decode(padded, android.util.Base64.URL_SAFE)
+        } catch (_: Exception) {
+            android.util.Base64.decode(padded, android.util.Base64.DEFAULT)
+        }
+    }
+
+    private fun decodePlain(json: JSONObject, engine: String, keyHolder: MutableList<String>): Config? {
         val domain = json.optString("domain").trim()
         if (domain.isEmpty()) return null
-        Config(
+        // 3.4.47: the key used to be dropped here, so a pasted config existed
+        // with nothing in SecureStore and could never connect. A link without
+        // a key is not a config.
+        val key = json.optString("key").trim()
+        if (key.isEmpty()) return null
+        keyHolder.add(key)
+        return Config(
             id = java.util.UUID.randomUUID().toString(),
             remark = json.optString("remark").ifBlank { "MasterDNS" },
             domain = domain,
@@ -241,12 +294,181 @@ object MasterDnsConfigs {
                 json.optString("source").takeIf { it.isNotBlank() },
                 json.optString("resolvers"),
             ),
-            advanced = "",
-            fastMode = json.optBoolean("fast", false),
-            engine = json.optString("engine").takeIf { it in engines } ?: ENGINE_STORM,
+            // 3.4.47: the same gate the editor's Save runs, so a link can never
+            // smuggle a reserved identity key into the engine's TOML.
+            advanced = MasterDnsEngine.filterReserved(json.optString("advanced")),
+            // 3.4.47: a link written before "fast" existed means fast ON — the
+            // migration rule stored entries already follow.
+            fastMode = if (json.has("fast")) json.optBoolean("fast", true) else true,
+            engine = engine,
             cotten = CottenDnsSettings.fromJson(json.optJSONObject("cotten")),
         )
-    } catch (_: Exception) { null }
+    }
+
+    /**
+     * 3.4.47: WhiteDNS's envelope.
+     *
+     * schema must be exactly "whitedns.profile" and version exactly 1; a
+     * payload that carries its own resolver array belongs to the engine this
+     * app does not ship and is refused, as is anything the engine would choke
+     * on. WhiteDNS sends no resolver list for Storm/Cotten, so the built-in
+     * source is the answer and the text stays empty.
+     */
+    private fun decodeWhiteDns(root: JSONObject, engine: String, keyHolder: MutableList<String>): Config? {
+        if (root.optString("schema") != WHITEDNS_SCHEMA) return null
+        val version = if (!root.has("version") || root.isNull("version")) {
+            WHITEDNS_VERSION
+        } else {
+            intOrNull(root.opt("version")) ?: return null
+        }
+        if (version != WHITEDNS_VERSION) return null
+        val profile = root.optJSONObject("profile") ?: return null
+        // A WhiteDNS payload that carries its own resolver array belongs to
+        // the engine this app does not ship; ours never has one.
+        if (profile.has("resolvers")) return null
+        val server = profile.optJSONObject("server") ?: return null
+        val domain = server.optString("domain").trim().trimEnd('.')
+        if (domain.isEmpty()) return null
+        if (domain.any { it.isWhitespace() || it == '"' || it == '\\' }) return null
+        val key = server.optString("encryption_key").trim()
+        if (key.isEmpty()) return null
+        val method = intOrNull(server.opt("encryption_method")) ?: return null
+        if (method !in 0..5) return null
+        val cotten = if (engine == ENGINE_COTTEN) {
+            whiteDnsCotten(profile) ?: return null
+        } else {
+            CottenDnsSettings.DEFAULTS
+        }
+        keyHolder.add(key)
+        return Config(
+            id = java.util.UUID.randomUUID().toString(),
+            remark = profile.optString("name").trim().ifBlank { "MasterDNS" },
+            domain = domain,
+            method = method,
+            resolvers = "",
+            resolverSource = MasterDnsResolvers.DEFAULT_SOURCE,
+            advanced = "",
+            fastMode = true,
+            engine = engine,
+            cotten = cotten,
+        )
+    }
+
+    /**
+     * 3.4.47: WhiteDNS's Cotten block, mapped onto ours.
+     *
+     * Two differences only: (1) the max options travel under
+     * "cottenMaxOptions" there and "max" here — both names are accepted; (2)
+     * the two resolver ports are STRINGS there, so they are parsed explicitly
+     * instead of letting optInt turn "853" into a default. A non-numeric or
+     * out-of-range port is a malformed link, not a silent default.
+     */
+    private fun whiteDnsCotten(profile: JSONObject): CottenDnsSettings? {
+        val src = profile.optJSONObject("cottenSettings")
+            ?: profile.optJSONObject("cotten")
+            ?: return CottenDnsSettings.DEFAULTS
+        val out = JSONObject(src.toString())
+        val max = src.optJSONObject("cottenMaxOptions") ?: src.optJSONObject("max")
+        out.remove("cottenMaxOptions")
+        if (max != null) out.put("max", max) else out.remove("max")
+        for (name in arrayOf("resolverDoTPort", "resolverDoHPort")) {
+            if (!src.has(name) || src.isNull(name)) { out.remove(name); continue }
+            val port = intOrNull(src.opt(name)) ?: return null
+            if (port !in 1..65535) return null
+            out.put(name, port)
+        }
+        return CottenDnsSettings.fromJson(out)
+    }
+
+    private fun intOrNull(value: Any?): Int? = when (value) {
+        is Number -> value.toInt()
+        is String -> value.trim().toIntOrNull()
+        else -> null
+    }
+
+    /** The schemes [extractShareLinks] knows; the third engine's is absent. */
+    private val importSchemes = listOf(SCHEME_STORM, SCHEME_STORM_WHITEDNS, SCHEME_COTTEN)
+
+    /** Punctuation that glue itself to a pasted link's tail. */
+    private const val LINK_TRAILING = ".,;:!?)]}>\"'،؛؟»”’…"
+
+    /**
+     * 3.4.47: pull EVERY share link out of a pasted blob.
+     *
+     * A link runs to the first whitespace, quote or bracket; '#'/'?' and
+     * everything after them is dropped (WhiteDNS appends a fragment), and
+     * punctuation stuck to the end ("…://x." or a trailing comma) is trimmed.
+     * A link glued to a word is not a link. Identical duplicates collapse, so
+     * pasting the same link twice does not make two configs.
+     */
+    fun extractShareLinks(text: String): List<String> {
+        val lower = text.lowercase()
+        val out = mutableListOf<String>()
+        var cursor = 0
+        while (cursor < text.length) {
+            var at = -1
+            var scheme = ""
+            for (candidate in importSchemes) {
+                val found = lower.indexOf(candidate, cursor)
+                if (found >= 0 && (at < 0 || found < at)) { at = found; scheme = candidate }
+            }
+            if (at < 0) break
+            if (at > 0 && (text[at - 1].isLetterOrDigit() || text[at - 1] == '_' || text[at - 1] == '-')) {
+                cursor = at + scheme.length
+                continue
+            }
+            var end = at + scheme.length
+            while (end < text.length && !text[end].isWhitespace() && text[end] !in "\"'<>()[]{}") end++
+            var link = text.substring(at, end).substringBefore('#').substringBefore('?')
+            link = link.trimEnd { it in LINK_TRAILING }
+            if (link.length > scheme.length + 8) out.add(link)
+            cursor = if (end > at + scheme.length) end else at + scheme.length
+        }
+        return out.distinct()
+    }
+
+    /** Outcome of one paste/deep-link import. */
+    data class ImportResult(val added: Int, val failed: Int) {
+        /** True when the text held at least one link of ours. */
+        val found: Boolean get() = added + failed > 0
+    }
+
+    /**
+     * 3.4.47: the single entry point both the clipboard and a deep link use.
+     *
+     * Every link becomes its own NEW config — ids are fresh, nothing is
+     * overwritten. A link whose key is missing is refused rather than turned
+     * into a config that cannot connect. When the text carries none of the
+     * three schemes the old single-link path still runs, so PingNG's pmd:// and
+     * PingNG-MasterDNS:// links behave exactly as before.
+     */
+    fun importShareLinks(context: Context, text: String): ImportResult {
+        val links = extractShareLinks(text)
+        if (links.isEmpty()) {
+            val holder = mutableListOf<String>()
+            val single = parsePingNgJson(text, holder)
+                ?: decodeShareLink(text, holder)
+                ?: return ImportResult(0, 0)
+            val key = holder.firstOrNull()?.trim().orEmpty()
+            if (key.isEmpty()) return ImportResult(0, 1)
+            putKey(context, single.id, key)
+            upsert(context, single)
+            return ImportResult(1, 0)
+        }
+        var added = 0
+        var failed = 0
+        for (link in links) {
+            val holder = mutableListOf<String>()
+            val config = decodeShareLink(link, holder)
+            val key = holder.firstOrNull()?.trim().orEmpty()
+            if (config == null || key.isEmpty()) { failed++; continue }
+            // Key first: a config must never be visible without its secret.
+            putKey(context, config.id, key)
+            upsert(context, config)
+            added++
+        }
+        return ImportResult(added, failed)
+    }
 
     /**
      * PingNG's payload is a POSITIONAL JSON array; we accept both the positional

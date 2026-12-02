@@ -951,6 +951,13 @@ object Strings {
         "A short label for this config" to Triple("A short label for this config", "یک برچسب کوتاه برای این کانفیگ", "此配置的简短标签"),
         "Clipboard is empty" to Triple("Clipboard is empty", "کلیپ‌بورد خالی است", "剪贴板为空"),
         "Config added" to Triple("Config added", "کانفیگ اضافه شد", "配置已添加"),
+        "%d configs added" to Triple("%d configs added", "%d کانفیگ اضافه شد", "已添加 %d 个配置"),
+        "%d configs added, %d links were invalid" to Triple(
+            "%d configs added, %d links were invalid",
+            "%d کانفیگ اضافه شد، %d لینک نامعتبر بود",
+            "已添加 %d 个配置，%d 个链接无效",
+        ),
+        "Invalid share link" to Triple("Invalid share link", "لینک اشتراک نامعتبر است", "分享链接无效"),
         "Edit config" to Triple("Edit config", "ویرایش کانفیگ", "编辑配置"),
         "Enter at least one resolver" to Triple("Enter at least one resolver", "حداقل یک ریزالور وارد کن", "至少输入一个解析器"),
         "Import resolvers from a TXT file" to Triple("Import resolvers from a TXT file", "ورود ریزالورها از فایل TXT", "从 TXT 文件导入解析器"),
