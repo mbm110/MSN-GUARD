@@ -202,7 +202,7 @@ object MasterDnsEngine {
         }
         val configFile = File(root, "client_config.toml").apply { writeText(toml) }
 
-        record("Starting engine: ${if (isCotten) "CottenDNS" else "StormDNS"}, domain=${config.domain}, method=${config.method}")
+        record("Starting engine: ${MasterDnsConfigs.engineLabelFor(engine)}, domain=${config.domain}, method=${config.method}")
 
         val proc = ProcessBuilder(
             binary.absolutePath,

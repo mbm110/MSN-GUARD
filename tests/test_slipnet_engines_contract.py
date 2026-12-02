@@ -397,7 +397,8 @@ class EditorContract(unittest.TestCase):
         self.assertIn("if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) View.GONE else View.VISIBLE", UI)
         self.assertIn("masterDnsSlipnet = existing?.slipnet ?: SlipNetSettings.DEFAULTS", UI)
 
-    def test_dropdown_covers_all_ten_modes(self):
+    def test_dropdown_covers_all_eleven_rows(self):
+        # Ten engine ids plus the MasterDNS alias of StormDNS.
         self.assertIn("MasterDnsConfigs.engines.map { MasterDnsConfigs.engineLabelFor(it) }", UI)
 
 

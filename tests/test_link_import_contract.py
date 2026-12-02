@@ -45,9 +45,13 @@ class SchemeRouting(unittest.TestCase):
         )
 
     def test_masterdns_and_cottendns_pick_their_engine(self):
+        # 3.4.51: masterdns:// yields the MasterDNS alias — the same client as
+        # StormDNS, and the name the link itself carries. StormDNS never emits
+        # anything else, so re-importing a Storm export reads "MasterDNS".
         self.assertIn(
-            "decodePayload(text.substring(SCHEME_STORM.length), ENGINE_STORM, keyHolder)", CFG
+            "decodePayload(text.substring(SCHEME_STORM.length), ENGINE_MASTERDNS, keyHolder)", CFG
         )
+        self.assertIn("const val ENGINE_MASTERDNS = \"masterdns\"", CFG)
         self.assertIn(
             "decodePayload(text.substring(SCHEME_COTTEN.length), ENGINE_COTTEN, keyHolder)", CFG
         )
@@ -246,7 +250,7 @@ class Strings(unittest.TestCase):
 
     def test_russian_pin_tracks_the_table(self):
         pin = read("tests/test_russian_strings.py")
-        self.assertIn("self.assertEqual(len(keys), 1019)", pin)
+        self.assertIn("self.assertEqual(len(keys), 1020)", pin)
 
 
 class VersionPins(unittest.TestCase):

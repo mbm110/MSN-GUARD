@@ -23,10 +23,14 @@ class CottenEngine(unittest.TestCase):
         # 3.4.51 appends the eight SlipNet modes AFTER these two; the order that
         # matters is Storm, Cotten, then the SlipNet block.
         engines = cfg[cfg.index("val engines = listOf("):]
-        engines = engines[: engines.index(")")]
+        engines = engines[engines.index("(") + 1: engines.index(")")]
+        # 3.4.51: 11 rows — ENGINE_MASTERDNS leads as an ALIAS of StormDNS
+        # (same client), then Storm itself, so old configs keep their label.
+        self.assertTrue(engines.strip().startswith("ENGINE_MASTERDNS,"))
+        self.assertLess(engines.index("ENGINE_MASTERDNS"), engines.index("ENGINE_STORM"))
         self.assertLess(engines.index("ENGINE_STORM"), engines.index("ENGINE_COTTEN"))
         self.assertLess(engines.index("ENGINE_COTTEN"), engines.index("ENGINE_DNSTT"))
-        self.assertEqual(len(re.findall(r"ENGINE_[A-Z_]+", engines)), 10)
+        self.assertEqual(len(re.findall(r"ENGINE_[A-Z_]+", engines)), 11)
 
     def test_spawner_picks_the_cotten_binary_and_root(self):
         eng = read("app/src/main/java/com/msnguard/vpn/MasterDnsEngine.kt")

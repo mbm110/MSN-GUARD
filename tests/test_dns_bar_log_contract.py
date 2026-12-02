@@ -190,19 +190,37 @@ class EngineTag(unittest.TestCase):
         # engine defaults to Storm at load(), and the null case falls through too.
         self.assertIn("ENGINE_STORM", CFG)
         self.assertIn("engineLabelFor(config?.engine ?: ENGINE_STORM)", CFG)
-        self.assertIn("if (engine == ENGINE_COTTEN) Strings.t(\"CottenDNS\") else Strings.t(\"StormDNS\")", CFG)
+        # 3.4.51: the label became a three-branch when() so the MasterDNS alias
+        # can carry its own name; the null/Storm fallthrough is the last arm.
+        self.assertIn('ENGINE_COTTEN -> Strings.t("CottenDNS")', CFG)
+        self.assertIn('ENGINE_MASTERDNS -> Strings.t("MasterDNS")', CFG)
+        self.assertIn('else -> Strings.t("StormDNS")', CFG)
 
     def test_family_name_is_still_used_for_the_family(self):
         self.assertIn('Strings.t("No MasterDNS configs yet — add your server\'s domain and key")', UI)
         self.assertIn('Strings.t("Select a MasterDNS config first")', UI)
 
     def label(self, engine):
-        return "CottenDNS" if engine == "cotten" else "StormDNS"
+        # Mirror of engineLabelFor: the MasterDNS alias resolves to its own name
+        # while StormDNS keeps hers, even though both run the same client.
+        if engine == "cotten":
+            return "CottenDNS"
+        if engine == "masterdns":
+            return "MasterDNS"
+        return "StormDNS"
 
     def test_label_table(self):
         self.assertEqual(self.label("storm"), "StormDNS")
+        self.assertEqual(self.label("masterdns"), "MasterDNS")
         self.assertEqual(self.label("cotten"), "CottenDNS")
         self.assertEqual(self.label(None), "StormDNS")  # pre-engine config
+
+    def test_masterdns_alias_is_the_same_client(self):
+        """The alias must not become a second engine implementation."""
+        self.assertIn("fun isStorm(engine: String?): Boolean =", CFG)
+        self.assertIn("engine == ENGINE_STORM || engine == ENGINE_MASTERDNS", CFG)
+        self.assertIn('ENGINE_COTTEN -> Strings.t("CottenDNS")', CFG)
+        self.assertIn('ENGINE_MASTERDNS -> Strings.t("MasterDNS")', CFG)
 
 
 class TransportLabel(unittest.TestCase):
@@ -365,7 +383,7 @@ class Strings(unittest.TestCase):
         self.assertIn('"Starting the %s engine…" to "', RU)
 
     def test_russian_pin_tracks_the_table(self):
-        self.assertIn("len(keys), 1019", read("tests/test_russian_strings.py"))
+        self.assertIn("len(keys), 1020", read("tests/test_russian_strings.py"))
 
 
 class VersionPins(unittest.TestCase):

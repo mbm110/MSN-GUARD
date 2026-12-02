@@ -1041,6 +1041,7 @@ object Strings {
         "Saved" to Triple("Saved", "ذخیره شد", "已保存"),
         "DNS engine" to Triple("DNS engine", "موتور DNS", "DNS 引擎"),
         "StormDNS" to Triple("StormDNS", "StormDNS", "StormDNS"),
+        "MasterDNS" to Triple("MasterDNS", "MasterDNS", "MasterDNS"),
         "CottenDNS" to Triple("CottenDNS", "CottenDNS", "CottenDNS"),
         "CottenDNS mode" to Triple("CottenDNS mode", "حالت CottenDNS", "CottenDNS 模式"),
         "Legacy" to Triple("Legacy", "سازگار قدیمی", "传统"),

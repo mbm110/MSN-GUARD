@@ -32,6 +32,14 @@ object MasterDnsConfigs {
     private const val SCHEMA_VERSION = 4
 
     const val ENGINE_STORM = "storm"
+
+    // 3.4.51: "MasterDNS" is not a separate engine. It is the SAME client as
+    // StormDNS — same binary, same config, same connection — offered under the
+    // name most profiles are known by. An alias, so nothing downstream can
+    // drift: every StormDNS branch treats it identically via [isStorm], and
+    // both ids export to the same `masterdns://` link.
+    const val ENGINE_MASTERDNS = "masterdns"
+
     const val ENGINE_COTTEN = "cotten"
 
     // 3.4.51: the SlipNet engines, one constant per engine MODE (the strings
@@ -46,8 +54,15 @@ object MasterDnsConfigs {
     const val ENGINE_SOAR = "soar"
     const val ENGINE_SOAR_SSH = "soar_ssh"
 
-    /** Every mode in dropdown order. */
+    /**
+     * Every mode in dropdown order.
+     *
+     * [ENGINE_MASTERDNS] comes first because it is the name users look for, and
+     * it is the same client as [ENGINE_STORM] — see [isStorm]. StormDNS keeps
+     * its own row so existing configs keep reading "StormDNS".
+     */
     val engines = listOf(
+        ENGINE_MASTERDNS,
         ENGINE_STORM,
         ENGINE_COTTEN,
         ENGINE_DNSTT,
@@ -74,6 +89,15 @@ object MasterDnsConfigs {
 
     fun isSlipNet(engine: String?): Boolean = engine != null && engine in slipnetEngines
 
+    /**
+     * MasterDNS and StormDNS are ONE engine: same libstormdns.so client, same
+     * config, same connection. Every branch that means "the StormDNS client"
+     * must ask this, never compare against [ENGINE_STORM] alone — otherwise a
+     * MasterDNS profile would fall through to a different engine's path.
+     */
+    fun isStorm(engine: String?): Boolean =
+        engine == ENGINE_STORM || engine == ENGINE_MASTERDNS
+
     /** Soar is the only engine here that speaks SOCKS5 itself. */
     fun isSoar(engine: String?): Boolean = engine == ENGINE_SOAR || engine == ENGINE_SOAR_SSH
 
@@ -97,7 +121,11 @@ object MasterDnsConfigs {
     /** Display name of an engine id, without needing a stored config. */
     fun engineLabelFor(engine: String?): String {
         SLIPNET_LABELS[engine]?.let { return Strings.t(it) }
-        return if (engine == ENGINE_COTTEN) Strings.t("CottenDNS") else Strings.t("StormDNS")
+        return when (engine) {
+            ENGINE_COTTEN -> Strings.t("CottenDNS")
+            ENGINE_MASTERDNS -> Strings.t("MasterDNS")
+            else -> Strings.t("StormDNS")
+        }
     }
 
     /** Pinging state is not persisted; only the configs themselves are. */
@@ -261,8 +289,12 @@ object MasterDnsConfigs {
     ): Config? {
         val text = link.trim()
         return when {
+            // 3.4.51: masterdns:// yields the MasterDNS label. StormDNS and
+            // MasterDNS are the same client, and this scheme is the name the
+            // link itself carries — so the imported profile reads "MasterDNS"
+            // while an existing StormDNS config keeps its own label.
             text.startsWith(SCHEME_STORM, ignoreCase = true) ->
-                decodePayload(text.substring(SCHEME_STORM.length), ENGINE_STORM, keyHolder)
+                decodePayload(text.substring(SCHEME_STORM.length), ENGINE_MASTERDNS, keyHolder)
             // 3.4.47: WhiteDNS emits "stormdns://" for its Storm profiles. It is
             // INPUT ONLY — our own Storm export stays masterdns:// so links
             // already pasted around keep working.

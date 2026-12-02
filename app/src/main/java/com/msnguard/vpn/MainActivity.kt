@@ -2750,8 +2750,10 @@ class MainActivity : Activity() {
         masterDnsCotten = existing?.cotten ?: CottenDnsSettings.DEFAULTS
         masterDnsSlipnet = existing?.slipnet ?: SlipNetSettings.DEFAULTS
         masterDnsCottenNumberFields.clear()
-        // 3.4.51: the dropdown carries all ten modes; the label comes from the
-        // engine id so a new mode never needs a second list kept in sync here.
+        // 3.4.51: the dropdown carries eleven rows — ten engine ids plus the
+        // MasterDNS alias, which is the same client as StormDNS. The label
+        // comes from the engine id so a new mode never needs a second list
+        // kept in sync here.
         val engineLabels = MasterDnsConfigs.engines.map { MasterDnsConfigs.engineLabelFor(it) }
         val engineBox = masterDnsDropdown(
             engineLabels,

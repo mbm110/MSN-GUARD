@@ -943,6 +943,7 @@ internal object RussianStrings {
         "Saved" to "Сохранено",
         "DNS engine" to "DNS-движок",
         "StormDNS" to "StormDNS",
+        "MasterDNS" to "MasterDNS",
         "CottenDNS" to "CottenDNS",
         "CottenDNS mode" to "Режим CottenDNS",
         "Legacy" to "Устаревший",
