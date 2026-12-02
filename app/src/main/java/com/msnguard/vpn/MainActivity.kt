@@ -3236,7 +3236,31 @@ class MainActivity : Activity() {
                 box.addView(e)
             }))
 
-        root.addView(numberInput("dnsPaddingBlockSize", Strings.t("DNS padding block size"), c.max.dnsPaddingBlockSize))
+        // 3.4.50: the encrypted-resolver knobs only exist for an encrypted
+        // transport (dot/doh/doh3/doq, with the preset resolved through
+        // effectiveTransport()). The transport dropdown already rebuilds this
+        // form, so these appear and disappear with it — and because the values
+        // live in masterDnsCotten, hiding them never clears what was saved.
+        if (c.usesEncryptedTransport()) {
+            root.addView(numberInput("resolverDoTPort", Strings.t("DoT port"), c.resolverDoTPort))
+            root.addView(numberInput("resolverDoHPort", Strings.t("DoH port"), c.resolverDoHPort))
+            // A string, not a port: it goes through a text listener like TLS
+            // server name, never through withCottenNumber.
+            root.addView(group(Strings.t("DoH path"),
+                outline().also { box ->
+                    val e = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                        setText(c.resolverDoHPath); setTextColor(INK); textSize = 14f; setSingleLine(true)
+                        addTextChangedListener(object : android.text.TextWatcher {
+                            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {}
+                            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {
+                                masterDnsCotten = masterDnsCotten.copy(resolverDoHPath = s?.toString().orEmpty())
+                            }
+                            override fun afterTextChanged(s: android.text.Editable?) {}
+                        })
+                    }
+                    box.addView(e)
+                }))
+        }
 
         // --- CottenMax block: shown only in CottenMax mode and not in the
         //     Master/Storm compatibility preset (that preset forces legacy shape).
@@ -3280,10 +3304,60 @@ class MainActivity : Activity() {
             root.addView(toggle(Strings.t("Resolver discovery"), c.max.discoveryEnabled) { v ->
                 masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(discoveryEnabled = v))
             })
+            root.addView(group(Strings.t("Discovery country"),
+                outline().also { box ->
+                    val e = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                        setText(c.max.discoveryCountry); setTextColor(INK); textSize = 14f; setSingleLine(true)
+                        addTextChangedListener(object : android.text.TextWatcher {
+                            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {}
+                            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {
+                                masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(discoveryCountry = s?.toString().orEmpty()))
+                            }
+                            override fun afterTextChanged(s: android.text.Editable?) {}
+                        })
+                    }
+                    box.addView(e)
+                }))
             root.addView(numberInput("discoverySampleRanges", Strings.t("Discovery sample ranges"), c.max.discoverySampleRanges))
+            root.addView(toggle(Strings.t("Discovery cache"), c.max.discoveryCacheEnabled) { v ->
+                masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(discoveryCacheEnabled = v))
+            })
+            root.addView(group(Strings.t("Network ID"),
+                outline().also { box ->
+                    val e = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                        setText(c.max.discoveryNetworkId); setTextColor(INK); textSize = 14f; setSingleLine(true)
+                        addTextChangedListener(object : android.text.TextWatcher {
+                            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {}
+                            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {
+                                masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(discoveryNetworkId = s?.toString().orEmpty()))
+                            }
+                            override fun afterTextChanged(s: android.text.Editable?) {}
+                        })
+                    }
+                    box.addView(e)
+                }))
+            root.addView(group(Strings.t("Discovery candidates"),
+                outline().also { box ->
+                    val e = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                        setText(c.max.discoveryCandidates); setTextColor(INK); textSize = 14f; setSingleLine(true)
+                        addTextChangedListener(object : android.text.TextWatcher {
+                            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {}
+                            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c2: Int) {
+                                masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(discoveryCandidates = s?.toString().orEmpty()))
+                            }
+                            override fun afterTextChanged(s: android.text.Editable?) {}
+                        })
+                    }
+                    box.addView(e)
+                }))
             root.addView(numberInput("discoveryWant", Strings.t("Discovery resolvers wanted"), c.max.discoveryWant))
             root.addView(numberInput("discoveryConcurrency", Strings.t("Discovery concurrency"), c.max.discoveryConcurrency))
             root.addView(numberInput("discoveryPaceMs", Strings.t("Discovery pace (ms)"), c.max.discoveryPaceMs))
+            // 3.4.50: padding is a CottenMax packet-shaping knob, so it lives with
+            // the other Max fields (same place WhiteDNS puts it: after Discovery
+            // pace, before Label count jitter). Legacy no longer exposes it; a
+            // value already saved still reaches the TOML for encrypted transports.
+            root.addView(numberInput("dnsPaddingBlockSize", Strings.t("DNS padding block size"), c.max.dnsPaddingBlockSize))
             root.addView(toggle(Strings.t("Label count jitter"), c.max.labelCountJitter) { v ->
                 masterDnsCotten = masterDnsCotten.copy(max = masterDnsCotten.max.copy(labelCountJitter = v))
             })
