@@ -104,7 +104,7 @@ object SmartDnsFront {
      *
      * 1827 is the next free slot in the app's internal block: 1819 aether,
      * 1820 the chained outer leg, 1822/1823 Tor, 1824 xray under SHARD, 1825
-     * [ShardSocksFront], 1826 the anytls sidecar. Only one listener can occupy
+     * [ShardSocksFront], 1826 Warp exit (xray). Only one listener can occupy
      * a port, so this must not duplicate anything that can be up at the same
      * time — and this front only runs on the Hev/Zeptun WARP path, where none
      * of those are bound. [CoreConfig.RESERVED_PORTS] keeps the user's own port

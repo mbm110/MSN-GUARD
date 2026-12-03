@@ -7,7 +7,7 @@ name: SlipNet sidecar binary
 # AAR cannot be merged — :app:mergeReleaseNativeLibs fails with "2 files found
 # with path 'lib/arm64-v8a/libgojni.so'" — and would collide on go.Seq even if
 # it merged. Two Go runtimes cannot share one Seq ref table. Every other extra
-# Go program in this repo (xray, stormdns, anytls, lantern) is a sidecar for the
+# Go program in this repo (xray, stormdns, lantern) is a sidecar for the
 # same reason.
 #
 # Output, uploaded as two artifacts with the layout the APK expects:

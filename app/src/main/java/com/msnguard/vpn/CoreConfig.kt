@@ -32,7 +32,7 @@ object CoreConfig {
      * Only one listener can occupy a port, so this must not duplicate anything
      * that can be up at the same time. The internal block is contiguous:
      * [SOCKS_PORT] 1819, [CHAIN_SOCKS_PORT] 1820, 1822/1823 Tor, 1824 xray under
-     * SHARD, 1825 [ShardSocksFront], 1826 the anytls sidecar, 1827
+     * SHARD, 1825 [ShardSocksFront], 1826 Warp exit (xray), 1827
      * [WarpUdpgwFront]. That leaves 1828 as the next free slot, and it is safe
      * because this front only ever runs on the Hev/Zeptun WARP path, where none
      * of those are bound.
@@ -1351,7 +1351,7 @@ object CoreConfig {
      * Ports the user's proxy-mode port box must refuse.
      *
      * 1822 and 1823 are Tor's; 1824 is xray's under SHARD and 1825 is the SHARD
-     * front-end tun2socks dials; 1826 is the anytls sidecar's listener; the
+     * front-end tun2socks dials; 1826 is the Warp exit's xray listener; the
      * 211xx/212xx blocks are the SHARD race's probe listeners. 7300 is udpgw,
      * and [HTTP_PROXY_PORT] is the LAN HTTP listener.
      */

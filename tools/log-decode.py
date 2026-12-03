@@ -54,9 +54,6 @@ CODEBOOK = {
     # subsystems
     "ShardManager/probe": "M7p",
     "ShardManager": "M7",
-    "AnyTls/probe": "A2p",
-    "AnyTls": "A2",
-    "anytls": "A3",
     "ShardSubscription": "S3",
     "ShardSocksFront": "F2",
     "ShardRefreshJob": "R5",

@@ -6,8 +6,8 @@
 // with path 'lib/arm64-v8a/libgojni.so'", and even past that, both AARs define
 // go.Seq/go.Seq$GoRef, and two Go runtimes cannot share one Seq ref table.
 // The repo's established answer for extra Go code is an executable sidecar
-// launched with ProcessBuilder (libxray.so, libstormdns.so, libanytls.so,
-// liblantern.so) — this is that, for the SlipNet engines.
+// launched with ProcessBuilder (libxray.so, libstormdns.so, liblantern.so) —
+// this is that, for the SlipNet engines.
 //
 // Contract with the Kotlin side (SlipNetEngine):
 //   - argv: --config <path to the JSON file the app wrote>

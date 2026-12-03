@@ -199,12 +199,9 @@ object ShardConfigs {
     /**
      * Schemes we can actually run. Anything else in the file is skipped.
      *
-     * `vless`/`trojan` run on xray. `anytls` runs on the anytls sidecar
-     * ([AnyTlsManager]) — Xray has no AnyTLS outbound at all, so the pool is
-     * split by protocol in [ShardManager.start] and each engine races its own
-     * candidates in one combined race.
+     * `vless` and `trojan` are xray outbounds; every SHARD node races and runs
+     * on xray.
      */
-    private val SUPPORTED = setOf("vless", "trojan", "anytls")
 
     /**
      * Get the user's custom Cloudflare IP, if set.

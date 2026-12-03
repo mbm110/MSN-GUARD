@@ -527,11 +527,11 @@ object WarpIdentityFetcher {
         // We reuse ShardConfigs.probeConfig + manual live launch on SOCKS_PORT, but keep it Warp Setting local:
         // start a one-slice probe on a temp port block, pick winner, then start live tunnel on SOCKS_PORT.
         val probeBase = 21160
-        val anytlsBase = 21260
-        val xray = slice.filter { it.protocol != "anytls" }
-        val anytls = slice.filter { it.protocol == "anytls" }
+        // Every SHARD node runs on xray: the importer refuses any other scheme,
+        // and the one defensive filter lives in ShardManager.race. Keep the
+        // slice as it is.
+        val xray = slice
         var probeProc: Process? = null
-        var anytlsLaunched = false
         try {
             if (xray.isNotEmpty()) {
                 val cfg = ShardConfigs.probeConfig(context, xray, probeBase)
@@ -547,17 +547,12 @@ object WarpIdentityFetcher {
                     Thread({ try { java.io.BufferedReader(java.io.InputStreamReader(probeProc.inputStream)).forEachLine{} } catch(_: Exception){} }, "warp-fast-probe-log").apply{ isDaemon = true }.start()
                 } catch(_: Exception){ return null }
             }
-            if (anytls.isNotEmpty()) {
-                val map = anytls.mapIndexed { i, n -> n to (anytlsBase + i) }.toMap()
-                anytlsLaunched = try { AnyTlsManager.launchProbe(context, anytls, map) } catch(_: Exception){ false }
-                if (!anytlsLaunched && probeProc == null) return null
-            }
-            val upProbe = if (probeProc != null) awaitPort(probeBase, 4000) else true
+            if (probeProc == null) return null
+            val upProbe = awaitPort(probeBase, 4000)
             if (!upProbe) return null
-            if (anytlsLaunched && !awaitPort(anytlsBase, 4000)) return null
             ConnectionLog.record("Warp Identity: fast racing " + slice.size + " nd — budget 12000ms, per-nd 5000ms")
             val portOf = HashMap<ShardNode, Int>()
-            slice.forEachIndexed { idx, node -> portOf[node] = if (node.protocol == "anytls") anytlsBase + anytls.indexOf(node) else probeBase + xray.indexOf(node) }
+            xray.forEachIndexed { idx, node -> portOf[node] = probeBase + idx }
             val winnerRef = java.util.concurrent.atomic.AtomicReference<ShardNode?>(null)
             val latch = java.util.concurrent.CountDownLatch(1)
             val pool2 = java.util.concurrent.Executors.newFixedThreadPool(slice.size.coerceAtMost(24))
@@ -576,9 +571,7 @@ object WarpIdentityFetcher {
             val winner = winnerRef.get() ?: return null
             ConnectionLog.record("Warp Identity: fast winner " + LogRedactor.nodeTag(winner.key))
             // Bring winner up as live tunnel on SOCKS_PORT
-            if (winner.protocol == "anytls") {
-                if (!AnyTlsManager.launchLive(context, winner, "127.0.0.1", ShardManager.SOCKS_PORT, false)) return null
-            } else {
+            run {
                 val cfg = ShardConfigs.tunnelConfig(context, winner, "127.0.0.1", ShardManager.SOCKS_PORT, "warning")
                 val f = ShardConfigs.writeConfig(context, "tunnel.json", cfg)
                 val bin = java.io.File(context.applicationInfo.nativeLibraryDir, "libxray.so")
@@ -599,7 +592,7 @@ object WarpIdentityFetcher {
                     }
                     if (!up) { try{ proc.destroy() }catch(_:Exception){}; return null }
                     // Keep proc alive: patch ShardManager internal state so stop()/isRunning behave
-                    // Use reflection to set private process/activeNode/running/liveEngine — isolated, Warp Setting only.
+                    // Use reflection to set private process/activeNode/running — isolated, Warp Setting only.
                     try {
                         val m = ShardManager::class.java
                         m.getDeclaredField("process").apply{ isAccessible = true }.set(ShardManager, proc)
@@ -608,14 +601,12 @@ object WarpIdentityFetcher {
                             ab.set(true)
                         }
                         m.getDeclaredField("activeNode").apply{ isAccessible = true }.set(ShardManager, winner)
-                        // liveEngine defaults to XRAY (null treated as xray)
                     } catch(_: Exception) {}
                 } catch(_: Exception){ return null }
             }
             return "127.0.0.1:" + ShardManager.SOCKS_PORT
         } finally {
             try { probeProc?.destroy() } catch(_: Exception){}
-            if (anytlsLaunched) try { AnyTlsManager.killProbe() } catch(_: Exception){}
         }
     }
 

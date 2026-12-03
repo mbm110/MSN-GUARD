@@ -3664,10 +3664,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 SmartSplitSub.refreshIfDue(this)
 
                 sendStatus(STATUS_CONNECTING, Strings.t("Starting device routing…"), 70)
-                // The front end is pointed at whichever engine the race left
-                // serving the tunnel: xray on 1824 or the anytls sidecar on
-                // 1826. ShardManager exposes one accessor so this call site
-                // does not have to know the engine split.
+                // The front end is pointed at the tunnel xray left serving:
+                // 1824. ShardManager exposes one accessor so this call site
+                // never hardcodes the port.
                 if (!ShardSocksFront.start(ShardManager.liveSocksPort)) {
                     error("Could not start the UDP front-end")
                 }

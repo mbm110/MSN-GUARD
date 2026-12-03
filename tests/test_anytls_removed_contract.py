@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Contract: AnyTLS is gone from the SHARD engine, and only that.
+
+SHARD ran a second engine for `anytls://` nodes. Nothing could build such a
+node — the importer refused the scheme and the bundled seed held none — so the
+sidecar, its binaries, its vendored tree and both race branches were dead code
+that still cost ~20 MB of shipped .so and a licence question.
+
+These checks pin the removal and, just as importantly, pin what was NOT
+touched: vless/trojan, the seed, the Warp exit's own 1826 listener, the Lantern
+bridge's unrelated sing-anytls dependency, and every other native library.
+
+Run: python3 tests/test_anytls_removed_contract.py
+"""
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+KOTLIN = ROOT / "app/src/main/java/com/msnguard/vpn"
+
+
+def read(rel):
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+SHARD_MANAGER = read("app/src/main/java/com/msnguard/vpn/ShardManager.kt")
+FETCHER = read("app/src/main/java/com/msnguard/vpn/WarpIdentityFetcher.kt")
+CONFIGS = read("app/src/main/java/com/msnguard/vpn/ShardConfigs.kt")
+IMPORT = read("app/src/main/java/com/msnguard/vpn/shard/ShardImport.kt")
+EXIT = read("app/src/main/java/com/msnguard/vpn/WarpExitManager.kt")
+CORE = read("app/src/main/java/com/msnguard/vpn/CoreConfig.kt")
+REDACTOR = read("app/src/main/java/com/msnguard/vpn/LogRedactor.kt")
+DECODER = read("tools/log-decode.py")
+
+ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64")
+
+
+def body_of(source, start, end):
+    i = source.index(start)
+    return source[i:source.index(end, i)]
+
+
+class Binaries(unittest.TestCase):
+    def test_no_libanytls_in_any_abi(self):
+        for abi in ABIS:
+            with self.subTest(abi=abi):
+                self.assertFalse((ROOT / f"app/src/main/jniLibs/{abi}/libanytls.so").exists())
+
+    def test_every_other_native_library_survived(self):
+        pinned = {
+            "arm64-v8a": {"libcottendns_client.so", "libhev-socks5-tunnel.so", "libobfs4proxy.so",
+                          "libslipnetsvc.so", "libstormdns.so", "libtor.so", "libxray.so",
+                          "libzeptun-jni.so", "libzeptun.so"},
+            "armeabi-v7a": {"libcottendns_client.so", "libhev-socks5-tunnel.so", "libobfs4proxy.so",
+                            "libslipnetsvc.so", "libstormdns.so", "libtor.so", "libxray.so",
+                            "libzeptun-jni.so", "libzeptun.so"},
+            # The emulator ABI never shipped the two DNS sidecars.
+            "x86_64": {"libhev-socks5-tunnel.so", "libobfs4proxy.so", "libslipnetsvc.so",
+                       "libtor.so", "libxray.so", "libzeptun-jni.so", "libzeptun.so"},
+        }
+        for abi, expected in pinned.items():
+            with self.subTest(abi=abi):
+                have = {p.name for p in (ROOT / f"app/src/main/jniLibs/{abi}").glob("*.so")}
+                self.assertEqual(have, expected)
+
+    def test_the_launcher_and_the_vendored_tree_are_gone(self):
+        self.assertFalse((KOTLIN / "AnyTlsManager.kt").exists())
+        self.assertFalse((ROOT / "anytls").exists())
+        self.assertFalse((ROOT / ".github/workflows/anytls-binary.yml").exists())
+
+
+class Wiring(unittest.TestCase):
+    def test_no_anytls_reference_in_the_managers(self):
+        for name, source in (("ShardManager", SHARD_MANAGER), ("WarpIdentityFetcher", FETCHER)):
+            with self.subTest(file=name):
+                self.assertNotIn("AnyTlsManager", source)
+                self.assertNotIn("ANYTLS_PROBE_BASE_PORT", source)
+
+    def test_supported_set_is_gone(self):
+        self.assertNotIn('"anytls"', CONFIGS)
+        self.assertNotIn("SUPPORTED", CONFIGS)
+
+    def test_race_has_no_anytls_branch_but_does_filter(self):
+        race = body_of(SHARD_MANAGER, "private fun race(", "\n    /** Wait up to 4 s")
+        self.assertNotIn('protocol == "anytls"', race)
+        self.assertNotIn("launchProbe", race)
+        # the one new behaviour: a defensive drop that logs and carries on
+        self.assertIn('val supported = node.protocol != "anytls"', race)
+        self.assertIn('dropping unsupported anytls node', race)
+        self.assertIn("val raceable = candidates.filter", race)
+        self.assertIn("if (raceable.isEmpty()) return null", race)
+
+    def test_fast_race_is_xray_only(self):
+        fast = body_of(FETCHER, "private fun tryFastShard(", "\n    private fun finishShardProvision")
+        self.assertNotIn("anytls", fast.lower())
+        self.assertIn("val xray = slice", fast)
+        self.assertIn("xray.forEachIndexed { idx, node -> portOf[node] = probeBase + idx }", fast)
+
+    def test_engine_enum_and_live_dispatch_are_gone(self):
+        for gone in ("enum class Engine", "liveEngine", "Engine.ANYTLS"):
+            with self.subTest(token=gone):
+                self.assertNotIn(gone, SHARD_MANAGER)
+        self.assertIn("get() = running.get() && process?.isAlive == true", SHARD_MANAGER)
+        self.assertIn("fun isHealthy(): Boolean = isRunning && ShardProbe.check(listenPort, PROBE_TIMEOUT_MS)",
+                      SHARD_MANAGER)
+
+    def test_codebook_mirrors_are_both_clean(self):
+        for source in (REDACTOR, DECODER):
+            self.assertNotIn("A2p", source)
+            self.assertNotIn('"AnyTls"', source)
+            self.assertNotIn('"anytls"', source)
+
+
+class Preserved(unittest.TestCase):
+    def test_parser_still_skips_anytls_and_keeps_vless_trojan(self):
+        parse_one = body_of(IMPORT, "fun parseOne(", "\n    } catch")
+        self.assertIn("ShardType.VLESS.scheme", parse_one)
+        self.assertIn("ShardType.TROJAN.scheme", parse_one)
+        self.assertIn("else -> null", parse_one)
+        self.assertNotIn("anytls", parse_one)
+
+    def test_seed_is_untouched(self):
+        seed = read("app/src/main/assets/shard-seed.txt").splitlines()
+        self.assertEqual(len(seed), 64)
+        self.assertEqual(sum(1 for l in seed if l.startswith("vless://")), 40)
+        self.assertEqual(sum(1 for l in seed if l.startswith("trojan://")), 5)
+        self.assertFalse([l for l in seed if "anytls" in l.lower()])
+
+    def test_warp_exit_keeps_its_own_1826_listener(self):
+        self.assertIn("const val SOCKS_PORT = 1826", EXIT)
+        self.assertIn("ShardImport.parseOne", EXIT)
+        self.assertIn("anytls and everything else", EXIT)  # documents the refusal
+        self.assertNotIn("AnyTlsManager", EXIT)
+
+    def test_reserved_ports_still_hold_1826(self):
+        self.assertIn("1824, 1825, 1826, 1827", CORE)
+
+    def test_lantern_bridge_dependency_is_untouched(self):
+        go_sum = read("core/lanternbridge/go.sum")
+        self.assertIn("github.com/anytls/sing-anytls", go_sum)
+        # Lantern's sing-box resolves it through go.sum, not this module's go.mod.
+        self.assertIn("anytls", go_sum)
+
+    def test_build_workflow_never_downloaded_the_binary(self):
+        build = read(".github/workflows/build.yml")
+        self.assertNotIn("libanytls", build)
+        self.assertNotIn("anytls", build)
+
+
+if __name__ == "__main__":
+    unittest.main()

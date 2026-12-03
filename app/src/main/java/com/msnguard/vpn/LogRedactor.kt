@@ -226,9 +226,6 @@ object LogRedactor {
         // subsystems
         "ShardManager/probe" to "M7p",
         "ShardManager" to "M7",
-        "AnyTls/probe" to "A2p",
-        "AnyTls" to "A2",
-        "anytls" to "A3",
         "ShardSubscription" to "S3",
         "ShardSocksFront" to "F2",
         "ShardRefreshJob" to "R5",
