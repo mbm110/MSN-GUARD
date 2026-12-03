@@ -2077,6 +2077,17 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
+            // 3.4.51: a locked profile is MARKED, never revealed. The glyph
+            // sits beside the name and the line below reads "Locked" instead of
+            // the domain — the same shape SlipNet's own list uses.
+            if (config.isLocked) {
+                titleRow.addView(ImageView(this@MainActivity).apply {
+                    setImageResource(R.drawable.ic_lock_24dp)
+                    setColorFilter(palette.muted)
+                    scaleType = ImageView.ScaleType.CENTER
+                    contentDescription = Strings.t("Locked")
+                }, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) })
+            }
             titleRow.addView(label(config.remark.ifBlank { "MasterDNS" }, 16f, palette.ink, TypefaceStyle.MEDIUM).apply {
                 setSingleLine(true)
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -2089,7 +2100,10 @@ class MainActivity : Activity() {
             ))
 
             // Row 2: the domain, muted, the only secondary line.
-            addView(label(config.domain, 13f, palette.muted).apply {
+            addView(label(
+                if (config.isLocked) SlipNetLock.lockLabel(config) else config.domain,
+                13f, palette.muted,
+            ).apply {
                 setSingleLine(true)
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(
@@ -2146,7 +2160,14 @@ class MainActivity : Activity() {
     }
 
     private fun shareMasterDnsConfig(config: MasterDnsConfigs.Config) {
-        // 3.4.51: a SlipNet profile shares its PUBLIC key inside the profile, so
+        // 3.4.51: every SlipNet profile shares through the Export Profile dialog,
+        // where a profile can also be LOCKED for distribution. The dialog is
+        // what decides between slipnet:// and slipnet-enc://.
+        if (MasterDnsConfigs.isSlipNet(config.engine)) {
+            showExportProfileDialog(config)
+            return
+        }
+        // A SlipNet profile shares its PUBLIC key inside the profile, so
         // there is nothing secret to read — and nothing to refuse for.
         val slipnet = MasterDnsConfigs.isSlipNet(config.engine)
         val key = if (slipnet) "" else MasterDnsConfigs.getKey(this, config.id)
@@ -2157,6 +2178,345 @@ class MainActivity : Activity() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("MasterDNS", link))
         toastShort(Strings.t("Share link copied"))
+    }
+
+    /**
+     * 3.4.51: the Locked Profile page — what the editor becomes for a locked
+     * profile.
+     *
+     * It prints the lock's TERMS (engine, expiry, bound device) and offers two
+     * actions: Unlock with the admin password, or Delete. Not one sensitive
+     * value is rendered — no domain, no resolvers, no public key, no SOCKS/SSH
+     * credentials, no DoH URL. That is the entire point of the lock, and it is
+     * why this page exists instead of reusing the editor with fields hidden.
+     */
+    private fun showLockedProfilePage(config: MasterDnsConfigs.Config) {
+        masterDnsEditorPage?.let(pageHost::removeView)
+        val page = FrameLayout(this).apply {
+            setBackgroundColor(CANVAS)
+            isClickable = true
+        }
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(24))
+        }
+        content.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(createHeaderBackButton { closeMasterDnsEditor() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_lock_24dp)
+                setColorFilter(MUTED)
+                scaleType = ImageView.ScaleType.CENTER
+            }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(6) })
+            addView(label(Strings.t("Locked Profile"), 20f, INK, TypefaceStyle.MEDIUM).apply {
+                setPadding(dp(6), 0, 0, 0)
+            })
+        })
+
+        fun infoRow(text: String) {
+            content.addView(label(text, 13f, MUTED), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(12) })
+        }
+
+        content.addView(label(config.remark, 16f, INK, TypefaceStyle.MEDIUM), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(18) })
+        infoRow(Strings.t(MasterDnsConfigs.engineLabel(config)))
+        infoRow(Strings.t("Its settings are hidden until the profile is unlocked."))
+        if (config.expirationDate > 0L) {
+            infoRow(Strings.tf("Expires %s", expireDateText(config.expirationDate)))
+        }
+        if (config.boundDeviceId.isNotBlank()) {
+            val mine = !SlipNetLock.boundToAnotherDevice(config, SlipNetLock.deviceId(this))
+            infoRow(if (mine) Strings.t("Locked to this device") else Strings.t("This profile is locked to another device"))
+        }
+
+        content.addView(createSettingsButton(Strings.t("Unlock")) { unlockSlipNetProfile(config) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(26) })
+        content.addView(createSettingsButton(Strings.t("Delete")) { deleteMasterDnsConfig(config) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(10) })
+
+        scroll.addView(content)
+        page.addView(scroll, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        page.setOnApplyWindowInsetsListener { _, insets ->
+            content.setPadding(dp(16), insets.systemWindowInsetTop + dp(12), dp(16), insets.systemWindowInsetBottom + dp(24))
+            insets
+        }
+        masterDnsEditorPage = page
+        pageHost.addView(page)
+        page.requestApplyInsets()
+        animatePageOpen(page)
+    }
+
+    /** Locked-profile expiry, rendered in the phone's locale (date only). */
+    private fun expireDateText(epochMillis: Long): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
+            .format(java.util.Date(epochMillis))
+
+    /**
+     * 3.4.51: unlock with the admin password.
+     *
+     * The check is the stored salted hash, exactly as SlipNet verifies it. A
+     * correct password unlocks PERMANENTLY — `isLocked` and the hash are both
+     * cleared, so the profile behaves as an ordinary one from then on. A wrong
+     * one writes nothing at all.
+     */
+    private fun unlockSlipNetProfile(config: MasterDnsConfigs.Config) {
+        askPasswordDialog(
+            Strings.t("Unlock"),
+            Strings.t("Enter the profile's admin password"),
+        ) { typed ->
+            if (!SlipNetLock.verifyPassword(typed, config.lockPasswordHash)) {
+                toastShort(Strings.t("Wrong password"))
+                return@askPasswordDialog
+            }
+            MasterDnsConfigs.upsert(this, config.copy(isLocked = false, lockPasswordHash = ""))
+            closeMasterDnsEditor()
+            rebuildMasterDnsCards()
+            toastShort(Strings.t("Unlocked"))
+        }
+    }
+
+    /**
+     * 3.4.51: the Export Profile dialog, laid out like SlipNet's.
+     *
+     * With `Lock for distribution` OFF this is the old behaviour — the plain
+     * `slipnet://` link, unchanged. Turning it ON reveals the lock fields: the
+     * password is mandatory (Export stays disabled while it is empty), the
+     * resolver toggle moves the list to the hidden field, the expiry toggle
+     * takes DAYS (30 by default) and the optional device id binds the profile to
+     * one phone. The output is `slipnet-enc://` and nothing else.
+     */
+    private fun showExportProfileDialog(config: MasterDnsConfigs.Config) {
+        // A locked profile is never re-locked here; only its own terms decide.
+        if (config.isLocked) {
+            if (!config.allowSharing) {
+                toastShort(Strings.t("This locked profile does not allow sharing"))
+                return
+            }
+            val reshared = SlipNetLink.encodeReshare(config)
+            if (reshared == null) {
+                toastShort(Strings.t("Could not export this profile"))
+                return
+            }
+            copyShareText(reshared)
+            toastShort(Strings.t("Share link copied"))
+            return
+        }
+
+        var lockForDistribution = false
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), 0)
+        }
+
+        val lockSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+            text = Strings.t("Lock for distribution")
+            isChecked = false
+        }
+        box.addView(lockSwitch)
+
+        val section = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        fun caption(text: String): TextView = label(text, 12f, MUTED, TypefaceStyle.REGULAR)
+
+        fun outline(): com.google.android.material.textfield.TextInputLayout =
+            com.google.android.material.textfield.TextInputLayout(this).apply {
+                isHintEnabled = false
+                boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+                setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
+                boxStrokeColor = DIVIDER
+            }
+
+        // Lock Password — mandatory; the eye is the TextInputLayout's own toggle.
+        val passwordShell = outline().apply {
+            endIconMode = com.google.android.material.textfield.TextInputLayout.END_ICON_PASSWORD_TOGGLE
+        }
+        val passwordEdit = com.google.android.material.textfield.TextInputEditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            hint = Strings.t("Lock Password")
+        }
+        passwordShell.addView(passwordEdit)
+        section.addView(caption(Strings.t("Lock Password")), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(14) })
+        section.addView(passwordShell, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(4) })
+
+        val hideResolversSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+            text = Strings.t("Hide DNS resolver")
+            isChecked = false
+        }
+        section.addView(hideResolversSwitch, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) })
+
+        val expirationSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+            text = Strings.t("Set expiration")
+            isChecked = false
+        }
+        section.addView(expirationSwitch, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(6) })
+
+        val daysShell = outline().apply { visibility = View.GONE }
+        val daysEdit = com.google.android.material.textfield.TextInputEditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText("30")
+            hint = Strings.t("Days")
+        }
+        daysShell.addView(daysEdit)
+        section.addView(daysShell, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(4) })
+
+        val reshareSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+            text = Strings.t("Allow re-sharing")
+            isChecked = false
+        }
+        section.addView(reshareSwitch, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(6) })
+
+        val deviceShell = outline()
+        val deviceEdit = com.google.android.material.textfield.TextInputEditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            hint = Strings.t("Target Device ID (optional)")
+        }
+        deviceShell.addView(deviceEdit)
+        section.addView(caption(Strings.t("Target Device ID (optional)")), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(12) })
+        section.addView(deviceShell, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(4) })
+        section.addView(label(
+            Strings.t("Device ID can be found in Settings on the target device"),
+            11f, MUTED,
+        ), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(4) })
+
+        box.addView(section, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+
+        val scrollHost = ScrollView(this).apply { addView(box) }
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(Strings.t("Export Profile"))
+            .setView(scrollHost)
+            .setNegativeButton(Strings.t("Cancel"), null)
+            .setPositiveButton(Strings.t("Export"), null)
+            .create()
+
+        dialog.setOnShowListener {
+            val exportButton = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+            fun refresh() {
+                // SlipNet's own gate: a locked export needs a password.
+                exportButton.isEnabled = !lockForDistribution || passwordEdit.text.toString().isNotBlank()
+            }
+            lockSwitch.setOnCheckedChangeListener { _, on ->
+                lockForDistribution = on
+                section.visibility = if (on) View.VISIBLE else View.GONE
+                refresh()
+            }
+            expirationSwitch.setOnCheckedChangeListener { _, on ->
+                daysShell.visibility = if (on) View.VISIBLE else View.GONE
+            }
+            passwordEdit.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) = refresh()
+            })
+            refresh()
+
+            exportButton.setOnClickListener {
+                val link = if (!lockForDistribution) {
+                    MasterDnsConfigs.exportLink(this, config)
+                } else {
+                    val bound = deviceEdit.text.toString().trim()
+                    if (bound.isNotEmpty() && !SlipNetLock.isDeviceIdShaped(bound)) {
+                        toastShort(Strings.t("Enter the 16-character device ID"))
+                        return@setOnClickListener
+                    }
+                    val days = if (expirationSwitch.isChecked) daysEdit.text.toString().toIntOrNull() ?: 0 else 0
+                    if (expirationSwitch.isChecked && days <= 0) {
+                        toastShort(Strings.t("Days must be 1 or more"))
+                        return@setOnClickListener
+                    }
+                    SlipNetLink.encodeLocked(
+                        config = config,
+                        password = passwordEdit.text.toString(),
+                        hideResolvers = hideResolversSwitch.isChecked,
+                        expirationDays = days,
+                        allowResharing = reshareSwitch.isChecked,
+                        boundDeviceId = bound,
+                    )
+                }
+                if (link == null) {
+                    toastShort(Strings.t("Could not export this profile"))
+                    return@setOnClickListener
+                }
+                copyShareText(link)
+                dialog.dismiss()
+                toastShort(Strings.t("Share link copied"))
+            }
+        }
+        dialog.show()
+    }
+
+    /** One line of pasteboard for a share link; the log never sees it. */
+    private fun copyShareText(link: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("MasterDNS", link))
+    }
+
+    /**
+     * The one password prompt both flows use: Unlock, and a bundle import.
+     *
+     * The dialog returns the typed string and forgets it; nothing here writes a
+     * password anywhere — the field is a `textPassword` box with the platform's
+     * own show/hide toggle.
+     */
+    private fun askPasswordDialog(title: String, message: String, onOk: (String) -> Unit) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val shell = com.google.android.material.textfield.TextInputLayout(this).apply {
+            boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+            endIconMode = com.google.android.material.textfield.TextInputLayout.END_ICON_PASSWORD_TOGGLE
+        }
+        val edit = com.google.android.material.textfield.TextInputEditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            hint = message
+        }
+        shell.addView(edit)
+        box.addView(shell)
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setView(box)
+            .setNegativeButton(Strings.t("Cancel"), null)
+            .setPositiveButton(Strings.t("OK"), null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val typed = edit.text.toString()
+                if (typed.isEmpty()) return@setOnClickListener
+                dialog.dismiss()
+                onOk(typed)
+            }
+        }
+        dialog.show()
     }
 
     private fun deleteMasterDnsConfig(config: MasterDnsConfigs.Config) {
@@ -2609,6 +2969,13 @@ class MainActivity : Activity() {
     }
 
     private fun editMasterDnsConfig(existing: MasterDnsConfigs.Config?, prefillResolvers: String? = null) {
+        // 3.4.51 red line: a locked profile is NOT editable and never opened as
+        // one. Until the admin password unlocks it, the page it opens offers
+        // Unlock and Delete and paints no field at all.
+        if (existing != null && existing.isLocked) {
+            showLockedProfilePage(existing)
+            return
+        }
         masterDnsEditorPage?.let(pageHost::removeView)
         masterDnsEditorFields = mutableMapOf()
         masterDnsAdvanceValues = mutableMapOf()
@@ -2929,10 +3296,16 @@ class MainActivity : Activity() {
         val resolverSourceRow = group(Strings.t("Resolver source"), resolverSourceDropdown)
 
         // Resolvers: multi-line, and empty while a built-in list is selected.
+        // 3.4.51: a record may hide its resolvers (field 36/37). They are kept
+        // for the ENGINE and never painted here — the box opens empty, and save
+        // preserves the stored list (see saveMasterDnsConfig).
         val resolverField = field("resolvers", Strings.t("Resolvers"),
-            if (masterDnsResolverSource == MasterDnsResolvers.SOURCE_CUSTOM) {
-                prefillResolvers ?: existing?.resolvers.orEmpty()
-            } else "",
+            when {
+                existing?.resolversHidden == true -> ""
+                masterDnsResolverSource == MasterDnsResolvers.SOURCE_CUSTOM ->
+                    prefillResolvers ?: existing?.resolvers.orEmpty()
+                else -> ""
+            },
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, multiline = true)
         resolverEdit = resolverField
         applyResolverHint()
@@ -4491,7 +4864,37 @@ class MainActivity : Activity() {
      * still presses the button.
      */
     private fun importMasterDnsLinks(text: String, openPage: Boolean) {
-        val result = MasterDnsConfigs.importShareLinks(this, text)
+        // 3.4.51: a password bundle is unreadable until the password is typed,
+        // so the prompt comes FIRST and the import runs from its callback.
+        if (SlipNetCrypto.isBundle(text)) {
+            askPasswordDialog(
+                Strings.t("Import bundle"),
+                Strings.t("Enter the bundle password"),
+            ) { typed ->
+                finishMasterDnsImport(
+                    MasterDnsConfigs.importShareLinks(this, text) { attempt ->
+                        // One prompt, one try: a wrong password is reported, not
+                        // re-asked behind the user's back.
+                        if (attempt == 0) typed else null
+                    },
+                    openPage,
+                )
+            }
+            return
+        }
+        finishMasterDnsImport(MasterDnsConfigs.importShareLinks(this, text), openPage)
+    }
+
+    private fun finishMasterDnsImport(result: MasterDnsConfigs.ImportResult, openPage: Boolean) {
+        // 3.4.51: an expired or foreign-bound profile is refused, and the reason
+        // is what the user sees — a bare "invalid link" would hide the lock.
+        result.refusal?.let { reason ->
+            if (result.added == 0) {
+                toastShort(reason)
+                return
+            }
+            toastShort(reason)
+        }
         if (!result.found) {
             toastShort(Strings.t("Not a MasterDNS share link"))
             return
@@ -4678,13 +5081,29 @@ class MainActivity : Activity() {
             remark = remark,
             domain = domain,
             method = masterDnsMethodValue,
-            resolvers = if (customResolvers) boxResolvers else "",
+            // 3.4.51: an untouched hidden list survives the save. Without this,
+            // editing the name of such a profile would wipe the only resolver
+            // list the engine has.
+            resolvers = when {
+                existing?.resolversHidden == true && boxResolvers.isBlank() -> existing.resolvers
+                customResolvers -> boxResolvers
+                else -> ""
+            },
             advanced = MasterDnsEngine.filterReserved(advanced),
             fastMode = masterDnsFastValue,
             resolverSource = source,
             engine = masterDnsEngineValue,
             cotten = cotten,
             slipnet = slipnet,
+            // 3.4.51: the editor never invents a lock and never clears one —
+            // only unlockSlipNetProfile clears these. An explicit new resolver
+            // list lifts the "hidden" flag, because the user just typed them.
+            isLocked = existing?.isLocked ?: false,
+            lockPasswordHash = existing?.lockPasswordHash.orEmpty(),
+            expirationDate = existing?.expirationDate ?: 0L,
+            allowSharing = existing?.allowSharing ?: false,
+            boundDeviceId = existing?.boundDeviceId.orEmpty(),
+            resolversHidden = existing?.resolversHidden == true && boxResolvers.isBlank(),
         )
         MasterDnsConfigs.upsert(this, config)
         // SlipNet profiles never touch SecureStore; skip the write entirely so a

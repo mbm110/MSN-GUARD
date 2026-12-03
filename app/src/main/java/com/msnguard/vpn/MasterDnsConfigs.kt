@@ -30,6 +30,13 @@ object MasterDnsConfigs {
     /** 3 (3.4.46): entries carry an [Config.engine] and a CottenDNS block.
      *  4 (3.4.51): entries also carry a SlipNet block. */
     private const val SCHEMA_VERSION = 4
+    /** 3.4.51 lock state, kept inside the same entry (see [Config.isLocked]). */
+    private const val KEY_LOCKED = "locked"
+    private const val KEY_LOCK_HASH = "lockHash"
+    private const val KEY_EXPIRES = "expires"
+    private const val KEY_RESHARE = "reshare"
+    private const val KEY_DEVICE = "deviceId"
+    private const val KEY_HIDE_RESOLVERS = "hideResolvers"
 
     const val ENGINE_STORM = "storm"
 
@@ -166,6 +173,24 @@ object MasterDnsConfigs {
          * discards another engine's choices.
          */
         val slipnet: SlipNetSettings = SlipNetSettings.DEFAULTS,
+        /**
+         * 3.4.51 locked profiles. Every field here is "not locked" by default,
+         * so a config written by any earlier build — and every plain link —
+         * loads exactly as it did before. The data a lock hides is NOT removed
+         * from the model: it has to reach the engine for the profile to connect.
+         * The lock decides what the UI may render and what may be exported.
+         */
+        val isLocked: Boolean = false,
+        /** `saltHex:hashHex`, SHA-256(salt + admin password) — never the password. */
+        val lockPasswordHash: String = "",
+        /** Epoch millis; 0 means the profile never expires. */
+        val expirationDate: Long = 0L,
+        /** Whether the recipient may re-share this locked profile. */
+        val allowSharing: Boolean = false,
+        /** Target phone id (16 hex chars); empty means any device. */
+        val boundDeviceId: String = "",
+        /** Resolvers kept for the engine but never shown in the editor. */
+        val resolversHidden: Boolean = false,
     )
 
     private fun storage(context: Context) = context.profiled()
@@ -208,6 +233,14 @@ object MasterDnsConfigs {
                     engine = o.optString("engine").takeIf { it in engines } ?: ENGINE_STORM,
                     cotten = CottenDnsSettings.fromJson(o.optJSONObject("cotten")),
                     slipnet = SlipNetSettings.fromJson(o.optJSONObject("slipnet")),
+                    // 3.4.51: absent on every entry written before this build,
+                    // which is why the defaults are "not locked".
+                    isLocked = o.optBoolean(KEY_LOCKED, false),
+                    lockPasswordHash = o.optString(KEY_LOCK_HASH),
+                    expirationDate = o.optLong(KEY_EXPIRES, 0L),
+                    allowSharing = o.optBoolean(KEY_RESHARE, false),
+                    boundDeviceId = o.optString(KEY_DEVICE),
+                    resolversHidden = o.optBoolean(KEY_HIDE_RESOLVERS, false),
                 ))
             }
             out
@@ -231,6 +264,14 @@ object MasterDnsConfigs {
                 put("engine", c.engine)
                 put("cotten", c.cotten.toJson())
                 put("slipnet", c.slipnet.toJson())
+                // 3.4.51 lock state. Written only when set, so an ordinary
+                // config's JSON stays byte-for-byte what it was.
+                if (c.isLocked) put(KEY_LOCKED, true)
+                if (c.lockPasswordHash.isNotEmpty()) put(KEY_LOCK_HASH, c.lockPasswordHash)
+                if (c.expirationDate > 0L) put(KEY_EXPIRES, c.expirationDate)
+                if (c.allowSharing) put(KEY_RESHARE, true)
+                if (c.boundDeviceId.isNotEmpty()) put(KEY_DEVICE, c.boundDeviceId)
+                if (c.resolversHidden) put(KEY_HIDE_RESOLVERS, true)
                 put(SCHEMA_KEY, SCHEMA_VERSION)
             })
         }
@@ -305,6 +346,10 @@ object MasterDnsConfigs {
             // 3.4.51: SlipNet's own scheme. The public key travels INSIDE the
             // profile (it is not a secret), so keyHolder stays empty and the
             // importer must not demand a SecureStore key for it.
+            // 3.4.51: an encrypted single profile decrypts first and parses
+            // through SlipNetLink.decodeRecord — see SlipNetLink.decode.
+            text.startsWith(SlipNetCrypto.SCHEME_ENC, ignoreCase = true) ->
+                SlipNetLink.decode(text)
             text.startsWith(SlipNetLink.SCHEME, ignoreCase = true) ->
                 SlipNetLink.decode(text)
             text.startsWith("PingNG-MasterDNS://", ignoreCase = true) ->
@@ -530,8 +575,17 @@ object MasterDnsConfigs {
     }
 
     /** The schemes [extractShareLinks] knows; the third engine's is absent. */
-    private val importSchemes =
-        listOf(SCHEME_STORM, SCHEME_STORM_WHITEDNS, SCHEME_COTTEN, SlipNetLink.SCHEME)
+    private val importSchemes = listOf(
+        SCHEME_STORM,
+        SCHEME_STORM_WHITEDNS,
+        SCHEME_COTTEN,
+        SlipNetLink.SCHEME,
+        // 3.4.51: encrypted single profiles and password bundles. The old
+        // scanner missed these because `slipnet-enc://` does not start with
+        // `slipnet://` — the character after "slipnet" is '-' and not '/'.
+        SlipNetCrypto.SCHEME_ENC,
+        SlipNetCrypto.SCHEME_BUNDLE,
+    )
 
     /** Punctuation that glue itself to a pasted link's tail. */
     private const val LINK_TRAILING = ".,;:!?)]}>\"'،؛؟»”’…"
@@ -572,7 +626,16 @@ object MasterDnsConfigs {
     }
 
     /** Outcome of one paste/deep-link import. */
-    data class ImportResult(val added: Int, val failed: Int) {
+    data class ImportResult(
+        val added: Int,
+        val failed: Int,
+        /**
+         * 3.4.51: the first refused-by-the-lock reason ("expired", "another
+         * device"), so the UI can say why a link did not arrive instead of a
+         * bare count. Null when nothing was refused for that reason.
+         */
+        val refusal: String? = null,
+    ) {
         /** True when the text held at least one link of ours. */
         val found: Boolean get() = added + failed > 0
     }
@@ -586,7 +649,24 @@ object MasterDnsConfigs {
      * three schemes the old single-link path still runs, so PingNG's pmd:// and
      * PingNG-MasterDNS:// links behave exactly as before.
      */
-    fun importShareLinks(context: Context, text: String): ImportResult {
+    /**
+     * 3.4.51: the single entry point both the clipboard and a deep link use.
+     *
+     * Every link becomes its own NEW config — ids are fresh, nothing is
+     * overwritten. A link whose key is missing is refused rather than turned
+     * into a config that cannot connect. A profile that is expired or bound to
+     * another phone is refused HERE as well as at connect: an unusable profile
+     * must never even land in the list.
+     *
+     * Three schemes arrive here now. A `slipnet-bundle-enc://` link holds many
+     * records behind one password, so it needs [askPassword]; null means the
+     * user cancelled and nothing is stored.
+     */
+    fun importShareLinks(
+        context: Context,
+        text: String,
+        askPassword: ((attempt: Int) -> String?)? = null,
+    ): ImportResult {
         val links = extractShareLinks(text)
         if (links.isEmpty()) {
             val holder = mutableListOf<String>()
@@ -596,25 +676,119 @@ object MasterDnsConfigs {
             val key = holder.firstOrNull()?.trim().orEmpty()
             // SlipNet profiles carry no SecureStore key (see decodeShareLink).
             if (key.isEmpty() && !isSlipNet(single.engine)) return ImportResult(0, 1)
+            SlipNetLock.refusal(context, single)?.let { return ImportResult(0, 1, it) }
             if (key.isNotEmpty()) putKey(context, single.id, key)
             upsert(context, single)
             return ImportResult(1, 0)
         }
         var added = 0
         var failed = 0
+        var refusal: String? = null
         for (link in links) {
+            if (SlipNetCrypto.isBundle(link)) {
+                val bundle = importBundle(context, link, askPassword)
+                added += bundle.added
+                failed += bundle.failed
+                if (refusal == null) refusal = bundle.refusal
+                continue
+            }
             val holder = mutableListOf<String>()
             val config = decodeShareLink(link, holder)
             val key = holder.firstOrNull()?.trim().orEmpty()
             if (config == null) { failed++; continue }
             // SlipNet profiles carry their public key in the profile itself.
             if (key.isEmpty() && !isSlipNet(config.engine)) { failed++; continue }
+            val refused = SlipNetLock.refusal(context, config)
+            if (refused != null) {
+                failed++
+                if (refusal == null) refusal = refused
+                continue
+            }
             // Key first: a config must never be visible without its secret.
             if (key.isNotEmpty()) putKey(context, config.id, key)
             upsert(context, config)
             added++
         }
-        return ImportResult(added, failed)
+        return ImportResult(added, failed, refusal)
+    }
+
+    /** How many times a bundle password is asked for before the link fails. */
+    private const val BUNDLE_PASSWORD_ATTEMPTS = 3
+
+    /**
+     * 3.4.51: one password bundle, decrypted, then each line inside it imported
+     * by exactly the rules a pasted link follows.
+     *
+     * Nothing is stored from a bundle that did not open — the password is held
+     * in this frame only, never written anywhere, and a wrong one costs a retry
+     * rather than a half-import.
+     */
+    private fun importBundle(
+        context: Context,
+        link: String,
+        askPassword: ((attempt: Int) -> String?)?,
+    ): ImportResult {
+        if (!SlipNetCrypto.keyPresent()) {
+            ConnectionLog.record(SlipNetCrypto.NO_KEY_MESSAGE)
+            return ImportResult(0, 1, Strings.t(SlipNetCrypto.NO_KEY_MESSAGE))
+        }
+        var plain: String? = null
+        for (attempt in 0 until BUNDLE_PASSWORD_ATTEMPTS) {
+            val typed = askPassword?.invoke(attempt)
+            if (typed.isNullOrEmpty()) return ImportResult(0, 1)
+            when (val opened = SlipNetCrypto.openBundle(link, typed)) {
+                is SlipNetCrypto.BundleResult.Text -> { plain = opened.value; break }
+                SlipNetCrypto.BundleResult.WrongPassword -> continue
+                SlipNetCrypto.BundleResult.Malformed -> return ImportResult(0, 1)
+            }
+        }
+        val text = plain ?: return ImportResult(0, 1, Strings.t("Wrong password or corrupted data"))
+
+        var added = 0
+        var failed = 0
+        var refusal: String? = null
+        for (line in text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }) {
+            val holder = mutableListOf<String>()
+            val config = decodeShareLink(line, holder)
+            val key = holder.firstOrNull()?.trim().orEmpty()
+            if (config == null) { failed++; continue }
+            if (key.isEmpty() && !isSlipNet(config.engine)) { failed++; continue }
+            val refused = SlipNetLock.refusal(context, config)
+            if (refused != null) {
+                failed++
+                if (refusal == null) refusal = refused
+                continue
+            }
+            if (key.isNotEmpty()) putKey(context, config.id, key)
+            upsert(context, config)
+            added++
+        }
+        if (added == 0 && failed == 0) failed = 1
+        return ImportResult(added, failed, refusal)
+    }
+
+    /**
+     * 3.4.51: what one config may export.
+     *
+     * An unlocked profile exports the way it always has. A LOCKED profile is
+     * refused unless its record allows re-sharing, and then the output is
+     * `slipnet-enc://` only — the lock fields travel sealed, so the recipient
+     * cannot strip the lock by editing a plaintext link.
+     */
+    fun exportLink(context: Context, config: Config): String? {
+        if (!isSlipNet(config.engine)) return encodeShareLink(config, getKey(context, config.id))
+        if (!config.isLocked) return SlipNetLink.encode(config)
+        return SlipNetLink.encodeReshare(config)
+    }
+
+    /** Export-all: a locked profile is skipped unless it allows re-sharing. */
+    fun exportableLinks(context: Context, configs: List<Config>): List<String> {
+        val out = mutableListOf<String>()
+        for (config in configs) {
+            if (config.isLocked && !config.allowSharing) continue
+            exportLink(context, config)?.let { out.add(it) }
+        }
+        return out
     }
 
     /**

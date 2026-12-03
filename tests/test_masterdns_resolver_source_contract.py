@@ -112,7 +112,7 @@ class DropdownShape(unittest.TestCase):
         self.assertIn("MasterDnsResolvers.hintKey(masterDnsResolverSource)", basic)
         self.assertIn("edit.hint =", basic)
         # A built-in stands for an empty box, so the box opens empty for one.
-        self.assertIn("} else \"\",", basic)
+        self.assertIn("else -> \"\"", basic)
 
 
 class OneSourceAtATime(unittest.TestCase):
@@ -146,7 +146,11 @@ class OneSourceAtATime(unittest.TestCase):
         self.assertIn("val source = masterDnsResolverSource", body)
         self.assertIn("val customResolvers = source == MasterDnsResolvers.SOURCE_CUSTOM", body)
         # A built-in saves no text at all: the engine reads the asset.
-        self.assertIn("resolvers = if (customResolvers) boxResolvers else \"\",", body)
+        # 3.4.51: a profile whose resolvers are hidden keeps its stored list
+        # when the (deliberately empty) box is saved untouched.
+        self.assertIn("existing?.resolversHidden == true && boxResolvers.isBlank() -> existing.resolvers", body)
+        self.assertIn("customResolvers -> boxResolvers", body)
+        self.assertIn("else -> \"\"", body)
         self.assertIn("resolverSource = source,", body)
         # The empty-box refusal only applies to Custom; a built-in has no box
         # to validate.

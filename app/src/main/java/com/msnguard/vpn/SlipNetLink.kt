@@ -34,21 +34,115 @@ object SlipNetLink {
     private const val DEFAULT_TCP_PORT = 1080
     private const val DEFAULT_TCP_HOST = "127.0.0.1"
 
+    /**
+     * 3.4.51: our own export — an UNLOCKED profile, shared the way it always was.
+     *
+     * Byte-identical to what 3.4.51 shipped except for fields 31..37, which now
+     * carry the record's real lock values instead of a hardcoded "0"/"" — a
+     * profile that is not locked still writes "0" and "" there, so a link's
+     * shape does not change for anyone who never locks anything.
+     */
     fun encode(config: MasterDnsConfigs.Config): String {
+        val fields = buildFields(config, Lock.of(config))
+        return SCHEME + android.util.Base64.encodeToString(
+            fields.joinToString(DELIM).toByteArray(Charsets.UTF_8),
+            android.util.Base64.NO_WRAP,
+        )
+    }
+
+    /**
+     * 3.4.51: lock a profile and hand back a `slipnet-enc://` link.
+     *
+     * This is the Export Profile dialog's locked branch, and the only way to
+     * WRITE a lock: the password becomes field 32 as a salted hash (never the
+     * password itself), the toggles pick the resolver field, and the whole
+     * record is AES-256-GCM sealed with SlipNet's key — the same key, so SlipNet
+     * opens what this writes and the reverse holds.
+     *
+     * [expirationDays] <= 0 means "no expiry" (field 33 stays 0).
+     */
+    fun encodeLocked(
+        config: MasterDnsConfigs.Config,
+        password: String,
+        hideResolvers: Boolean,
+        expirationDays: Int,
+        allowResharing: Boolean,
+        boundDeviceId: String,
+    ): String? {
+        if (password.isEmpty()) return null
+        val expiry = if (expirationDays > 0) {
+            System.currentTimeMillis() + expirationDays * 86_400_000L
+        } else {
+            0L
+        }
+        val lock = Lock(
+            isLocked = true,
+            passwordHash = SlipNetLock.hashPassword(password),
+            expirationDate = expiry,
+            allowSharing = allowResharing,
+            boundDeviceId = boundDeviceId.trim(),
+            resolversHidden = hideResolvers,
+            hiddenResolvers = if (hideResolvers) resolverField(customResolversOf(config)) else "",
+        )
+        val record = buildFields(config, lock).joinToString(DELIM)
+        return SlipNetCrypto.makeSingleLink(record)
+    }
+
+    /**
+     * 3.4.51: re-share a profile that is ALREADY locked.
+     *
+     * Refused unless the record allows it (`allowSharing`), and then the output
+     * is `slipnet-enc://` — its lock fields travel intact, so the recipient
+     * cannot strip the lock by editing a plaintext link. A plain `slipnet://`
+     * is never produced for a locked profile.
+     */
+    fun encodeReshare(config: MasterDnsConfigs.Config): String? {
+        if (!config.isLocked) return null
+        if (!config.allowSharing) return null
+        val record = buildFields(config, Lock.of(config)).joinToString(DELIM)
+        return SlipNetCrypto.makeSingleLink(record)
+    }
+
+    /** The 31..37 values a record carries. [of] reads them off a stored config. */
+    private data class Lock(
+        val isLocked: Boolean,
+        val passwordHash: String,
+        val expirationDate: Long,
+        val allowSharing: Boolean,
+        val boundDeviceId: String,
+        val resolversHidden: Boolean,
+        val hiddenResolvers: String,
+    ) {
+        companion object {
+            fun of(config: MasterDnsConfigs.Config) = Lock(
+                isLocked = config.isLocked,
+                passwordHash = config.lockPasswordHash,
+                expirationDate = config.expirationDate,
+                allowSharing = config.allowSharing,
+                boundDeviceId = config.boundDeviceId,
+                resolversHidden = config.resolversHidden,
+                hiddenResolvers = if (config.resolversHidden) SlipNetLink.resolverField(SlipNetLink.customResolversOf(config)) else "",
+            )
+        }
+    }
+
+    private fun customResolversOf(config: MasterDnsConfigs.Config): String =
+        if (config.resolverSource == MasterDnsResolvers.SOURCE_CUSTOM) config.resolvers else ""
+
+    /** The one place the v30 field list lives; both writers go through it. */
+    private fun buildFields(config: MasterDnsConfigs.Config, lock: Lock): List<String> {
         val s = config.slipnet.normalized()
         val engine = config.engine
         val ssh = MasterDnsConfigs.isSshMode(engine)
-        val customResolvers = if (config.resolverSource == MasterDnsResolvers.SOURCE_CUSTOM) {
-            config.resolvers
-        } else {
-            ""
-        }
+        val customResolvers = customResolversOf(config)
         val fields = listOf(
             VERSION,                                        // 0
             engine,                                         // 1
             clean(config.remark),                           // 2
             clean(config.domain),                           // 3
-            resolverField(customResolvers),                 // 4
+            // 4: left empty when the exporters hides the resolvers; they then
+            // ride field 37, which the parser still reads for the ENGINE.
+            if (lock.resolversHidden) "" else resolverField(customResolvers),  // 4
             bool(s.dnsttAuthoritative),                     // 5 authoritativeMode
             DEFAULT_KEEPALIVE.toString(),                   // 6
             DEFAULT_CONGESTION,                             // 7
@@ -75,13 +169,13 @@ object SlipNetLink {
             "443",                                          // 28 naivePort
             "",                                             // 29 naiveUsername
             b64(""),                                        // 30 naivePassword
-            "0",                                            // 31 isLocked
-            "",                                             // 32 lockPasswordHash
-            "0",                                            // 33 expirationDate
-            "1",                                            // 34 allowSharing
-            "",                                             // 35 boundDeviceId
-            "0",                                            // 36 resolversHidden
-            "",                                             // 37 hiddenResolvers
+            bool(lock.isLocked),                            // 31 isLocked
+            clean(lock.passwordHash),                       // 32 lockPasswordHash
+            lock.expirationDate.toString(),                 // 33 expirationDate
+            bool(lock.allowSharing),                        // 34 allowSharing
+            clean(lock.boundDeviceId),                      // 35 boundDeviceId
+            bool(lock.resolversHidden),                     // 36 resolversHidden
+            clean(lock.hiddenResolvers),                    // 37 hiddenResolvers
             bool(s.noizdnsStealth),                         // 38
             s.dnsPayloadSize.toString(),                    // 39
             "0",                                            // 40 socks5ServerPort (unused here)
@@ -130,14 +224,34 @@ object SlipNetLink {
             clean(s.soarDiscoveryCustom),                   // 83
         )
         check(fields.size == FIELD_COUNT) { "slipnet link layout drifted: ${fields.size}" }
-        return SCHEME + android.util.Base64.encodeToString(
-            fields.joinToString(DELIM).toByteArray(Charsets.UTF_8),
-            android.util.Base64.NO_WRAP,
-        )
+        return fields
     }
 
+    /**
+     * 3.4.51: one entry point per scheme.
+     *
+     * `slipnet-enc://` is decrypted and then parsed by the SAME [decodeRecord] a
+     * plaintext link uses, so the two paths can never drift. A
+     * `slipnet-bundle-enc://` link holds several records behind a password and
+     * is NOT decoded here: the importer asks for the password and calls
+     * [decodeRecord] per line.
+     */
     fun decode(text: String): MasterDnsConfigs.Config? {
         val raw = text.trim()
+        if (SlipNetCrypto.isBundle(raw)) return null
+        if (SlipNetCrypto.isSingle(raw)) {
+            if (!SlipNetCrypto.keyPresent()) {
+                ConnectionLog.record(SlipNetCrypto.NO_KEY_MESSAGE)
+                return null
+            }
+            val record = SlipNetCrypto.openSingle(raw)
+            if (record == null) {
+                // No payload, no content: a wrong key must not spill anything.
+                ConnectionLog.record("SlipNet link: encrypted payload could not be opened")
+                return null
+            }
+            return decodeRecord(record)
+        }
         if (!raw.startsWith(SCHEME, ignoreCase = true)) return null
         val payload = raw.substring(SCHEME.length).trim()
         val bytes = try {
@@ -150,7 +264,20 @@ object SlipNetLink {
                 return null
             }
         }
-        val fields = String(bytes, Charsets.UTF_8).split(DELIM)
+        return decodeRecord(String(bytes, Charsets.UTF_8))
+    }
+
+    /**
+     * 3.4.51: the v30 record parser, shared by all three schemes.
+     *
+     * Lock fields 31..37 are part of the record and stay part of the MODEL: the
+     * domain, resolvers, public key and credentials are parsed exactly as
+     * before — a locked profile must connect with its real data — while the
+     * fields saying "do not show this" are kept beside them, so nothing
+     * downstream has to guess.
+     */
+    fun decodeRecord(record: String): MasterDnsConfigs.Config? {
+        val fields = record.split(DELIM)
         if (fields.size < 4) {
             ConnectionLog.record("SlipNet link: not a profile record")
             return null
@@ -164,7 +291,25 @@ object SlipNetLink {
         fun i(i: Int, dflt: Int): Int = f(i).toIntOrNull() ?: dflt
         fun b(i: Int): Boolean = f(i) == "1"
 
-        val resolvers = resolverLines(f(4).ifBlank { f(37) })
+        // 31 isLocked / 32 lockPasswordHash / 33 expirationDate / 34 allowSharing
+        // 35 boundDeviceId / 36 resolversHidden / 37 hiddenResolvers
+        val isLocked = b(31)
+        val lockPasswordHash = f(32)
+        val expirationDate = f(33)
+        val allowSharing = b(34)
+        val boundDeviceId = f(35)
+        val resolversHidden = b(36)
+        val hiddenResolvers = f(37)
+
+        // 3.4.51 fix: a record may hide its resolvers in field 37. They still
+        // reach the ENGINE through [resolvers] — that is what makes the profile
+        // connect — but the flag now says "do not render them", which is what
+        // the editor's resolver box checks before painting anything.
+        val hiddenOnly = resolverLines(hiddenResolvers)
+        val shownResolvers = resolverLines(f(4))
+        val resolverText = shownResolvers.ifBlank { hiddenOnly }
+        val hiddenFlag = resolversHidden || (isLocked && shownResolvers.isBlank() && hiddenOnly.isNotBlank())
+
         val name = f(2).ifBlank { MasterDnsConfigs.engineLabelFor(engine) }
         val settings = SlipNetSettings(
             publicKey = f(11),
@@ -215,8 +360,8 @@ object SlipNetLink {
             remark = name,
             domain = f(3),
             method = 0, // the SlipNet engines fix their own crypto
-            resolvers = resolvers,
-            resolverSource = if (resolvers.isNotBlank()) {
+            resolvers = resolverText,
+            resolverSource = if (resolverText.isNotBlank()) {
                 MasterDnsResolvers.SOURCE_CUSTOM
             } else {
                 MasterDnsResolvers.DEFAULT_SOURCE
@@ -225,6 +370,12 @@ object SlipNetLink {
             fastMode = false,
             engine = engine,
             slipnet = settings,
+            isLocked = isLocked,
+            lockPasswordHash = lockPasswordHash,
+            expirationDate = expirationDate.toLongOrNull() ?: 0L,
+            allowSharing = allowSharing,
+            boundDeviceId = boundDeviceId,
+            resolversHidden = hiddenFlag,
         )
     }
 

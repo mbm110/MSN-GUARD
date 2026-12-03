@@ -107,7 +107,7 @@ class SchemeRouting(unittest.TestCase):
         self.assertIn('const val SCHEME_STORM_WHITEDNS = "stormdns://"', CFG)
         # Both schemes stay in the paste-scanner list, so no old link is lost.
         self.assertIn(
-            "listOf(SCHEME_STORM, SCHEME_STORM_WHITEDNS, SCHEME_COTTEN, SlipNetLink.SCHEME)", CFG
+            "SCHEME_STORM,", CFG
         )
 
 
@@ -150,7 +150,13 @@ class MultiLinkExtraction(unittest.TestCase):
     def test_scan_covers_exactly_the_three_schemes(self):
         # 3.4.51 adds SlipNet's own scheme as the fourth (still input-only for
         # the others): masterdns, stormdns, cottendns, slipnet.
-        self.assertIn("SCHEME_STORM, SCHEME_STORM_WHITEDNS, SCHEME_COTTEN, SlipNetLink.SCHEME", CFG)
+        # 3.4.51: six entries now — SlipNet's plaintext and encrypted singles,
+        # plus the password bundle.
+        block = CFG[CFG.index("private val importSchemes"):CFG.index("private const val LINK_TRAILING")]
+        for scheme in ("SCHEME_STORM", "SCHEME_STORM_WHITEDNS", "SCHEME_COTTEN",
+                       "SlipNetLink.SCHEME", "SlipNetCrypto.SCHEME_ENC",
+                       "SlipNetCrypto.SCHEME_BUNDLE"):
+            self.assertIn(scheme, block, scheme)
         self.assertEqual(CFG.count("Scheme a share link carries"), 1)
         self.assertNotIn('"soar://"', CFG)
 
@@ -166,8 +172,16 @@ class MultiLinkExtraction(unittest.TestCase):
         self.assertIn("return out.distinct()", CFG)
 
     def test_import_creates_a_new_config_per_link_and_counts_failures(self):
-        self.assertIn("fun importShareLinks(context: Context, text: String): ImportResult", CFG)
-        self.assertIn("data class ImportResult(val added: Int, val failed: Int)", CFG)
+        # 3.4.51: the importer gained an optional password provider for
+        # slipnet-bundle-enc:// links; the two-argument call is still valid.
+        self.assertRegex(
+            CFG,
+            r"fun importShareLinks\(\s*context: Context,\s*text: String,\s*"
+            r"askPassword: \(\(attempt: Int\) -> String\?\)\? = null,\s*\): ImportResult",
+        )
+        self.assertIn("data class ImportResult(", CFG)
+        self.assertIn("val added: Int,", CFG)
+        self.assertIn("val failed: Int,", CFG)
         # 3.4.51: a SlipNet link carries no SecureStore key, so the gate splits.
         self.assertIn("if (config == null) { failed++; continue }", CFG)
         self.assertIn("if (key.isEmpty() && !isSlipNet(config.engine)) { failed++; continue }", CFG)
@@ -298,7 +312,7 @@ class Strings(unittest.TestCase):
 
     def test_russian_pin_tracks_the_table(self):
         pin = read("tests/test_russian_strings.py")
-        self.assertIn("self.assertEqual(len(keys), 1024)", pin)
+        self.assertIn("self.assertEqual(len(keys), 1054)", pin)
 
 
 class VersionPins(unittest.TestCase):

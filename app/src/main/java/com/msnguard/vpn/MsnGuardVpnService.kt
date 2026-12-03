@@ -3725,6 +3725,12 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 if (config == null) {
                     error(Strings.t("No MasterDNS config selected — add one on the DNS page"))
                 }
+                // 3.4.51: the lock's two gates are re-checked HERE, not only at
+                // import — a profile can sit in the list for weeks, and an
+                // expired or foreign-bound one must not start a tunnel. A locked
+                // profile otherwise connects exactly like an unlocked one: its
+                // full data is in the model, only the UI hides it.
+                SlipNetLock.refusal(this, config)?.let { error(it) }
                 // 3.4.51: a SlipNet profile carries its PUBLIC key inside the
                 // profile and has no SecureStore secret, so the key check only
                 // applies to the MasterDNS engines.

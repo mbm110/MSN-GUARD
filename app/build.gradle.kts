@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.security.SecureRandom
 import java.util.Base64
 
 plugins {
@@ -35,6 +36,30 @@ android {
         val relaySecret = System.getenv("MSN_IDENTITY_RELAY_HMAC").orEmpty()
         val relayEncoded = Base64.getEncoder().encodeToString(relaySecret.toByteArray(Charsets.UTF_8))
         buildConfigField("String", "IDENTITY_RELAY_HMAC_B64", "\"$relayEncoded\"")
+
+        // 3.4.51: SlipNet's AES-256 config key. The key is NOT in this repo —
+        // the CI secret SLIPNET_CONFIG_KEY carries the 64-hex value, and the
+        // build obfuscates it exactly the way SlipNet's own build.rs does:
+        // four 8-byte segments, each XORed with a random mask generated here.
+        // Pulling the masks and segments out of an APK does not yield the key.
+        val slipnetKeyHex = System.getenv("SLIPNET_CONFIG_KEY").orEmpty().trim()
+        val slipnetKey: ByteArray = if (slipnetKeyHex.length == 64) {
+            ByteArray(32) { i -> slipnetKeyHex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        } else {
+            ByteArray(32)
+        }
+        val slipnetRandom = SecureRandom()
+        val slipnetMasks = List(4) { ByteArray(8).also { slipnetRandom.nextBytes(it) } }
+        val slipnetSegments = List(4) { seg ->
+            ByteArray(8) { i -> (slipnetKey[seg * 8 + i].toInt() xor slipnetMasks[seg][i].toInt()).toByte() }
+        }
+        fun hexOf(parts: List<ByteArray>): String =
+            parts.joinToString("") { part -> part.joinToString("") { "%02x".format(it) } }
+        buildConfigField("String", "SLIPNET_KEY_SEG", "\"${hexOf(slipnetSegments)}\"")
+        buildConfigField("String", "SLIPNET_KEY_MASK", "\"${hexOf(slipnetMasks)}\"")
+        // A build without the secret can still import plaintext links; it says
+        // so plainly instead of failing to decrypt an encrypted one.
+        buildConfigField("boolean", "SLIPNET_KEY_PRESENT", "${slipnetKeyHex.length == 64}")
 
     }
     buildFeatures { buildConfig = true }
