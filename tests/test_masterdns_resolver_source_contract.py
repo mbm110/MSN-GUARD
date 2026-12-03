@@ -91,8 +91,14 @@ class DropdownShape(unittest.TestCase):
         # Above the resolver box in the view order.
         self.assertLess(basic.index('group(Strings.t("Resolver source")'),
                         basic.index('field("resolvers"'))
-        # Grouped like every other field: caption above, control below.
-        self.assertIn('basicBody.addView(group(Strings.t("Resolver source"), resolverSourceDropdown))', basic)
+        # Grouped like every other field: caption above, control below. Since
+        # 3.4.51 the row is created once and its POSITION is owned by the
+        # engine (SlipNet reads it mid-form, Storm/Cotten at the bottom), so
+        # what is pinned here is the pairing, not a addView call site.
+        self.assertIn(
+            'val resolverSourceRow = group(Strings.t("Resolver source"), resolverSourceDropdown)', basic)
+        self.assertLess(basic.index('reparent(resolverHost, resolverSourceRow)'),
+                        basic.index('reparent(resolverHost, rowViews["resolvers"])'))
         # A new config opens on 7629, and the rail of sources is index 0.
         self.assertEqual(RESOLVERS.count("const val SOURCE_7629"), 1)
         self.assertIn('"7629 resolvers"', RESOLVERS)

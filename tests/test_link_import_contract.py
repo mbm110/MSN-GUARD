@@ -298,7 +298,7 @@ class Strings(unittest.TestCase):
 
     def test_russian_pin_tracks_the_table(self):
         pin = read("tests/test_russian_strings.py")
-        self.assertIn("self.assertEqual(len(keys), 1020)", pin)
+        self.assertIn("self.assertEqual(len(keys), 1024)", pin)
 
 
 class VersionPins(unittest.TestCase):

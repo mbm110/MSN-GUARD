@@ -1047,6 +1047,10 @@ class MainActivity : Activity() {
             if (resultCode == RESULT_OK) data?.data?.let(::readMasterDnsResolvers)
             return
         }
+        if (requestCode == MASTERDNS_KEY_IMPORT_REQUEST) {
+            if (resultCode == RESULT_OK) data?.data?.let(::readMasterDnsPrivateKey)
+            return
+        }
         if (requestCode == VPN_REQUEST && resultCode == RESULT_OK) {
             pendingConfig?.let(::connect)
         } else if (requestCode == VPN_REQUEST) {
@@ -2711,6 +2715,17 @@ class MainActivity : Activity() {
                 boxStrokeColor = DIVIDER
             }
 
+        /**
+         * Every Basic-tab row that the engine decides the POSITION of.
+         *
+         * The order is not fixed: the eight SlipNet modes read Remark and
+         * Domain at the top and the resolver group in the middle, while
+         * Storm/Cotten keep their original order. Building the rows once and
+         * re-adding the SAME views (never a second copy) is what lets the
+         * order change without losing anything typed.
+         */
+        val rowViews = LinkedHashMap<String, LinearLayout>()
+
         fun field(
             key: String, title: String, initial: String,
             inputType: Int, multiline: Boolean = false,
@@ -2739,7 +2754,10 @@ class MainActivity : Activity() {
                     override fun afterTextChanged(s: android.text.Editable?) {}
                 })
             }
-            host.addView(group(title, box))
+            val row = group(title, box)
+            // A legacyHost field stays where its container puts it; everything
+            // else is parked for applyBasicRows, which owns the order.
+            if (host === basicBody) rowViews[key] = row else host.addView(row)
             return edit
         }
 
@@ -2768,18 +2786,26 @@ class MainActivity : Activity() {
                 basicBody.post { rebuildCottenSection?.invoke() }
             }
         }
-        basicBody.addView(group(Strings.t("DNS engine"), engineBox))
+        // The engine row leads both orders; it is only re-added, never rebuilt.
+        val engineRow = group(Strings.t("DNS engine"), engineBox)
 
         // Container for the per-engine settings: empty for StormDNS, Cotten for
         // CottenDNS, the SlipNet block for the eight SlipNet modes. Rebuilt in
         // place when the engine or any control inside it changes.
         val cottenHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        basicBody.addView(cottenHost)
+        // Where the shared resolver group (source + list + import) lives.
+        // Storm and Cotten read it at the bottom of the form; SlipNet reads it
+        // in the middle, right after DNS transport, so the SAME views are
+        // re-parented into the SlipNet block instead of a second copy existing.
+        val resolverHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         // The MasterDNS-only fields (SecureStore key + encryption method) live
         // in their own container: a SlipNet profile has a public key inside the
         // profile and its engines fix their own crypto, so showing them there
         // would offer choices that do nothing.
         val legacyHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // Filled in once every Basic row exists; the rebuild hooks below call
+        // it through this forward declaration.
+        var applyBasicRows: () -> Unit = {}
         rebuildCottenSection = {
             cottenHost.removeAllViews()
             masterDnsCottenNumberFields.clear()
@@ -2787,16 +2813,20 @@ class MainActivity : Activity() {
                 masterDnsEngineValue == MasterDnsConfigs.ENGINE_COTTEN ->
                     cottenHost.addView(buildCottenSection(onRebuild = { rebuildCottenSection?.invoke() }))
                 MasterDnsConfigs.isSlipNet(masterDnsEngineValue) ->
-                    cottenHost.addView(buildSlipNetSection(onRebuild = { rebuildCottenSection?.invoke() }))
+                    cottenHost.addView(buildSlipNetSection(
+                        // Posted: a control inside the section asks for this
+                        // rebuild, and it must not be detached mid-dispatch.
+                        onRebuild = { basicBody.post { rebuildCottenSection?.invoke() } },
+                        resolverHost = resolverHost,
+                    ))
             }
             legacyHost.visibility =
                 if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) View.GONE else View.VISIBLE
+            applyBasicRows()
         }
-        rebuildCottenSection?.invoke()
 
         field("remark", Strings.t("Remark"), existing?.remark ?: "", InputType.TYPE_CLASS_TEXT)
         field("domain", Strings.t("Domain"), existing?.domain ?: "", InputType.TYPE_CLASS_TEXT)
-        basicBody.addView(legacyHost)
         field("key", Strings.t("Encryption key"),
             existing?.let { MasterDnsConfigs.getKey(this, it.id) } ?: "",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
@@ -2815,11 +2845,14 @@ class MainActivity : Activity() {
         field("mtuParallel", Strings.t("Parallel MTU tests"),
             (existing?.let { masterDnsAdvanceOf(it)[MasterDnsTuning.MTU_PARALLELISM_KEY] } ?: "50"),
             InputType.TYPE_CLASS_NUMBER)
-        basicBody.addView(label(
+        val mtuCaptionRow = label(
             Strings.t("More parallel MTU tests can make the first connection faster, but may put pressure on the phone."),
             12.5f, MUTED,
-        ), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            .apply { topMargin = dp(6) })
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(6) }
+        }
 
         // Fast: a real switch, wired to STARTUP_MODE by MasterDnsEngine.
         val fastRow = LinearLayout(this).apply {
@@ -2845,9 +2878,9 @@ class MainActivity : Activity() {
         }
         masterDnsFastValue = fastSwitch.isChecked
         fastRow.addView(fastSwitch)
-        basicBody.addView(fastRow, LinearLayout.LayoutParams(
+        fastRow.layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ))
+        )
 
         // Resolver source: which list actually reaches the engine. The two
         // built-ins live in assets and leave the box empty; typing, pasting or
@@ -2887,9 +2920,13 @@ class MainActivity : Activity() {
                 resolverGuard = false
             }
             applyResolverHint()
+            // A built-in stands for thousands of resolvers, a custom box for as
+            // many as it holds — that count is what gates mode/spread (D2).
+            // Posted: this dropdown lives inside the block being rebuilt.
+            basicBody.post { rebuildCottenSection?.invoke() }
         }
         resolverBox = resolverSourceDropdown
-        basicBody.addView(group(Strings.t("Resolver source"), resolverSourceDropdown))
+        val resolverSourceRow = group(Strings.t("Resolver source"), resolverSourceDropdown)
 
         // Resolvers: multi-line, and empty while a built-in list is selected.
         val resolverField = field("resolvers", Strings.t("Resolvers"),
@@ -2912,9 +2949,62 @@ class MainActivity : Activity() {
                 applyResolverHint()
             }
         })
-        basicBody.addView(createSettingsButton(Strings.t("Import DNS resolvers from TXT")) {
+        // The resolver count decides whether Resolver mode is shown at all
+        // (D2), so the section is rebuilt when the box loses focus — never on
+        // each keystroke, which would steal the cursor mid-word.
+        resolverField.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus && MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) {
+                val now = SlipNetSettings.resolverTokens(resolverField.text?.toString().orEmpty()).size
+                if (now != masterDnsResolverCountAtBuild) {
+                    basicBody.post { rebuildCottenSection?.invoke() }
+                }
+            }
+        }
+        val importResolversRow = createSettingsButton(Strings.t("Import DNS resolvers from TXT")) {
             importMasterDnsResolvers()
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+                .apply { topMargin = dp(10) }
+        }
+
+        // ---- the Basic tab's order, owned by the selected engine ----
+        fun reparent(parent: LinearLayout, child: View?) {
+            child ?: return
+            (child.parent as? ViewGroup)?.removeView(child)
+            parent.addView(child)
+        }
+        applyBasicRows = {
+            val slip = MasterDnsConfigs.isSlipNet(masterDnsEngineValue)
+            basicBody.removeAllViews()
+            // SlipNet's editor reads Remark and Domain at the top, right under
+            // the engine picker; Storm/Cotten keep the order they shipped with.
+            reparent(basicBody, engineRow)
+            if (slip) {
+                reparent(basicBody, rowViews["remark"])
+                reparent(basicBody, rowViews["domain"])
+                reparent(basicBody, cottenHost)
+            } else {
+                reparent(basicBody, cottenHost)
+                reparent(basicBody, rowViews["remark"])
+                reparent(basicBody, rowViews["domain"])
+                reparent(basicBody, legacyHost)
+            }
+            reparent(basicBody, rowViews["mtuParallel"])
+            reparent(basicBody, mtuCaptionRow)
+            reparent(basicBody, fastRow)
+            // The three resolver rows always live inside their container, in
+            // this order; only the container's place (or its absence, under
+            // DoH) depends on the engine.
+            reparent(resolverHost, resolverSourceRow)
+            reparent(resolverHost, rowViews["resolvers"])
+            reparent(resolverHost, importResolversRow)
+            if (!slip) {
+                // SlipNet parented it inside its own block; for every other
+                // engine it stays where it has always been, at the bottom.
+                reparent(basicBody, resolverHost)
+            }
+        }
+        rebuildCottenSection?.invoke()
 
         // ---- Advance tab (generated from the engine's tuning base) ----
         val fields = masterDnsTuningFields
@@ -3065,6 +3155,14 @@ class MainActivity : Activity() {
 
     /** 3.4.51: the SlipNet block of the profile being edited. */
     private var masterDnsSlipnet: SlipNetSettings = SlipNetSettings.DEFAULTS
+    /**
+     * How many resolvers the box (or the selected built-in list) stood for when
+     * the section was last built. Losing focus compares against it to decide
+     * whether the D2 gate needs re-evaluating — typing alone never rebuilds.
+     */
+    private var masterDnsResolverCountAtBuild: Int = -1
+    /** The PEM field an "Import Key File" pick will fill, while it is open. */
+    private var masterDnsKeyImportTarget: android.widget.EditText? = null
     /** Numeric CottenMax inputs of the open editor, keyed by their settings name. */
     private val masterDnsCottenNumberFields: MutableMap<String, EditText> = mutableMapOf()
     /** The range each numeric input must satisfy, so save can reject by name. */
@@ -3426,7 +3524,28 @@ class MainActivity : Activity() {
      * their own crypto (Noise+KCP for DNSTT/NoizDNS/VayDNS, X25519+ChaCha20-
      * Poly1305 for Soar), so a selector would be a knob that does nothing.
      */
-    private fun buildSlipNetSection(onRebuild: () -> Unit): LinearLayout {
+    /**
+     * The SlipNet block of the profile editor, in SlipNet's own field order.
+     *
+     * The eight DNS modes are read top to bottom exactly as SlipNet's single
+     * column editor presents them (EditProfileScreen.kt, the normal-profile
+     * branch); the one row MSN-GUARD adds — the per-profile MTU — comes last,
+     * just before the form's shared Parallel/Fast rows and Save.
+     *
+     * [resolverHost] holds the form's shared Resolver source / list / import
+     * rows. SlipNet reads that group in the MIDDLE of its block, so the SAME
+     * views are re-parented in here — never a second copy — and go back to the
+     * bottom of the form for Storm/Cotten. That is why switching engines, or
+     * rebuilding for a visibility rule, never loses what was typed.
+     *
+     * Values live in [masterDnsSlipnet] and are written on every change, so
+     * rows are only added when they are shown: a hidden row can never carry
+     * stale text back into the saved profile.
+     */
+    private fun buildSlipNetSection(
+        onRebuild: () -> Unit,
+        resolverHost: LinearLayout,
+    ): LinearLayout {
         val engine = masterDnsEngineValue
         val s = masterDnsSlipnet
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -3560,178 +3679,359 @@ class MainActivity : Activity() {
             masterDnsSlipnet = block(masterDnsSlipnet).normalized()
         }
 
-        // ---- the profile's own identity ----
-        root.addView(text(
-            Strings.t("Public key"), s.publicKey,
-            multiline = true,
-        ) { raw -> update { it.copy(publicKey = raw.trim()) } })
-        root.addView(caption(if (soar) {
+        /**
+         * A rebuild detaches every row, including the control that just fired,
+         * so it runs from the main loop after that control finished dispatching.
+         * Typing in a text field never calls this — only dropdowns and switches
+         * that change what is visible do.
+         */
+        fun rebuildSoon() {
+            // The caller's hook already posts (see rebuildCottenSection), so the
+            // control that asked for this finishes dispatching first.
+            onRebuild()
+        }
+
+        // ---- the visibility rules, one named decision each (D1-D7) ----
+        // D1: DoH answers from dohUrl alone, so the resolver group is pointless
+        // there (SlipNetEngine.dnsAddress returns dohUrl before reading a list).
+        val doh = !soar && s.dnsTransport == SlipNetSettings.TRANSPORT_DOH
+        val boxTokenCount = SlipNetSettings.resolverTokens(
+            masterDnsEditorFields["resolvers"]?.text?.toString().orEmpty(),
+        ).size
+        // D2: a built-in list stands for thousands of resolvers; a custom box
+        // for exactly as many as it holds. SlipNet's test is "the string holds
+        // a comma", which is the same question.
+        val resolverCount =
+            if (MasterDnsResolvers.isBuiltIn(masterDnsResolverSource)) Int.MAX_VALUE else boxTokenCount
+        val manyResolvers = !doh && !soar && resolverCount > 1
+        val showSpread = manyResolvers && s.resolverMode == SlipNetSettings.MODE_ROUND_ROBIN
+        // D5: VayDNS has no authoritative mode — the engine never calls
+        // SetAuthoritativeMode for it, and SlipNet's editor has no such row.
+        val showAuthoritative = !soar && !vay
+        // D4: with authoritative on, auto-tune is not offered.
+        val showAutoTune = !soar && !(showAuthoritative && s.dnsttAuthoritative)
+        // D3: auto-tune already picks the payload size.
+        val showPayload = !soar && !s.dnsAutoTune
+        // D6: same for VayDNS's name length and rate limit.
+        val showVaySizing = !s.dnsAutoTune
+        // Remembered so losing focus on the resolver box can tell whether the
+        // D2 gate needs re-evaluating (typing itself must never rebuild).
+        masterDnsResolverCountAtBuild = boxTokenCount
+
+        // ---- rows, built once and placed below in SlipNet's order ----
+        val rows = ArrayList<View>()
+
+        val publicKeyRow = text(
+            Strings.t("Public key"), s.publicKey, multiline = true,
+        ) { raw -> update { it.copy(publicKey = raw.trim()) } }
+        publicKeyRow.addView(caption(if (soar) {
             Strings.t("Soar: Ed25519 public key from `soar-server pubkey` (base64 or hex).")
         } else {
             Strings.t("64 hex characters (the server's Noise public key).")
         }).apply { setPadding(0, dp(2), 0, 0) })
 
-        root.addView(text(
-            Strings.t("SOCKS username"), s.socksUsername,
-        ) { raw -> update { it.copy(socksUsername = raw.trim()) } })
-        root.addView(text(
-            Strings.t("SOCKS password"), s.socksPassword, password = true,
-        ) { raw -> update { it.copy(socksPassword = raw) } })
-
-        // ---- DNS transport (ignored by Soar, which picks its own paths) ----
-        if (!soar) {
-            val labels = listOf("UDP", "TCP", "DoT", "DoH")
-            root.addView(choice(
-                Strings.t("DNS transport"), labels, SlipNetSettings.TRANSPORTS, s.dnsTransport,
-            ) { picked -> update { it.copy(dnsTransport = picked) } })
-            if (s.dnsTransport == SlipNetSettings.TRANSPORT_DOH) {
-                root.addView(text(
-                    Strings.t("DoH URL"), s.dohUrl,
-                ) { raw -> update { it.copy(dohUrl = raw.trim()) } })
-                root.addView(caption(Strings.tf("Blank means %s", SlipNetSettings.DEFAULT_DOH_URL))
-                    .apply { setPadding(0, dp(2), 0, 0) })
-            }
-            root.addView(choice(
-                Strings.t("Resolver mode"), listOf("Fanout", "Round-robin"),
-                SlipNetSettings.RESOLVER_MODES, s.resolverMode,
-            ) { picked -> update { it.copy(resolverMode = picked) } })
-            root.addView(number(
-                Strings.t("Round-robin spread"), s.rrSpreadCount, 1..64,
-            ) { n -> update { it.copy(rrSpreadCount = n) } })
+        val transportRow = choice(
+            Strings.t("DNS transport"), listOf("UDP", "TCP", "DoT", "DoH"),
+            SlipNetSettings.TRANSPORTS, s.dnsTransport,
+        ) { picked ->
+            update { it.copy(dnsTransport = picked) }
+            rebuildSoon()
         }
 
-        // ---- sizing ----
-        root.addView(number(
-            Strings.t("Per-query payload"), s.dnsPayloadSize, 0..1500,
-            hint = Strings.t("KCP MTU ceiling per query. 0 means full capacity."),
-        ) { n -> update { it.copy(dnsPayloadSize = n) } })
-        root.addView(number(
-            Strings.t("Tunnel MTU"), s.tunMtu, SlipNetSettings.MIN_TUN_MTU..SlipNetSettings.MAX_TUN_MTU,
-        ) { n -> update { it.copy(tunMtu = n) } })
-        root.addView(toggle(
+        // DoH server presets: SlipNet's own 29, then "Custom URL…". Picking one
+        // only writes dohUrl — no new model field and no new link column.
+        val dohLabels = SlipNetSettings.DOH_PRESETS.map { it.first } + Strings.t("Custom URL…")
+        val dohIndex = SlipNetSettings.dohPresetIndex(s.dohUrl)
+            .let { if (it < 0) dohLabels.lastIndex else it }
+        val dohServerRow = group(Strings.t("DoH server"), masterDnsDropdown(dohLabels, dohIndex) { pos ->
+            val preset = SlipNetSettings.DOH_PRESETS.getOrNull(pos)
+            update { cur ->
+                when {
+                    preset != null -> cur.copy(dohUrl = preset.second)
+                    // "Custom URL…" over a hand-typed address keeps it.
+                    SlipNetSettings.dohPresetIndex(cur.dohUrl) < 0 -> cur
+                    else -> cur.copy(dohUrl = "")
+                }
+            }
+            rebuildSoon()
+        })
+
+        val dohUrlRow = text(Strings.t("DoH URL"), s.dohUrl) { raw ->
+            update { it.copy(dohUrl = raw.trim()) }
+        }
+        dohUrlRow.addView(caption(Strings.tf("Blank means %s", SlipNetSettings.DEFAULT_DOH_URL))
+            .apply { setPadding(0, dp(2), 0, 0) })
+
+        val resolverModeRow = choice(
+            Strings.t("Resolver mode"), listOf("Fanout", "Round-robin"),
+            SlipNetSettings.RESOLVER_MODES, s.resolverMode,
+        ) { picked ->
+            update { it.copy(resolverMode = picked) }
+            rebuildSoon()
+        }
+
+        val spreadRow = number(Strings.t("Round-robin spread"), s.rrSpreadCount, 1..64) { n ->
+            update { it.copy(rrSpreadCount = n) }
+        }
+
+        val authoritativeRow = toggle(
+            Strings.t("Authoritative mode"), s.dnsttAuthoritative,
+            note = Strings.t("Aggressive query rate — only for your own server."),
+        ) { on ->
+            update { it.copy(dnsttAuthoritative = on) }
+            rebuildSoon()
+        }
+
+        val autoTuneRow = toggle(
             Strings.t("Auto-tune sizes"), s.dnsAutoTune,
             note = Strings.t("Probe the resolvers first and adopt the largest name that answers."),
-        ) { on -> update { it.copy(dnsAutoTune = on) } })
-        if (!soar) {
-            root.addView(toggle(
-                Strings.t("Authoritative mode"), s.dnsttAuthoritative,
-                note = Strings.t("Aggressive query rate — only for your own server."),
-            ) { on -> update { it.copy(dnsttAuthoritative = on) } })
+        ) { on ->
+            update { it.copy(dnsAutoTune = on) }
+            rebuildSoon()
         }
 
-        // ---- NoizDNS ----
-        if (noiz) {
-            root.addView(toggle(
-                Strings.t("Stealth mode"), s.noizdnsStealth,
-                note = Strings.t("Trades speed for DPI resistance: jitter, slow polling, cover traffic."),
-            ) { on -> update { it.copy(noizdnsStealth = on) } })
-        }
+        val payloadRow = number(
+            Strings.t("Per-query payload"), s.dnsPayloadSize, 0..1500,
+            hint = Strings.t("KCP MTU ceiling per query. 0 means full capacity."),
+        ) { n -> update { it.copy(dnsPayloadSize = n) } }
+
+        val stealthRow = toggle(
+            Strings.t("Stealth mode"), s.noizdnsStealth,
+            note = Strings.t("Trades speed for DPI resistance: jitter, slow polling, cover traffic."),
+        ) { on -> update { it.copy(noizdnsStealth = on) } }
 
         // ---- VayDNS ----
-        if (vay) {
-            root.addView(toggle(
-                Strings.t("DNSTT compatibility"), s.vaydnsDnsttCompat,
-            ) { on -> update { it.copy(vaydnsDnsttCompat = on) } })
-            root.addView(choice(
-                Strings.t("Record type"),
-                SlipNetSettings.RECORD_TYPES.map { it.uppercase() },
-                SlipNetSettings.RECORD_TYPES, s.vaydnsRecordType,
-            ) { picked -> update { it.copy(vaydnsRecordType = picked) } })
-            root.addView(number(
-                Strings.t("Max QNAME length"), s.vaydnsMaxQnameLen, 0..255,
-                hint = Strings.tf("0 uses the engine default of %s.", SlipNetSettings.DEFAULT_VAYDNS_MAX_QNAME),
-            ) { n -> update { it.copy(vaydnsMaxQnameLen = n) } })
-            root.addView(number(Strings.t("Queries per second"), s.vaydnsRps, 0..100000,
-                hint = Strings.t("0 means unlimited.")) { n -> update { it.copy(vaydnsRps = n) } })
-            root.addView(number(Strings.t("Idle timeout (s)"), s.vaydnsIdleTimeout, 0..86400,
-                hint = Strings.t("smux session idle timeout. 0 uses the engine default.")) { n ->
-                update { it.copy(vaydnsIdleTimeout = n) }
-            })
-            root.addView(number(Strings.t("Keepalive (s)"), s.vaydnsKeepalive, 0..86400,
-                hint = Strings.t("smux keepalive interval. 0 uses the engine default.")) { n ->
-                update { it.copy(vaydnsKeepalive = n) }
-            })
-            root.addView(number(Strings.t("UDP timeout (ms)"), s.vaydnsUdpTimeout, 0..60000,
-                hint = Strings.t("Per-query response timeout. 0 uses the engine default.")) { n ->
-                update { it.copy(vaydnsUdpTimeout = n) }
-            })
-            root.addView(number(Strings.t("Max data labels"), s.vaydnsMaxNumLabels, 0..64,
-                hint = Strings.t("0 means unlimited.")) { n -> update { it.copy(vaydnsMaxNumLabels = n) } })
-            root.addView(number(Strings.t("Client ID size"), s.vaydnsClientIdSize, 0..8,
-                hint = Strings.t("Bytes. 0 uses the engine default of 2.")) { n ->
-                update { it.copy(vaydnsClientIdSize = n) }
-            })
+        val vayCompatRow = toggle(
+            Strings.t("DNSTT compatibility"), s.vaydnsDnsttCompat,
+        ) { on -> update { it.copy(vaydnsDnsttCompat = on) } }
+
+        val recordTypeRow = choice(
+            Strings.t("Record type"),
+            SlipNetSettings.RECORD_TYPES.map { it.uppercase() },
+            SlipNetSettings.RECORD_TYPES, s.vaydnsRecordType,
+        ) { picked -> update { it.copy(vaydnsRecordType = picked) } }
+
+        val maxQnameRow = number(
+            Strings.t("Max QNAME length"), s.vaydnsMaxQnameLen, 0..255,
+            hint = Strings.tf("0 uses the engine default of %s.", SlipNetSettings.DEFAULT_VAYDNS_MAX_QNAME),
+        ) { n -> update { it.copy(vaydnsMaxQnameLen = n) } }
+
+        val rpsRow = number(Strings.t("Queries per second"), s.vaydnsRps, 0..100000,
+            hint = Strings.t("0 means unlimited.")) { n -> update { it.copy(vaydnsRps = n) } }
+
+        val idleRow = number(Strings.t("Idle timeout (s)"), s.vaydnsIdleTimeout, 0..86400,
+            hint = Strings.t("smux session idle timeout. 0 uses the engine default.")) { n ->
+            update { it.copy(vaydnsIdleTimeout = n) }
+        }
+
+        val keepaliveRow = number(Strings.t("Keepalive (s)"), s.vaydnsKeepalive, 0..86400,
+            hint = Strings.t("smux keepalive interval. 0 uses the engine default.")) { n ->
+            update { it.copy(vaydnsKeepalive = n) }
+        }
+
+        val udpTimeoutRow = number(Strings.t("UDP timeout (ms)"), s.vaydnsUdpTimeout, 0..60000,
+            hint = Strings.t("Per-query response timeout. 0 uses the engine default.")) { n ->
+            update { it.copy(vaydnsUdpTimeout = n) }
+        }
+
+        val maxLabelsRow = number(Strings.t("Max data labels"), s.vaydnsMaxNumLabels, 0..64,
+            hint = Strings.t("0 means unlimited.")) { n -> update { it.copy(vaydnsMaxNumLabels = n) } }
+
+        val clientIdRow = number(Strings.t("Client ID size"), s.vaydnsClientIdSize, 0..8,
+            hint = Strings.t("Bytes. 0 uses the engine default of 2.")) { n ->
+            update { it.copy(vaydnsClientIdSize = n) }
         }
 
         // ---- Soar ----
-        if (soar) {
-            root.addView(toggle(
-                Strings.t("Resolver discovery"), s.soarDiscovery,
-                note = Strings.t("Let Soar probe resolver candidates itself."),
-            ) { on -> update { it.copy(soarDiscovery = on) } })
-            if (s.soarDiscovery) {
-                val countryLabels = listOf(Strings.t("Global"), "IR", "RU", "CN")
-                root.addView(choice(
-                    Strings.t("Discovery country"), countryLabels, SlipNetSettings.SOAR_COUNTRIES, s.soarCountry,
-                ) { picked -> update { it.copy(soarCountry = picked) } })
-                root.addView(choice(
-                    Strings.t("Discovery list"),
-                    listOf(Strings.t("Soar lists"), Strings.t("App list"), Strings.t("Custom")),
-                    SlipNetSettings.DISCOVERY_LISTS, s.soarDiscoveryList,
-                ) { picked -> update { it.copy(soarDiscoveryList = picked) } })
-                if (s.soarDiscoveryList == SlipNetSettings.LIST_CUSTOM) {
-                    root.addView(text(
-                        Strings.t("Custom candidates"), s.soarDiscoveryCustom, multiline = true,
-                    ) { raw -> update { it.copy(soarDiscoveryCustom = raw) } })
-                    root.addView(caption(Strings.t("IP or IP:port, one per line. Hostnames are refused."))
-                        .apply { setPadding(0, dp(2), 0, 0) })
-                }
-            }
-            root.addView(choice(
-                Strings.t("TCP/53 mode"),
-                listOf(Strings.t("Auto"), Strings.t("On"), Strings.t("Only"), Strings.t("Off")),
-                SlipNetSettings.TCP_MODES, s.soarTcpMode,
-            ) { picked -> update { it.copy(soarTcpMode = picked) } })
-            root.addView(number(
-                Strings.t("Query size"), s.soarQuerySize,
-                SlipNetSettings.MIN_SOAR_QUERY..SlipNetSettings.MAX_SOAR_QUERY,
-            ) { n -> update { it.copy(soarQuerySize = n) } })
+        val discoveryRow = toggle(
+            Strings.t("Resolver discovery"), s.soarDiscovery,
+            note = Strings.t("Let Soar probe resolver candidates itself."),
+        ) { on ->
+            update { it.copy(soarDiscovery = on) }
+            rebuildSoon()
         }
+
+        val discoveryListRow = choice(
+            Strings.t("Discovery list"),
+            listOf(Strings.t("Soar lists"), Strings.t("App list"), Strings.t("Custom")),
+            SlipNetSettings.DISCOVERY_LISTS, s.soarDiscoveryList,
+        ) { picked ->
+            update { it.copy(soarDiscoveryList = picked) }
+            rebuildSoon()
+        }
+
+        // SlipNet shows the country for its bundled lists only, and the custom
+        // box for the custom list only.
+        val countryRow = choice(
+            Strings.t("Discovery country"),
+            listOf(Strings.t("Global"), "IR", "RU", "CN"),
+            SlipNetSettings.SOAR_COUNTRIES, s.soarCountry,
+        ) { picked -> update { it.copy(soarCountry = picked) } }
+
+        val customCandidatesRow = text(
+            Strings.t("Custom candidates"), s.soarDiscoveryCustom, multiline = true,
+        ) { raw -> update { it.copy(soarDiscoveryCustom = raw) } }.apply {
+            addView(caption(Strings.t("IP or IP:port, one per line. Hostnames are refused."))
+                .apply { setPadding(0, dp(2), 0, 0) })
+        }
+
+        val tcp53Row = choice(
+            Strings.t("TCP/53 mode"),
+            listOf(Strings.t("Auto"), Strings.t("On"), Strings.t("Only"), Strings.t("Off")),
+            SlipNetSettings.TCP_MODES, s.soarTcpMode,
+        ) { picked -> update { it.copy(soarTcpMode = picked) } }
+
+        val querySizeRow = number(
+            Strings.t("Query size"), s.soarQuerySize,
+            SlipNetSettings.MIN_SOAR_QUERY..SlipNetSettings.MAX_SOAR_QUERY,
+        ) { n -> update { it.copy(soarQuerySize = n) } }
+
+        // ---- SOCKS front (the modes that actually dial one) ----
+        val socksUsernameRow = text(
+            Strings.t("SOCKS username"), s.socksUsername,
+        ) { raw -> update { it.copy(socksUsername = raw.trim()) } }
+
+        val socksPasswordRow = text(
+            Strings.t("SOCKS password"), s.socksPassword, password = true,
+        ) { raw -> update { it.copy(socksPassword = raw) } }
 
         // ---- SSH hop (the *_ssh modes only) ----
-        if (ssh) {
-            root.addView(text(Strings.t("SSH username"), s.sshUsername) { raw ->
-                update { it.copy(sshUsername = raw.trim()) }
-            })
-            root.addView(text(Strings.t("SSH password"), s.sshPassword, password = true) { raw ->
-                update { it.copy(sshPassword = raw) }
-            })
-            root.addView(number(Strings.t("SSH port"), s.sshPort, 0..65535) { n ->
-                update { it.copy(sshPort = n) }
-            })
-            root.addView(text(
-                Strings.t("SSH host"), s.sshHost,
-            ) { raw -> update { it.copy(sshHost = raw.trim()) } })
-            root.addView(caption(Strings.t("As seen from the DNS server; 127.0.0.1 means the same box."))
+        val sshUsernameRow = text(Strings.t("SSH username"), s.sshUsername) { raw ->
+            update { it.copy(sshUsername = raw.trim()) }
+        }
+        val sshPasswordRow = text(Strings.t("SSH password"), s.sshPassword, password = true) { raw ->
+            update { it.copy(sshPassword = raw) }
+        }
+        val sshPortRow = number(Strings.t("SSH port"), s.sshPort, 0..65535) { n ->
+            update { it.copy(sshPort = n) }
+        }
+        val sshHostRow = text(Strings.t("SSH host"), s.sshHost) { raw ->
+            update { it.copy(sshHost = raw.trim()) }
+        }.apply {
+            addView(caption(Strings.t("As seen from the DNS server; 127.0.0.1 means the same box."))
                 .apply { setPadding(0, dp(2), 0, 0) })
-            root.addView(choice(
-                Strings.t("SSH authentication"),
-                // Deliberately spelled out: a bare "Password" label in this file
-                // is what the Foxy parity guard forbids, and "Password auth" is
-                // the clearer wording in an SSH context anyway.
-                listOf(Strings.t("Password auth"), Strings.t("Key auth")),
-                SlipNetSettings.AUTH_TYPES, s.sshAuthType,
-            ) { picked -> update { it.copy(sshAuthType = picked) }; onRebuild() })
-            if (s.sshAuthType == SlipNetSettings.AUTH_KEY) {
-                root.addView(text(
-                    Strings.t("Private key (PEM)"), s.sshPrivateKey, multiline = true,
-                ) { raw -> update { it.copy(sshPrivateKey = raw) } })
-                root.addView(text(
-                    Strings.t("Key passphrase"), s.sshKeyPassphrase, password = true,
-                ) { raw -> update { it.copy(sshKeyPassphrase = raw) } })
+        }
+
+        val sshAuthRow = choice(
+            Strings.t("SSH authentication"),
+            // Deliberately spelled out: a bare "Password" label in this file is
+            // what the Foxy parity guard forbids, and "Password auth" is the
+            // clearer wording in an SSH context anyway.
+            listOf(Strings.t("Password auth"), Strings.t("Key auth")),
+            SlipNetSettings.AUTH_TYPES, s.sshAuthType,
+        ) { picked ->
+            update { it.copy(sshAuthType = picked) }
+            rebuildSoon()
+        }
+
+        val sshKeyRow = text(
+            Strings.t("Private key (PEM)"), s.sshPrivateKey, multiline = true,
+        ) { raw -> update { it.copy(sshPrivateKey = raw) } }.let { keyGroup ->
+            val keyBox = keyGroup.getChildAt(1)
+                as com.google.android.material.textfield.TextInputLayout
+            val keyEdit = keyBox.getChildAt(0) as android.widget.EditText
+            val importButton = createSettingsButton(Strings.t("Import Key File")) {
+                masterDnsKeyImportTarget = keyEdit
+                importMasterDnsPrivateKey()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(44),
+                ).apply { topMargin = dp(6) }
+            }
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(keyGroup)
+                addView(importButton)
             }
         }
 
+        val sshPassphraseRow = text(
+            Strings.t("Key passphrase"), s.sshKeyPassphrase, password = true,
+        ) { raw -> update { it.copy(sshKeyPassphrase = raw) } }
+
+        // SlipNet's own warning (EditProfileScreen.kt:2785): a stock
+        // soar-server refuses a dial into 127.0.0.1. Display only.
+        val soarSshWarningRow = label(
+            Strings.tf("The Soar server connects to SSH at 127.0.0.1:%s. Run soar-server with -allow-private and -allow-ports including the SSH port, or it refuses the connection.", s.sshPort),
+            12f, MUTED, TypefaceStyle.REGULAR,
+        ).apply { setPadding(0, dp(12), 0, 0) }
+
+        // MSN-GUARD's own addition, last as agreed: the per-profile MTU.
+        val mtuRow = number(
+            Strings.t("Tunnel MTU"), s.tunMtu,
+            SlipNetSettings.MIN_TUN_MTU..SlipNetSettings.MAX_TUN_MTU,
+        ) { n -> update { it.copy(tunMtu = n) } }
+
+        // ---- the block, in SlipNet's order ----
+        // The resolver rows may still be parented to the form body (the
+        // Storm/Cotten order); detach before they move in here.
+        (resolverHost.parent as? ViewGroup)?.removeView(resolverHost)
+
+        rows.add(publicKeyRow)
+        if (!soar) {
+            rows.add(transportRow)
+            // D1: DoH reads dohUrl, so the preset picker and URL replace the
+            // resolver group on the same line of the form.
+            if (doh) {
+                rows.add(dohServerRow)
+                rows.add(dohUrlRow)
+            }
+        }
+        if (!doh) rows.add(resolverHost)
+        if (manyResolvers) rows.add(resolverModeRow)
+        if (showSpread) rows.add(spreadRow)
+        if (vay) {
+            // VayDNS: its own group, then the sizing rows SlipNet also has.
+            rows.add(vayCompatRow)
+            rows.add(recordTypeRow)
+            if (showAutoTune) rows.add(autoTuneRow)
+            if (showPayload) rows.add(payloadRow)
+            if (showVaySizing) {
+                rows.add(maxQnameRow)
+                rows.add(rpsRow)
+            }
+            rows.add(idleRow)
+            rows.add(keepaliveRow)
+            rows.add(udpTimeoutRow)
+            rows.add(maxLabelsRow)
+            rows.add(clientIdRow)
+        } else if (soar) {
+            rows.add(discoveryRow)
+            if (s.soarDiscovery) {
+                rows.add(discoveryListRow)
+                if (s.soarDiscoveryList == SlipNetSettings.LIST_SOAR) rows.add(countryRow)
+                if (s.soarDiscoveryList == SlipNetSettings.LIST_CUSTOM) rows.add(customCandidatesRow)
+            }
+            rows.add(tcp53Row)
+            rows.add(querySizeRow)
+        } else {
+            // DNSTT and NoizDNS share this block; Stealth is NoizDNS's alone.
+            if (showAuthoritative) rows.add(authoritativeRow)
+            if (showAutoTune) rows.add(autoTuneRow)
+            if (showPayload) rows.add(payloadRow)
+            if (noiz) rows.add(stealthRow)
+        }
+        // D7: Soar's bridge takes no SOCKS credentials, and the SSH modes dial
+        // through SlipNetSsh instead — neither reads this pair.
+        if (!ssh && !soar) {
+            rows.add(socksUsernameRow)
+            rows.add(socksPasswordRow)
+        }
+        if (ssh) {
+            if (soar) rows.add(soarSshWarningRow)
+            rows.add(sshUsernameRow)
+            rows.add(sshPasswordRow)
+            rows.add(sshPortRow)
+            rows.add(sshHostRow)
+            rows.add(sshAuthRow)
+            if (s.sshAuthType == SlipNetSettings.AUTH_KEY) {
+                rows.add(sshKeyRow)
+                rows.add(sshPassphraseRow)
+            }
+        }
+        rows.add(mtuRow)
+
+        rows.forEach { root.addView(it) }
         return root
     }
 
@@ -4243,6 +4543,35 @@ class MainActivity : Activity() {
         editMasterDnsConfig(null, prefillResolvers = cleaned)
     }
 
+    /** SAF picker for an SSH private key; the PEM lands in the editor's field. */
+    private fun importMasterDnsPrivateKey() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            // PEM files carry no reliable MIME type, so the picker shows all.
+            type = "*/*"
+        }
+        startActivityForResult(intent, MASTERDNS_KEY_IMPORT_REQUEST)
+    }
+
+    /**
+     * Fills the Private key (PEM) field from the picked file, like SlipNet's
+     * "Import Key File". A file that cannot be read, or holds nothing, leaves
+     * the previous value untouched and reports it.
+     */
+    private fun readMasterDnsPrivateKey(uri: android.net.Uri) {
+        val target = masterDnsKeyImportTarget ?: return
+        val text = try {
+            contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+        } catch (_: Exception) {
+            null
+        }
+        if (text.isNullOrBlank()) {
+            toastShort(Strings.t("Could not read the file")); return
+        }
+        target.setText(text)
+        masterDnsSlipnet = masterDnsSlipnet.copy(sshPrivateKey = text)
+    }
+
     /**
      * Validates and stores the editor's state from BOTH tabs.
      *
@@ -4274,7 +4603,16 @@ class MainActivity : Activity() {
         if (!slipnetEngine && masterDnsMethodValue !in 0..5) {
             toastShort(Strings.t("Method must be 0 to 5")); return
         }
-        if (customResolvers &&
+        // D1: under DoH the engine answers from dohUrl and never reads the
+        // resolver list, so an empty box is not an error there.
+        // D8: Soar with discovery on finds its own candidates, which is exactly
+        // what SlipNetEngine's own check allows (empty list AND discovery off
+        // is the only refused case).
+        val slipDoh = slipnetEngine && !MasterDnsConfigs.isSoar(masterDnsEngineValue) &&
+            masterDnsSlipnet.dnsTransport == SlipNetSettings.TRANSPORT_DOH
+        val slipDiscovery = slipnetEngine && MasterDnsConfigs.isSoar(masterDnsEngineValue) &&
+            masterDnsSlipnet.soarDiscovery
+        if (customResolvers && !slipDoh && !slipDiscovery &&
             boxResolvers.lineSequence().none { it.trim().isNotEmpty() && !it.trim().startsWith("#") }
         ) {
             toastShort(Strings.t("Enter at least one resolver")); return
@@ -14243,6 +14581,8 @@ class MainActivity : Activity() {
         const val BACKUP_IMPORT_REQUEST = 103
         /** SAF picker for a MasterDNS resolver-list TXT (3.4.31). */
         const val MASTERDNS_IMPORT_REQUEST = 104
+        /** SAF picker for an SSH private key (3.4.51, SlipNet's Import Key File). */
+        const val MASTERDNS_KEY_IMPORT_REQUEST = 105
 
         /**
          * One page to fetch for the "does it actually work" test on the DNS

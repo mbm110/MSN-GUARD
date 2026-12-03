@@ -194,6 +194,57 @@ data class SlipNetSettings(
 
         const val DEFAULT_DOH_URL = "https://dns.google/dns-query"
 
+        /**
+         * 3.4.51: the DoH presets SlipNet's own editor offers, copied name for
+         * name and URL for URL from `DOH_SERVERS` in SlipNet's
+         * app/slipnet/tunnel/DohBridge.kt (the pinned sidecar commit
+         * 2ed00fd). The editor shows these in a dropdown above the free-text
+         * DoH URL field; picking one just writes [dohUrl], so no new field
+         * and no new link column exist. Order is SlipNet's order — the list
+         * is recognisable to anyone who saw their editor.
+         */
+        val DOH_PRESETS: List<Pair<String, String>> = listOf(
+            "Google" to "https://dns.google/dns-query",
+            "Cloudflare" to "https://cloudflare-dns.com/dns-query",
+            "Quad9" to "https://dns.quad9.net/dns-query",
+            "OpenDNS" to "https://doh.opendns.com/dns-query",
+            "CleanBrowsing" to "https://doh.cleanbrowsing.org/doh/security-filter/",
+            "Canadian Shield" to "https://private.canadianshield.cira.ca/dns-query",
+            "Mullvad" to "https://base.dns.mullvad.net/dns-query",
+            "Applied Privacy" to "https://doh.applied-privacy.net/query",
+            "Digitale Gesellschaft" to "https://dns.digitale-gesellschaft.ch/dns-query",
+            "DNS.SB" to "https://doh.dns.sb/dns-query",
+            "42l Association" to "https://doh.42l.fr/dns-query",
+            "Andrews & Arnold" to "https://dns.aa.net.uk/dns-query",
+            "IIJ Japan" to "https://public.dns.iij.jp/dns-query",
+            "DNS for Family" to "https://dns-doh.dnsforfamily.com/dns-query",
+            "Rethink DNS" to "https://sky.rethinkdns.com/dns-query",
+            "JoinDNS4EU" to "https://unfiltered.joindns4.eu/dns-query",
+            "AdGuard DNS" to "https://dns.adguard.com/dns-query",
+            "AdGuard Unfiltered" to "https://unfiltered.adguard-dns.com/dns-query",
+            "Cloudflare Security" to "https://security.cloudflare-dns.com/dns-query",
+            "Cloudflare Family" to "https://family.cloudflare-dns.com/dns-query",
+            "CleanBrowsing Family" to "https://doh.cleanbrowsing.org/doh/family-filter/",
+            "DNS4EU Protective" to "https://protective.joindns4.eu/dns-query",
+            "Cisco Umbrella" to "https://doh.umbrella.com/dns-query",
+            "Mozilla DNS" to "https://mozilla.cloudflare-dns.com/dns-query",
+            "Mullvad DoH" to "https://doh.mullvad.net/dns-query",
+            "AliDNS" to "https://dns.alidns.com/dns-query",
+            "Control D" to "https://freedns.controld.com/p0",
+            "UncensoredDNS" to "https://unicast.uncensoreddns.org/dns-query",
+            "ComSS" to "https://dns.comss.one/dns-query",
+        )
+
+        /**
+         * Index of the preset a stored [dohUrl] matches, or -1 for a URL the
+         * user typed themselves. Blank means the engine's own default, which
+         * IS the first preset (Google), so a new profile opens on it.
+         */
+        fun dohPresetIndex(dohUrl: String): Int {
+            val url = dohUrl.trim().ifBlank { DEFAULT_DOH_URL }
+            return DOH_PRESETS.indexOfFirst { it.second == url }
+        }
+
         const val MODE_FANOUT = "fanout"
         const val MODE_ROUND_ROBIN = "roundrobin"
         val RESOLVER_MODES = listOf(MODE_FANOUT, MODE_ROUND_ROBIN)

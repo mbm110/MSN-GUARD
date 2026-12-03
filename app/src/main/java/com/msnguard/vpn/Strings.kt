@@ -1124,6 +1124,10 @@ object Strings {
         "IPv4 only" to Triple("IPv4 only", "فقط IPv4", "仅 IPv4"),
         "IPv6 only" to Triple("IPv6 only", "فقط IPv6", "仅 IPv6"),
         "Off (no timing jitter)" to Triple("Off (no timing jitter)", "خاموش (بدون نوسان زمانی)", "关闭（无时序抖动）"),
+        "DoH server" to Triple("DoH server", "سرور DoH", "DoH 服务器"),
+        "Custom URL…" to Triple("Custom URL…", "آدرس سفارشی…", "自定义地址…"),
+        "Import Key File" to Triple("Import Key File", "وارد کردن فایل کلید", "导入密钥文件"),
+        "The Soar server connects to SSH at 127.0.0.1:%s. Run soar-server with -allow-private and -allow-ports including the SSH port, or it refuses the connection." to Triple("The Soar server connects to SSH at 127.0.0.1:%s. Run soar-server with -allow-private and -allow-ports including the SSH port, or it refuses the connection.", "سرور Soar به SSH در 127.0.0.1:%s وصل می‌شود. ‏soar-server را با -allow-private و -allow-ports (شامل پورت SSH) اجرا کنید، وگرنه اتصال را رد می‌کند.", "Soar 服务器将连接到 127.0.0.1:%s 的 SSH。请使用 -allow-private 和 -allow-ports（包含 SSH 端口）运行 soar-server，否则连接将被拒绝。"),
     )
 
     /** Translate [key] into the active language, falling back to English. */

@@ -1026,6 +1026,10 @@ internal object RussianStrings {
         "IPv4 only" to "Только IPv4",
         "IPv6 only" to "Только IPv6",
         "Off (no timing jitter)" to "Выкл. (без джиттера таймингов)",
+        "DoH server" to "DoH-сервер",
+        "Custom URL…" to "Свой адрес…",
+        "Import Key File" to "Импортировать файл ключа",
+        "The Soar server connects to SSH at 127.0.0.1:%s. Run soar-server with -allow-private and -allow-ports including the SSH port, or it refuses the connection." to "Сервер Soar подключается к SSH на 127.0.0.1:%s. Запустите soar-server с -allow-private и -allow-ports, включая порт SSH, иначе соединение будет отклонено.",
     )
 
     fun t(english: String): String = table[english]?.ifBlank { english } ?: english

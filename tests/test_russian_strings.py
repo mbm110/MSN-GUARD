@@ -26,7 +26,9 @@ class RussianStringsContract(unittest.TestCase):
         # count pins accidental deletions, not additions — new strings only
         # ever ADD.
         # 1020 since 3.4.51's MasterDNS alias: the dropdown label is a new key.
-        self.assertEqual(len(keys), 1020)
+        # 1024 since the SlipNet editor parity: DoH server, Custom URL,
+        # Import Key File and the Soar+SSH warning.
+        self.assertEqual(len(keys), 1024)
 
     def test_placeholders_and_russian_copy(self):
         for key, value in RUSSIAN_ROWS:
