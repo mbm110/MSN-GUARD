@@ -3022,7 +3022,7 @@ class MainActivity : Activity() {
                     scaleType = ImageView.ScaleType.FIT_CENTER
                 }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(2) })
                 addView(label(Strings.t("Locked Profile"), 20f, INK, TypefaceStyle.MEDIUM).apply {
-                    setPadding(dp(6), 0, 0, 0)
+                    setPaddingRelative(dp(6), 0, 0, 0)
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 if (lockedDns || lockedCreds) {
                     addView(label(Strings.t("Save"), 15f, primary, TypefaceStyle.MEDIUM).apply {
@@ -3040,7 +3040,7 @@ class MainActivity : Activity() {
                 addView(label(
                     if (existing == null) Strings.t("Add config") else Strings.t("Edit config"),
                     20f, INK, TypefaceStyle.MEDIUM,
-                ).apply { setPadding(dp(4), 0, 0, 0) })
+                ).apply { setPaddingRelative(dp(4), 0, 0, 0) })
             })
         }
 
@@ -3127,6 +3127,7 @@ class MainActivity : Activity() {
             key: String, title: String, initial: String,
             inputType: Int, multiline: Boolean = false,
             host: LinearLayout = basicBody,
+            ltr: Boolean = false,
         ): com.google.android.material.textfield.TextInputEditText {
             val box = outline()
             val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
@@ -3138,6 +3139,14 @@ class MainActivity : Activity() {
                     minLines = 3
                     gravity = Gravity.TOP or Gravity.START
                 } else setSingleLine(true)
+                // RTL: a box that holds only IPs, keys or numbers is LTR
+                // content. On a Persian page its start resolves to the right
+                // edge and every line hugged the wrong side; Remark and Domain
+                // are left alone because a remark is written in Persian.
+                if (ltr) {
+                    textDirection = android.view.View.TEXT_DIRECTION_LTR
+                    gravity = (if (multiline) Gravity.TOP else Gravity.CENTER_VERTICAL) or Gravity.LEFT
+                }
             }
             box.addView(edit)
             masterDnsEditorFields[key] = edit
@@ -3213,7 +3222,7 @@ class MainActivity : Activity() {
             val username = SlipNetLock.usernameOf(existing)
             if (username.isNotEmpty()) {
                 lockedHeaderHost.addView(label(
-                    Strings.t("Username") + ": " + username, 13f, MUTED,
+                    Strings.tf("%s: %s", Strings.t("Username"), username), 13f, MUTED,
                 ).apply { setPadding(0, dp(8), 0, 0) })
             }
             lockedHeaderHost.addView(label(
@@ -3289,7 +3298,7 @@ class MainActivity : Activity() {
         // Parallel MTU tests: integer 1..10000, default 50. Owned by Basic.
         field("mtuParallel", Strings.t("Parallel MTU tests"),
             (existing?.let { masterDnsAdvanceOf(it)[MasterDnsTuning.MTU_PARALLELISM_KEY] } ?: "50"),
-            InputType.TYPE_CLASS_NUMBER)
+            InputType.TYPE_CLASS_NUMBER, ltr = true)
         val mtuCaptionRow = label(
             Strings.t("More parallel MTU tests can make the first connection faster, but may put pressure on the phone."),
             12.5f, MUTED,
@@ -3387,7 +3396,9 @@ class MainActivity : Activity() {
                     prefillResolvers ?: existing?.resolvers.orEmpty()
                 else -> ""
             },
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, multiline = true)
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, multiline = true,
+            // IPs and ports: LTR content, so they are not right-aligned in fa.
+            ltr = true)
         rowViews["resolvers"]?.addView(caption(Strings.t("IP or domain (host:port)"))
             .apply { setPadding(0, dp(2), 0, 0) })
         resolverEdit = resolverField
@@ -4152,6 +4163,12 @@ class MainActivity : Activity() {
                     minLines = 3
                     gravity = Gravity.TOP or Gravity.START
                 } else setSingleLine(true)
+                // RTL: hosts, domains, DoH URLs and keys are LTR content, so the
+                // direction is pinned for both shapes; only single-line fields
+                // also move to the left edge — a wrapped PEM block keeps its
+                // start edge so it does not look ragged.
+                textDirection = android.view.View.TEXT_DIRECTION_LTR
+                if (!multiline) gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
             }
             box.addView(edit)
             edit.addTextChangedListener(object : android.text.TextWatcher {
@@ -4179,6 +4196,11 @@ class MainActivity : Activity() {
                 textSize = 14f
                 inputType = InputType.TYPE_CLASS_NUMBER
                 setSingleLine(true)
+                // RTL: a number is LTR content. With the page in Persian the box
+                // resolves its own start to the right edge, so "100" and a port
+                // looked mirrored against the label; pin direction and edge.
+                textDirection = android.view.View.TEXT_DIRECTION_LTR
+                gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
             }
             box.addView(edit)
             // The caption states the range, so an out-of-range keystroke must
@@ -4370,7 +4392,7 @@ class MainActivity : Activity() {
                     setSingleLine(true)
                     textSize = 14f
                     setTextColor(INK)
-                    hint = "${range.first}–${range.last}"
+                    hint = Strings.tf("%s–%s", range.first, range.last)
                     setHintTextColor(dnsMuted)
                     setPadding(dp(10), dp(6), dp(10), dp(6))
                     background = roundedBackground(palette.surfaceVariant, 8, dnsStroke)
@@ -4477,6 +4499,11 @@ class MainActivity : Activity() {
                     }
                 }
                 dialog.show()
+                // The sheet is built from plain views, so it does not inherit the
+                // activity's window direction: on a phone whose system locale is not
+                // Persian the sheet opened LTR even with the app in fa. mirrorDialog
+                // pins the dialog's own layout direction to the app language.
+                mirrorDialog(dialog)
             }
 
             fieldView.setOnClickListener { showPicker() }
