@@ -22,6 +22,7 @@ def read(rel):
 
 
 UI = read("app/src/main/java/com/msnguard/vpn/MainActivity.kt")
+START = UI.index("applyBasicRows = ")  # lambda may carry a label, e.g. rows@{
 SETTINGS = read("app/src/main/java/com/msnguard/vpn/SlipNetSettings.kt")
 STRINGS = read("app/src/main/java/com/msnguard/vpn/Strings.kt")
 RU = read("app/src/main/java/com/msnguard/vpn/RussianStrings.kt")
@@ -235,13 +236,13 @@ class OrderContract(unittest.TestCase):
                 self.assertEqual(plan(mode), target)
 
     def test_remark_and_domain_lead_above_the_engine_block(self):
-        body = UI[UI.index("applyBasicRows = {"):UI.index("rebuildCottenSection?.invoke()\n\n        // ---- Advance")]
+        body = UI[START:UI.index("rebuildCottenSection?.invoke()\n\n        // ---- Advance")]
         self.assertLess(body.index('reparent(basicBody, rowViews["remark"])'),
                         body.index("reparent(basicBody, cottenHost)"),
                         "SlipNet reads Remark/Domain above its own block")
 
     def test_storm_and_cotten_keep_their_order(self):
-        body = UI[UI.index("applyBasicRows = {"):UI.index("rebuildCottenSection?.invoke()\n\n        // ---- Advance")]
+        body = UI[START:UI.index("rebuildCottenSection?.invoke()\n\n        // ---- Advance")]
         else_branch = body[body.index("} else {"):body.index('reparent(basicBody, rowViews["mtuParallel"])')]
         order = [m.group(1) for m in re.finditer(
             r'reparent\(basicBody, (cottenHost|rowViews\["(?:remark|domain)"\]|legacyHost)\)', else_branch)]
