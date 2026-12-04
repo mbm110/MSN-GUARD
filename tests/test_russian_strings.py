@@ -31,7 +31,7 @@ class RussianStringsContract(unittest.TestCase):
         # 1070 since fix 5: the DNS Query Size sheet's own title, its range
         # line and the four preset subtitles had never been in the catalog, so
         # the picker was English-only in every language.
-        self.assertEqual(len(keys), 1125)
+        self.assertEqual(len(keys), 1129)
 
     def test_placeholders_and_russian_copy(self):
         for key, value in RUSSIAN_ROWS:

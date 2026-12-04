@@ -949,7 +949,7 @@ internal object RussianStrings {
         "Fast mode" to "Быстрый режим",
         "Fast — high speed, high data usage" to "Быстрый — высокая скорость, но большой расход трафика",
         "Remark" to "Примечание",
-        "Import DNS resolvers from TXT" to "Импорт резолверов из TXT",
+        "Import DNS resolvers from TXT" to "Импорт резолверов DNS из TXT",
         "Connection succeeded in %s ms" to "Соединение установлено за %s мс",
         "Select Balancing strategy" to "Выберите стратегию балансировки",
         "Domain must not contain spaces, quotes or backslashes" to "Домен не должен содержать пробелы, кавычки или обратные слэши",
@@ -1073,7 +1073,7 @@ internal object RussianStrings {
         "IPv6 only" to "Только IPv6",
         "Off (no timing jitter)" to "Выкл. (без джиттера таймингов)",
         "DoH server" to "DoH-сервер",
-        "Custom URL…" to "Свой адрес…",
+        "Custom URL…" to "Свой URL…",
         "Import Key File" to "Импортировать файл ключа",
         "The Soar server connects to SSH at 127.0.0.1:%s. Run soar-server with -allow-private and -allow-ports including the SSH port, or it refuses the connection." to "Сервер Soar подключается к SSH на 127.0.0.1:%s. Запустите soar-server с -allow-private и -allow-ports, включая порт SSH, иначе соединение будет отклонено.",
         // 3.4.52 DNS sweep: the DNS page called ~50 strings that were never in
@@ -1095,7 +1095,7 @@ internal object RussianStrings {
         "DNS transport" to "DNS-транспорт",
         "DNSTT compatibility" to "Совместимость с DNSTT",
         "Discovery list" to "Список обнаружения",
-        "DoH URL" to "Адрес DoH",
+        "DoH URL" to "URL-адрес DoH",
         "IP or IP:port, one per line. Hostnames are refused." to "IP или IP:port, по одному в строке. Имена хостов не принимаются.",
         "IP or domain (host:port)" to "IP или домен (хост:порт)",
         "Idle timeout (s)" to "Таймаут простоя (с)",
@@ -1136,6 +1136,10 @@ internal object RussianStrings {
         // the same character, so both live in the table now.
         "%s: %s" to "%s: %s",
         "%s–%s" to "%s–%s",
+        "Enter Soar's Ed25519 public key (base64 or hex)" to "Введите открытый ключ Ed25519 для Soar (base64 или hex)",
+        "Enter the server's 64-character hex public key" to "Введите 64-символьный hex-ключ сервера",
+        "SSH username is required" to "Требуется имя пользователя SSH",
+        "\"%s\" is not an IP address" to "\"%s\" не является IP-адресом",
     )
 
     fun t(english: String): String = table[english]?.ifBlank { english } ?: english

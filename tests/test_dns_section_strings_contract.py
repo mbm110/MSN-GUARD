@@ -1,4 +1,5 @@
 import re
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -75,9 +76,14 @@ PLACEHOLDERS = re.compile(r"%(?:\d+\$)?[sdf]")
 
 
 def kotlin_rows(src):
-    """(key, en, fa, zh) for every Triple row in Strings.table."""
+    """(key, en, fa, zh) for every Triple row in Strings.table.
+
+    Multi-line rows end with a trailing comma before the closing paren, so the
+    separator is optional; without it a dozen long captions are silently
+    skipped and can hide an English fallback.
+    """
     pat = (r'"((?:[^"\\]|\\.)+)"\s+to\s+Triple\(\s*'
-           r'"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"')
+           r'"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*,?\s*\)')
     return re.findall(pat, src)
 
 
@@ -126,13 +132,22 @@ class DnsSectionStringsContract(unittest.TestCase):
                 self.assertIn(key, self.RU, f"missing from RussianStrings.table: {key}")
 
     def test_no_translation_is_blank_or_just_the_english_text(self):
+        # "DoH URL" is two protected tokens and nothing else, so rule 2 keeps it
+        # Latin everywhere on purpose — it is asserted separately below.
         for key in DNS_KEYS:
+            if key == "DoH URL":
+                continue
             with self.subTest(key=key):
                 en, fa, zh = self.ROWS[key]
                 ru = self.RU[key]
                 for label, value in (("fa", fa), ("zh", zh), ("ru", ru)):
                     self.assertTrue(value.strip(), f"{label} is blank for: {key}")
                     self.assertNotEqual(value, en, f"{label} was left in English: {key}")
+
+        # Rule 2: URL stays Latin; the four-character label is not translated.
+        en, fa, zh = self.ROWS["DoH URL"]
+        self.assertEqual((en, fa, zh), ("DoH URL", "DoH URL", "DoH URL"))
+        self.assertIn("URL", self.RU["DoH URL"])
 
     def test_translations_keep_the_placeholders(self):
         for key in DNS_KEYS + FORMAT_KEYS:
@@ -221,6 +236,159 @@ class DnsSectionRtlContract(unittest.TestCase):
         self.assertIn("setPaddingRelative(dp(4), 0, 0, 0)", self.SECTION)
         self.assertNotIn("setPadding(dp(6), 0, 0, 0)", self.SECTION)
         self.assertNotIn("setPadding(dp(4), 0, 0, 0)", self.SECTION)
+
+
+# --- 3.4.52 vocabulary pass -------------------------------------------------
+
+# The four DNS-save toasts that still spoke English. They live in
+# saveMasterDnsConfig, not in the DNS page slice.
+TOAST_KEYS = [
+    "Enter Soar's Ed25519 public key (base64 or hex)",
+    "Enter the server's 64-character hex public key",
+    "SSH username is required",
+    '"%s" is not an IP address',
+]
+
+# Rule 1 — protocol abbreviations, engine/brand names and cipher names. A
+# Persian reader types these in Latin; transliterating them is the bug.
+LATIN_ALWAYS = [
+    "DNS", "UDP", "TCP", "DoH", "DoT", "SSH", "SOCKS", "PEM", "MTU", "QNAME",
+    "DPI", "TLS", "QUIC", "HTTP", "HTTPS", "SNI", "CIDR", "IP", "TXT", "CNAME",
+    "AAAA", "CottenDNS", "Soar", "VayDNS", "NoizDNS", "MasterDNS", "StormDNS",
+    "DNSTT", "SlipNet", "MASQUE", "WireGuard", "Psiphon", "Tor", "Foxy",
+    "SHARD", "WARP", "smux", "Noise", "XOR", "ChaCha20", "Ed25519", "X25519",
+    "ZLIB", "ZSTD", "LZ4", "Wi-Fi", "URL", "base64",
+]
+
+# Rule 3 — the approved Persian wording, pinned verbatim so a later edit cannot
+# quietly drift back to the rejected phrasing.
+RULE3_FA = {
+    "DNS transport": "ترنسپورت DNS",
+    "Reliable": "قابل‌اعتماد",
+    "Authoritative mode": "حالت معتبر",
+    "Hide DNS resolver": "مخفی‌کردن ریزالور DNS",
+    "Trades speed for DPI resistance: jitter, slow polling, cover traffic.":
+        "سرعت را فدای مقاومت در برابر DPI می‌کند: لرزش زمانی، پرس‌وجوی آهسته، ترافیک پوششی.",
+    "Probe the resolvers first and adopt the largest name that answers.":
+        "اول ریزالورها را بررسی کن و بزرگ‌ترین نامی که پاسخ می‌دهد را انتخاب کن.",
+}
+
+REJECTED_FA = ["حمل‌ونقل", "حمل و نقل", "مطمئن", "حالت مرجع", "نظرسنجی",
+               "رزولور", "وای‌فای", "وای فای"]
+
+ARABIC = re.compile(r"[\u0600-\u06FF]")
+
+# The page-level list above, before the class redefines a shorter one.
+ORIGINAL_DNS_KEYS = list(DNS_KEYS)
+
+
+def unescape_key(key):
+    return key.replace('\\"', '"').replace("\\\\", "\\")
+
+
+def first_strong_char(text):
+    """First strong character per UAX#9, after any leading RLM."""
+    for ch in text:
+        bidi = unicodedata.bidirectional(ch)
+        if bidi == "L":
+            return "L"
+        if bidi in ("R", "AL"):
+            return "R"
+    return None
+
+
+class DnsSectionVocabularyContract(unittest.TestCase):
+    """3.4.52 — which words may be translated, and which must stay Latin.
+
+    The DNS page is read by people who type DoH, MTU and Ed25519 into config
+    fields; a Persian or Chinese spelling of those tokens is unusable, while an
+    all-Latin caption is merely untranslated. Both are pinned here.
+    """
+
+    ROWS = {unescape_key(k): (en, fa, zh) for k, en, fa, zh in kotlin_rows(STRINGS)}
+    RU = {unescape_key(k): v for k, v in russian_rows(RUSSIAN).items()}
+    SECTION = dns_section(UI)
+    KEYS = [unescape_key(k) for k in ORIGINAL_DNS_KEYS] + [
+        "Custom URL…", "Import DNS resolvers from TXT"]
+
+    def test_protected_tokens_are_never_translated(self):
+        offenders = []
+        for key in self.KEYS:
+            if key not in self.ROWS:
+                continue
+            en, fa, zh = self.ROWS[key]
+            for token in LATIN_ALWAYS:
+                if not re.search(r"(?<![A-Za-z0-9-])" + re.escape(token) + r"(?![A-Za-z0-9-])", en):
+                    continue
+                for label, value in (("fa", fa), ("zh", zh), ("ru", self.RU.get(key, ""))):
+                    if token not in value:
+                        offenders.append(f"{label} lost {token!r} in {key!r}")
+        self.assertEqual(offenders, [])
+
+    def test_rule3_wording_is_exactly_the_approved_one(self):
+        for key, want in RULE3_FA.items():
+            with self.subTest(key=key):
+                self.assertEqual(self.ROWS[key][1], want)
+
+    def test_rejected_persian_words_are_gone_from_the_dns_section(self):
+        for key in self.KEYS:
+            if key not in self.ROWS:
+                continue
+            fa = self.ROWS[key][1]
+            for word in REJECTED_FA:
+                with self.subTest(key=key, word=word):
+                    self.assertNotIn(word, fa, f"{word!r} survived in {key!r}")
+
+    def test_probe_caption_is_imperative_like_its_neighbours(self):
+        # The old line narrated: «اول ... می‌آزماید و ... برمی‌دارد». Every other
+        # caption on the page addresses the user directly.
+        fa = self.ROWS["Probe the resolvers first and adopt the largest name that answers."][1]
+        self.assertNotIn("می‌آزماید", fa)
+        self.assertNotIn("برمی‌دارد", fa)
+
+    def test_persian_starting_with_a_latin_token_carries_one_rlm(self):
+        # Rule 4: U+200F (RIGHT-TO-LEFT MARK) in front, so the paragraph resolves
+        # RTL and a Persian reader does not see the segments reversed.
+        for key in self.KEYS:
+            if key not in self.ROWS:
+                continue
+            fa = self.ROWS[key][1]
+            if first_strong_char(fa) != "L" or not ARABIC.search(fa):
+                continue
+            with self.subTest(key=key):
+                self.assertTrue(fa.startswith("\u200f"),
+                                f"missing U+200F before a Latin-initial fa string: {key!r}")
+                self.assertFalse(fa.startswith("\u200f\u200f"),
+                                 f"double U+200F renders as a stray gap: {key!r}")
+
+    def test_save_toasts_exist_in_all_three_catalogs(self):
+        for key in TOAST_KEYS:
+            with self.subTest(key=key):
+                self.assertIn(key, self.ROWS)
+                self.assertIn(key, self.RU)
+                en, fa, zh = self.ROWS[key]
+                ru = self.RU[key]
+                for label, value in (("fa", fa), ("zh", zh), ("ru", ru)):
+                    self.assertTrue(value.strip(), f"{label} blank for toast: {key}")
+                    self.assertNotEqual(value, en, f"{label} left in English: {key}")
+                self.assertEqual(sorted(PLACEHOLDERS.findall(fa)),
+                                 sorted(PLACEHOLDERS.findall(key)), f"fa placeholders: {key}")
+                self.assertEqual(sorted(PLACEHOLDERS.findall(zh)),
+                                 sorted(PLACEHOLDERS.findall(key)), f"zh placeholders: {key}")
+
+    def test_save_toasts_are_still_routed_through_the_catalog(self):
+        save = UI[UI.index("private fun saveMasterDnsConfig("):]
+        save = save[:save.index("\n    private fun ", 10)]
+        for key in TOAST_KEYS:
+            literal = key.replace('"', '\\"')
+            with self.subTest(key=key):
+                self.assertRegex(save, r'Strings\.tf?\(' + re.escape(f'"{literal}"'))
+                self.assertNotIn(f'toastShort("{literal}")', save)
+
+    def test_both_catalogs_still_carry_the_same_keys(self):
+        self.assertEqual(len(self.ROWS), len(self.RU))
+        self.assertEqual(set(self.ROWS), set(self.RU))
+        self.assertEqual(len(self.ROWS), 1129)
 
 
 if __name__ == "__main__":
