@@ -3250,7 +3250,9 @@ class MainActivity : Activity() {
                     cottenHost.addView(buildSlipNetSection(
                         // Posted: a control inside the section asks for this
                         // rebuild, and it must not be detached mid-dispatch.
-                        onRebuild = { basicBody.post { rebuildCottenSection?.invoke() } },
+                        // Delayed past the switch animation (~250ms) so no
+                        // toggle ever loses its animation to a rebuild.
+                        onRebuild = { basicBody.postDelayed({ rebuildCottenSection?.invoke() }, 280) },
                         resolverHost = resolverHost,
                         // 3.4.51: the same block, filtered for a locked profile.
                         lockedView = lockedDns,
@@ -3375,14 +3377,19 @@ class MainActivity : Activity() {
         // 3.4.51: a record may hide its resolvers (field 36/37). They are kept
         // for the ENGINE and never painted here — the box opens empty, and save
         // preserves the stored list (see saveMasterDnsConfig).
-        val resolverField = field("resolvers", Strings.t("Resolvers"),
+        val resolverField = field("resolvers", Strings.t("DNS Resolver"),
             when {
                 existing?.resolversHidden == true -> ""
+                // A locked page must show the record's own list so it can be
+                // edited; the source dropdown may be any built-in, not custom.
+                lockedView -> existing?.resolvers.orEmpty()
                 masterDnsResolverSource == MasterDnsResolvers.SOURCE_CUSTOM ->
                     prefillResolvers ?: existing?.resolvers.orEmpty()
                 else -> ""
             },
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, multiline = true)
+        rowViews["resolvers"]?.addView(caption(Strings.t("IP or domain (host:port)"))
+            .apply { setPadding(0, dp(2), 0, 0) })
         resolverEdit = resolverField
         applyResolverHint()
         resolverField.addTextChangedListener(object : android.text.TextWatcher {
@@ -3432,6 +3439,13 @@ class MainActivity : Activity() {
             if (lockedDns) {
                 (cottenHost.parent as? ViewGroup)?.removeView(cottenHost)
                 basicBody.addView(cottenHost)
+                // The three resolver rows live inside resolverHost, and the
+                // unlocked path fills it in applyBasicRows — which returns early
+                // for a locked profile. Without this the container stays empty,
+                // so buildSlipNetSection renders nothing where the box should be.
+                reparent(resolverHost, resolverSourceRow)
+                reparent(resolverHost, rowViews["resolvers"])
+                reparent(resolverHost, importResolversRow)
             } else {
                 basicBody.addView(label(
                     Strings.t("Its settings are hidden until the profile is unlocked."),
@@ -4170,6 +4184,133 @@ class MainActivity : Activity() {
             return wrap
         }
 
+        /**
+         * SlipNet-style segmented picker: every option is a button on one line,
+         * the active one filled. Presentation only — the value handed back is
+         * the same id the dropdown used to store.
+         */
+        fun segmented(
+            title: String,
+            labels: List<String>,
+            selectedIndex: Int,
+            onPick: (Int) -> Unit,
+        ): LinearLayout {
+            var sel = selectedIndex
+            val buttons = ArrayList<TextView>()
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            fun paint() {
+                buttons.forEachIndexed { i, b ->
+                    val active = i == sel
+                    b.background = roundedBackground(
+                        if (active) palette.primary else SURFACE_VARIANT, 16,
+                        if (active) palette.primary else SURFACE_VARIANT,
+                    )
+                    b.setTextColor(if (active) Color.WHITE else INK)
+                }
+            }
+            labels.forEachIndexed { i, name ->
+                val b = createSettingsButton(name) {
+                    if (sel != i) {
+                        sel = i
+                        paint()
+                        onPick(i)
+                    }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                        if (i > 0) marginStart = dp(6)
+                    }
+                }
+                buttons.add(b)
+                line.addView(b)
+            }
+            paint()
+            return group(title, line)
+        }
+
+        /**
+         * DNS Query Size — SlipNet's picker, not a bare number field. Tapping
+         * the row opens Full / 100 / 80 / 60 / 50 / Custom; Full writes the
+         * engine's own "no cap" value, so a stored profile keeps its meaning.
+         */
+        fun querySizePicker(
+            title: String,
+            value: Int,
+            fullValue: Int,
+            range: IntRange,
+            onChange: (Int) -> Unit,
+        ): LinearLayout {
+            var current = value
+            val box = outline()
+            val fieldView = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                isFocusable = false
+                isClickable = true
+                isCursorVisible = false
+                textSize = 14f
+                setSingleLine(true)
+                setTextColor(INK)
+            }
+            fun text(): String =
+                if (current == fullValue) Strings.t("Full") else current.toString()
+            fun summary(): String =
+                if (current == fullValue) Strings.t("Full capacity — fastest, largest queries")
+                else Strings.tf("%d bytes per query", current)
+            fieldView.setText(text())
+            box.addView(fieldView)
+            val note = caption(summary())
+            val wrap = group(title, box)
+            wrap.addView(note.apply { setPadding(0, dp(2), 0, 0) })
+
+            fun askCustom() {
+                val input = EditText(this).apply {
+                    inputType = InputType.TYPE_CLASS_NUMBER
+                    setText(current.toString())
+                    setTextColor(INK)
+                }
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                    .setTitle(Strings.t("DNS Query Size"))
+                    .setMessage(Strings.tf("Bytes per query (%s to %s).", range.first, range.last))
+                    .setView(input)
+                    .setPositiveButton(Strings.t("Save")) { _, _ ->
+                        val n = input.text?.toString()?.toIntOrNull() ?: return@setPositiveButton
+                        current = n.coerceIn(range)
+                        fieldView.setText(text())
+                        note.text = summary()
+                        onChange(current)
+                    }
+                    .setNegativeButton(Strings.t("Cancel"), null)
+                    .show()
+            }
+
+            fun showPicker() {
+                val labels = arrayOf(
+                    Strings.t("Full — full capacity, fastest"),
+                    "100 — " + Strings.t("large, good balance"),
+                    "80 — " + Strings.t("medium, less conspicuous"),
+                    "60 — " + Strings.t("small, stealthier"),
+                    "50 — " + Strings.t("minimum, most stealthy"),
+                    Strings.t("Custom…"),
+                )
+                val presets = intArrayOf(fullValue, 100, 80, 60, 50)
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                    .setTitle(Strings.t("DNS Query Size"))
+                    .setItems(labels) { _, which ->
+                        if (which >= presets.size) askCustom()
+                        else {
+                            current = presets[which].coerceIn(range)
+                            fieldView.setText(text())
+                            note.text = summary()
+                            onChange(current)
+                        }
+                    }
+                    .setNegativeButton(Strings.t("Cancel"), null)
+                    .show()
+            }
+
+            fieldView.setOnClickListener { showPicker() }
+            wrap.isClickable = false
+            return wrap
+        }
+
         val ssh = MasterDnsConfigs.isSshMode(engine)
         val noiz = engine == MasterDnsConfigs.ENGINE_SAYEDNS || engine == MasterDnsConfigs.ENGINE_SAYEDNS_SSH
         val vay = MasterDnsConfigs.isVaydns(engine)
@@ -4231,11 +4372,12 @@ class MainActivity : Activity() {
             Strings.t("64 hex characters (the server's Noise public key).")
         }).apply { setPadding(0, dp(2), 0, 0) })
 
-        val transportRow = choice(
+        // SlipNet's line: four transport buttons side by side, not a dropdown.
+        val transportRow = segmented(
             Strings.t("DNS transport"), listOf("UDP", "TCP", "DoT", "DoH"),
-            SlipNetSettings.TRANSPORTS, s.dnsTransport,
+            SlipNetSettings.TRANSPORTS.indexOf(s.dnsTransport).coerceAtLeast(0),
         ) { picked ->
-            update { it.copy(dnsTransport = picked) }
+            update { it.copy(dnsTransport = SlipNetSettings.TRANSPORTS.getOrElse(picked) { SlipNetSettings.TRANSPORT_UDP }) }
             rebuildSoon()
         }
 
@@ -4254,7 +4396,8 @@ class MainActivity : Activity() {
                     else -> cur.copy(dohUrl = "")
                 }
             }
-            rebuildSoon()
+            // No rebuild: this dropdown only writes dohUrl, and both DoH rows
+            // stay on screen regardless of which preset is chosen.
         })
 
         val dohUrlRow = text(Strings.t("DoH URL"), s.dohUrl) { raw ->
@@ -4263,11 +4406,13 @@ class MainActivity : Activity() {
         dohUrlRow.addView(caption(Strings.tf("Blank means %s", SlipNetSettings.DEFAULT_DOH_URL))
             .apply { setPadding(0, dp(2), 0, 0) })
 
-        val resolverModeRow = choice(
-            Strings.t("Resolver mode"), listOf("Fanout", "Round-robin"),
-            SlipNetSettings.RESOLVER_MODES, s.resolverMode,
+        // SlipNet's two buttons. Reliable = fanout, Fast = round-robin: same
+        // stored ids, presentation only.
+        val resolverModeRow = segmented(
+            Strings.t("Resolver mode"), listOf(Strings.t("Reliable"), Strings.t("Fast")),
+            SlipNetSettings.RESOLVER_MODES.indexOf(s.resolverMode).coerceAtLeast(0),
         ) { picked ->
-            update { it.copy(resolverMode = picked) }
+            update { it.copy(resolverMode = SlipNetSettings.RESOLVER_MODES.getOrElse(picked) { SlipNetSettings.MODE_FANOUT }) }
             rebuildSoon()
         }
 
@@ -4280,21 +4425,30 @@ class MainActivity : Activity() {
             note = Strings.t("Aggressive query rate — only for your own server."),
         ) { on ->
             update { it.copy(dnsttAuthoritative = on) }
-            rebuildSoon()
+            // D4 only: this switch decides whether Auto-tune is offered at all.
+            val was = showAuthoritative && s.dnsttAuthoritative
+            val now = showAuthoritative && on
+            if (was != now) rebuildSoon()
         }
+
+        // Declared before the auto-tune switch so that switch can hide it in
+        // place instead of asking for a full rebuild.
+        val payloadRow = querySizePicker(
+            Strings.t("DNS Query Size"), s.dnsPayloadSize, 0, 0..1500,
+        ) { n -> update { it.copy(dnsPayloadSize = n) } }
 
         val autoTuneRow = toggle(
             Strings.t("Auto-tune sizes"), s.dnsAutoTune,
             note = Strings.t("Probe the resolvers first and adopt the largest name that answers."),
         ) { on ->
             update { it.copy(dnsAutoTune = on) }
+            // D3/D6: the query-size rows follow this switch. The row on screen
+            // hides at once so the finger sees the result; the delayed rebuild
+            // then puts back the ones that were never built (auto-tune on skips
+            // them), and the switch finishes its own animation first.
+            payloadRow.visibility = if (on) View.GONE else View.VISIBLE
             rebuildSoon()
         }
-
-        val payloadRow = number(
-            Strings.t("Per-query payload"), s.dnsPayloadSize, 0..1500,
-            hint = Strings.t("KCP MTU ceiling per query. 0 means full capacity."),
-        ) { n -> update { it.copy(dnsPayloadSize = n) } }
 
         val stealthRow = toggle(
             Strings.t("Stealth mode"), s.noizdnsStealth,
@@ -4382,8 +4536,9 @@ class MainActivity : Activity() {
             SlipNetSettings.TCP_MODES, s.soarTcpMode,
         ) { picked -> update { it.copy(soarTcpMode = picked) } }
 
-        val querySizeRow = number(
-            Strings.t("Query size"), s.soarQuerySize,
+        val querySizeRow = querySizePicker(
+            Strings.t("DNS Query Size"), s.soarQuerySize,
+            SlipNetSettings.MAX_SOAR_QUERY,
             SlipNetSettings.MIN_SOAR_QUERY..SlipNetSettings.MAX_SOAR_QUERY,
         ) { n -> update { it.copy(soarQuerySize = n) } }
 
@@ -5145,9 +5300,15 @@ class MainActivity : Activity() {
         val key = masterDnsEditorFields["key"]?.text?.toString()?.trim().orEmpty()
         // The box is the whole answer only when the source is Custom; a
         // built-in list is read from assets by the engine at connect time.
+        // A locked page always paints the record's own list, so an edit there
+        // is an explicit list: promote the source before it is read below.
+        val lockedBox = masterDnsEditorFields["resolvers"]?.text?.toString()?.trim().orEmpty()
+        if (existing?.isLocked == true && lockedBox.isNotBlank() && lockedBox != existing.resolvers) {
+            masterDnsResolverSource = MasterDnsResolvers.SOURCE_CUSTOM
+        }
         val source = masterDnsResolverSource
         val customResolvers = source == MasterDnsResolvers.SOURCE_CUSTOM
-        val boxResolvers = masterDnsEditorFields["resolvers"]?.text?.toString()?.trim().orEmpty()
+        val boxResolvers = lockedBox
         val mtuText = masterDnsEditorFields["mtuParallel"]?.text?.toString()?.trim().orEmpty()
 
         if (remark.isEmpty()) { toastShort(Strings.t("Name is required")); return }
@@ -5241,6 +5402,9 @@ class MainActivity : Activity() {
             // editing the name of such a profile would wipe the only resolver
             // list the engine has.
             resolvers = when {
+                // Unchanged box keeps whatever the record already stored — a
+                // built-in source must never wipe a list the record carried.
+                existing != null && boxResolvers == existing.resolvers -> existing.resolvers
                 existing?.resolversHidden == true && boxResolvers.isBlank() -> existing.resolvers
                 customResolvers -> boxResolvers
                 else -> ""
