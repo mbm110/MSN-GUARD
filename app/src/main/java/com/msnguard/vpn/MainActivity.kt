@@ -4181,10 +4181,24 @@ class MainActivity : Activity() {
                 setSingleLine(true)
             }
             box.addView(edit)
+            // The caption states the range, so an out-of-range keystroke must
+            // never reach the state: normalized() clamps it later, which leaves
+            // the field showing one number while the profile holds another.
+            box.isErrorEnabled = true
             edit.addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
                 override fun onTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {
-                    val n = c?.toString()?.toIntOrNull() ?: return
+                    val raw = c?.toString().orEmpty()
+                    if (raw.isBlank()) {
+                        box.error = null
+                        return
+                    }
+                    val n = raw.toIntOrNull() ?: return
+                    if (n !in range) {
+                        box.error = Strings.tf("Range %s to %s", range.first, range.last)
+                        return
+                    }
+                    box.error = null
                     onChange(n)
                 }
                 override fun afterTextChanged(e: android.text.Editable?) {}
@@ -4275,9 +4289,13 @@ class MainActivity : Activity() {
         }
 
         /**
-         * DNS Query Size — SlipNet's picker, not a bare number field. Tapping
-         * the row opens Full / 100 / 80 / 60 / 50 / Custom; Full writes the
-         * engine's own "no cap" value, so a stored profile keeps its meaning.
+         * DNS Query Size — SlipNet's picker, not a bare number field.
+         *
+         * One sheet, not two. The presets and Custom are radio rows on the same
+         * dialog, the stored size is already ticked when it opens, and nothing
+         * is written until OK — so Cancel really means no change, and a Custom
+         * value outside the row's range keeps the sheet open and says why
+         * instead of saving something else.
          */
         fun querySizePicker(
             title: String,
@@ -4307,50 +4325,158 @@ class MainActivity : Activity() {
             val wrap = group(title, box)
             wrap.addView(note.apply { setPadding(0, dp(2), 0, 0) })
 
-            fun askCustom() {
-                val input = EditText(this).apply {
-                    inputType = InputType.TYPE_CLASS_NUMBER
-                    setText(current.toString())
-                    setTextColor(INK)
-                }
-                com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-                    .setTitle(Strings.t("DNS Query Size"))
-                    .setMessage(Strings.tf("Bytes per query (%s to %s).", range.first, range.last))
-                    .setView(input)
-                    .setPositiveButton(Strings.t("Save")) { _, _ ->
-                        val n = input.text?.toString()?.toIntOrNull() ?: return@setPositiveButton
-                        current = n.coerceIn(range)
-                        fieldView.setText(text())
-                        note.text = summary()
-                        onChange(current)
-                    }
-                    .setNegativeButton(Strings.t("Cancel"), null)
-                    .show()
-            }
+            // Full always applies: it is the engine's own "no cap" sentinel.
+            // A numeric preset appears only when this row's range can take it,
+            // because offering Soar a 50 that silently became 64 was a lie on
+            // the row.
+            val presets = intArrayOf(fullValue, 100, 80, 60, 50)
+                .distinct()
+                .filter { it == fullValue || it in range }
 
             fun showPicker() {
-                val labels = arrayOf(
-                    Strings.t("Full — full capacity, fastest"),
-                    "100 — " + Strings.t("large, good balance"),
-                    "80 — " + Strings.t("medium, less conspicuous"),
-                    "60 — " + Strings.t("small, stealthier"),
-                    "50 — " + Strings.t("minimum, most stealthy"),
-                    Strings.t("Custom…"),
+                val radios = ArrayList<android.widget.RadioButton>()
+                val customIndex = presets.size
+                var chosen = when {
+                    current == fullValue -> 0
+                    presets.contains(current) -> presets.indexOf(current)
+                    else -> customIndex
+                }
+                val sheet = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(2), dp(20), 0)
+                }
+                sheet.addView(label(
+                    Strings.tf("Bytes per query (%s to %s).", range.first, range.last),
+                    12f, dnsMuted, TypefaceStyle.REGULAR,
+                ).apply { setPadding(0, 0, 0, dp(6)) })
+
+                // The platform's own ripple, so a tappable row looks tappable.
+                fun rippleRow(view: View) {
+                    val out = android.util.TypedValue()
+                    view.context.theme.resolveAttribute(
+                        android.R.attr.selectableItemBackground, out, true,
+                    )
+                    view.setBackgroundResource(out.resourceId)
+                }
+
+                val customEdit = com.google.android.material.textfield.TextInputEditText(this).apply {
+                    inputType = InputType.TYPE_CLASS_NUMBER
+                    // As many digits as this row's own ceiling needs: 3 for
+                    // Soar's 253, 4 for the payload row's 1500. A flat 3 would
+                    // make this row's own maximum untypable.
+                    filters = arrayOf(
+                        android.text.InputFilter.LengthFilter(range.last.toString().length.coerceAtLeast(2)),
+                    )
+                    setSingleLine(true)
+                    textSize = 14f
+                    setTextColor(INK)
+                    hint = "${range.first}–${range.last}"
+                    setHintTextColor(dnsMuted)
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    background = roundedBackground(palette.surfaceVariant, 8, dnsStroke)
+                    // Empty unless the stored size is a real number that is not
+                    // one of the presets — 0 is never offered as a custom value.
+                    if (current != fullValue && !presets.contains(current)) setText(current.toString())
+                }
+                val customError = label("", 12f, palette.error, TypefaceStyle.REGULAR).apply {
+                    visibility = View.GONE
+                    setPadding(0, dp(2), 0, 0)
+                }
+
+                fun paint() {
+                    radios.forEachIndexed { i, radio -> radio.isChecked = i == chosen }
+                    // Only the Custom radio unlocks its field.
+                    customEdit.isEnabled = chosen == customIndex
+                    customEdit.alpha = if (customEdit.isEnabled) 1f else 0.45f
+                }
+
+                fun addRow(index: Int, heading: String, subtitle: String?, control: View?) {
+                    val row = LinearLayout(this)
+                    row.orientation = LinearLayout.HORIZONTAL
+                    row.gravity = Gravity.CENTER_VERTICAL
+                    row.isClickable = true
+                    row.isFocusable = true
+                    row.setPadding(dp(2), dp(8), dp(2), dp(8))
+                    rippleRow(row)
+                    val radio = android.widget.RadioButton(this).apply {
+                        isClickable = false
+                        isFocusable = false
+                        buttonTintList = dnsStates(dnsAccent, dnsStroke)
+                    }
+                    radios.add(radio)
+                    row.addView(radio)
+                    val column = LinearLayout(this)
+                    column.orientation = LinearLayout.VERTICAL
+                    column.addView(label(heading, 14f, INK, TypefaceStyle.REGULAR))
+                    if (subtitle != null) {
+                        column.addView(label(subtitle, 12f, dnsMuted, TypefaceStyle.REGULAR))
+                    }
+                    if (control != null) column.addView(control)
+                    row.addView(column, LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f,
+                    ))
+                    row.setOnClickListener {
+                        chosen = index
+                        customError.visibility = View.GONE
+                        paint()
+                    }
+                    sheet.addView(row)
+                }
+
+                val subtitleFor = mapOf(
+                    fullValue to Strings.t("Full capacity — fastest, largest queries"),
+                    100 to Strings.t("large, good balance"),
+                    80 to Strings.t("medium, less conspicuous"),
+                    60 to Strings.t("small, stealthier"),
+                    50 to Strings.t("minimum, most stealthy"),
                 )
-                val presets = intArrayOf(fullValue, 100, 80, 60, 50)
-                com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-                    .setTitle(Strings.t("DNS Query Size"))
-                    .setItems(labels) { _, which ->
-                        if (which >= presets.size) askCustom()
-                        else {
-                            current = presets[which].coerceIn(range)
+                presets.forEachIndexed { i, preset ->
+                    addRow(
+                        i,
+                        if (preset == fullValue) Strings.t("Full") else preset.toString(),
+                        subtitleFor[preset],
+                        null,
+                    )
+                }
+                addRow(customIndex, Strings.t("Custom"), null, customEdit)
+                sheet.addView(customError)
+                paint()
+
+                val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                    .setTitle(title)
+                    .setView(sheet)
+                    .setNegativeButton(Strings.t("Cancel"), null)
+                    .setPositiveButton(Strings.t("OK"), null)
+                    .create()
+                dialog.setOnShowListener {
+                    // Installing this after show() replaces the dialog's own
+                    // dismiss-first listener: that is what lets an invalid
+                    // Custom value keep the sheet open and explain itself.
+                    dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        val picked = if (chosen == customIndex) {
+                            val n = customEdit.text?.toString()?.trim()?.toIntOrNull()
+                            if (n == null || n !in range) {
+                                customError.text = Strings.tf(
+                                    "Bytes per query (%s to %s).", range.first, range.last,
+                                )
+                                customError.visibility = View.VISIBLE
+                                null
+                            } else n
+                        } else presets[chosen]
+                        if (picked != null) {
+                            current = picked
                             fieldView.setText(text())
                             note.text = summary()
                             onChange(current)
+                            dialog.dismiss()
                         }
                     }
-                    .setNegativeButton(Strings.t("Cancel"), null)
-                    .show()
+                    dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                        // Nothing was written before OK, so Cancel is only a close.
+                        dialog.dismiss()
+                    }
+                }
+                dialog.show()
             }
 
             fieldView.setOnClickListener { showPicker() }
@@ -4362,7 +4488,8 @@ class MainActivity : Activity() {
             box.setEndIconDrawable(R.drawable.ic_chevron_right)
             box.setEndIconTintList(android.content.res.ColorStateList.valueOf(dnsMuted))
             box.setEndIconOnClickListener { showPicker() }
-            wrap.isClickable = false
+            // The whole row opens the picker, not only the box inside it.
+            wrap.setOnClickListener { showPicker() }
             return wrap
         }
 
@@ -4613,7 +4740,7 @@ class MainActivity : Activity() {
         val sshPasswordRow = text(Strings.t("SSH password"), s.sshPassword, password = true) { raw ->
             update { it.copy(sshPassword = raw) }
         }
-        val sshPortRow = number(Strings.t("SSH port"), s.sshPort, 0..65535) { n ->
+        val sshPortRow = number(Strings.t("SSH port"), s.sshPort, 1..65535) { n ->
             update { it.copy(sshPort = n) }
         }
         val sshHostRow = text(Strings.t("SSH host"), s.sshHost) { raw ->

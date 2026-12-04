@@ -99,11 +99,210 @@ class QuerySizePicker(unittest.TestCase):
         self.assertIn("val dnsPayloadSize: Int = 0", model)
         self.assertIn('if (current == fullValue) Strings.t("Full capacity — fastest, largest queries")', UI)
 
-    def test_dialog_offers_the_five_presets_and_custom(self):
+    def test_dialog_offers_the_presets_and_custom_in_one_sheet(self):
         block = slice_between(UI, "fun showPicker() {", "fieldView.setOnClickListener")
-        for label in ("Full — full capacity, fastest", "100 — ", "80 — ", "60 — ", "50 — ", "Custom…"):
-            self.assertIn(label, block)
-        self.assertIn("askCustom()", block)
+        # Fix 5 replaced the list dialog plus a second Custom sheet with one
+        # radio sheet: no setItems, no askCustom, one dialog builder.
+        self.assertNotIn("setItems(", block)
+        self.assertNotIn("askCustom", UI)
+        self.assertEqual(block.count("MaterialAlertDialogBuilder(this)"), 1)
+        self.assertIn("ArrayList<android.widget.RadioButton>()", block)
+        self.assertIn('Strings.t("Custom")', block)
+        for subtitle in (
+            "Full capacity — fastest, largest queries",
+            "large, good balance",
+            "medium, less conspicuous",
+            "small, stealthier",
+            "minimum, most stealthy",
+        ):
+            self.assertIn(subtitle, block)
+
+
+class QuerySizeDialogFix5(unittest.TestCase):
+    """§1: one sheet, radio rows, inline Custom, real Cancel/OK."""
+
+    def drawer(self):
+        return slice_between(UI, "fun showPicker() {", "fieldView.setOnClickListener")
+
+    def test_current_value_is_ticked_before_the_sheet_opens(self):
+        block = self.drawer()
+        # Three branches: Full, an existing preset, otherwise Custom.
+        self.assertIn("current == fullValue -> 0", block)
+        self.assertIn("presets.contains(current) -> presets.indexOf(current)", block)
+        self.assertIn("else -> customIndex", block)
+        self.assertIn("radio.isChecked = i == chosen", block)
+
+    def test_custom_field_is_inline_and_never_prefilled_with_zero(self):
+        block = self.drawer()
+        # The field lives in the same dialog, beside its own radio.
+        self.assertIn("addRow(customIndex, Strings.t(\"Custom\"), null, customEdit)", block)
+        # Only a real, non-preset stored number fills it — 0 is never a value.
+        self.assertIn(
+            "if (current != fullValue && !presets.contains(current)) setText(current.toString())",
+            block,
+        )
+
+    def test_custom_field_is_locked_until_custom_is_chosen(self):
+        block = self.drawer()
+        self.assertIn("customEdit.isEnabled = chosen == customIndex", block)
+
+    def test_ok_applies_and_closes(self):
+        block = self.drawer()
+        self.assertIn("dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener", block)
+        # Both branches funnel into one apply path.
+        self.assertIn("current = picked", block)
+        self.assertIn("onChange(current)", block)
+        self.assertIn("dialog.dismiss()", block)
+
+    def test_cancel_closes_without_writing(self):
+        block = slice_between(
+            self.drawer(),
+            "dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener",
+            "dialog.show()",
+        )
+        self.assertIn("dialog.dismiss()", block)
+        self.assertNotIn("onChange(", block)
+        self.assertNotIn("current =", block)
+
+    def test_out_of_range_custom_keeps_the_sheet_open(self):
+        block = self.drawer()
+        # No coerceIn, no silent save: the branch explains and the dialog stays.
+        self.assertIn("if (n == null || n !in range)", block)
+        self.assertIn("customError.text = Strings.tf(", block)
+        self.assertIn("customError.visibility = View.VISIBLE", block)
+        self.assertNotIn("coerceIn(range)", block)
+        # Returning null is what skips the apply-and-dismiss block.
+        self.assertIn("null\n                            } else n", block)
+
+    def test_presets_outside_the_row_range_are_not_offered(self):
+        # Soar's floor is 64, so a "50" row would have been a lie: filtered out.
+        self.assertIn(".filter { it == fullValue || it in range }", UI)
+        self.assertIn("val MIN_SOAR_QUERY = 64", (APP / "SlipNetSettings.kt").read_text())
+        self.assertIn("val MAX_SOAR_QUERY = 253", (APP / "SlipNetSettings.kt").read_text())
+
+    def test_whole_row_opens_the_picker_not_only_the_box(self):
+        block = slice_between(UI, "fun querySizePicker(", "val ssh = MasterDnsConfigs.isSshMode(engine)")
+        self.assertIn("wrap.setOnClickListener { showPicker() }", block)
+        self.assertNotIn("wrap.isClickable = false", block)
+        # The chevron from fix 4 stays.
+        self.assertIn("box.setEndIconOnClickListener { showPicker() }", block)
+
+    def test_the_sheet_speaks_every_language(self):
+        strings = (APP / "Strings.kt").read_text()
+        russian = (APP / "RussianStrings.kt").read_text()
+        for key in (
+            "DNS Query Size",
+            "Bytes per query (%s to %s).",
+            "Full capacity — fastest, largest queries",
+            "large, good balance",
+            "medium, less conspicuous",
+            "small, stealthier",
+            "minimum, most stealthy",
+        ):
+            with self.subTest(key=key):
+                self.assertIn(f'"{key}" to Triple(', strings)
+                self.assertIn(f'"{key}" to "', russian)
+
+
+# §2 audit: one row per control. The marker finds the row's builder call, the
+# field is the SlipNetSettings value it must write.
+CONTROLS = [
+    ("val transportRow = segmented(", "dnsTransport"),
+    ("val dohServerRow = group(Strings.t(\"DoH server\")", "dohUrl"),
+    ("val dohUrlRow = text(", "dohUrl"),
+    ("val resolverModeRow = segmented(", "resolverMode"),
+    ("val spreadRow = number(", "rrSpreadCount"),
+    ("val authoritativeRow = toggle(", "dnsttAuthoritative"),
+    ("val payloadRow = querySizePicker(", "dnsPayloadSize"),
+    ("val autoTuneRow = toggle(", "dnsAutoTune"),
+    ("val stealthRow = toggle(", "noizdnsStealth"),
+    ("val vayCompatRow = toggle(", "vaydnsDnsttCompat"),
+    ("val recordTypeRow = choice(", "vaydnsRecordType"),
+    ("val maxQnameRow = number(", "vaydnsMaxQnameLen"),
+    ("val rpsRow = number(", "vaydnsRps"),
+    ("val idleRow = number(", "vaydnsIdleTimeout"),
+    ("val keepaliveRow = number(", "vaydnsKeepalive"),
+    ("val udpTimeoutRow = number(", "vaydnsUdpTimeout"),
+    ("val maxLabelsRow = number(", "vaydnsMaxNumLabels"),
+    ("val clientIdRow = number(", "vaydnsClientIdSize"),
+    ("val discoveryRow = toggle(", "soarDiscovery"),
+    ("val discoveryListRow = choice(", "soarDiscoveryList"),
+    ("val countryRow = choice(", "soarCountry"),
+    ("val customCandidatesRow = text(", "soarDiscoveryCustom"),
+    ("val tcp53Row = choice(", "soarTcpMode"),
+    ("val querySizeRow = querySizePicker(", "soarQuerySize"),
+    ("val socksUsernameRow = text(", "socksUsername"),
+    ("val socksPasswordRow = text(", "socksPassword"),
+    ("val sshUsernameRow = text(", "sshUsername"),
+    ("val sshPasswordRow = text(", "sshPassword"),
+    ("val sshPortRow = number(", "sshPort"),
+    ("val sshHostRow = text(", "sshHost"),
+    ("val sshAuthRow = choice(", "sshAuthType"),
+    ("val sshKeyRow = text(", "sshPrivateKey"),
+    ("val sshPassphraseRow = text(", "sshKeyPassphrase"),
+    ("val mtuRow = number(", "tunMtu"),
+]
+
+
+class LockedDnsControlAudit(unittest.TestCase):
+    """§2: every DNS control reaches state, and that state is saved and loaded."""
+
+    # Rows whose block does not end at the next `val` declaration.
+    END_OVERRIDES = {"val mtuRow = number(": "// ---- the block, in SlipNet's order ----"}
+
+    def row_block(self, marker):
+        start = UI.index(marker)
+        end = UI.find(self.END_OVERRIDES.get(marker, "\n        val "), start)
+        block = UI[start:end if end > 0 else len(UI)]
+        # A slice that runs into the next control would pass for the wrong
+        # reason, so cap it: these rows are all well under this.
+        self.assertLess(len(block), 2400, f"{marker.strip()} slice ran into neighbouring code")
+        return block
+
+    def test_every_control_writes_its_field(self):
+        for marker, field in CONTROLS:
+            with self.subTest(control=marker):
+                block = self.row_block(marker)
+                self.assertIn(
+                    f"copy({field} =", block,
+                    f"{marker.strip()} never writes {field}",
+                )
+
+    def test_every_field_is_saved_and_loaded(self):
+        model = (APP / "SlipNetSettings.kt").read_text()
+        for _, field in CONTROLS:
+            with self.subTest(field=field):
+                self.assertIn(f'put("{field}"', model, "not persisted in toJson")
+                self.assertRegex(model, rf'opt\w+\("{field}"', )
+
+    def test_resolver_box_is_saved_with_the_hidden_list_guard(self):
+        self.assertIn('masterDnsEditorFields["resolvers"]', UI)
+        self.assertIn("val keepHidden = existing.resolversHidden && boxResolvers.isBlank()", UI)
+        self.assertIn("resolvers = if (keepHidden) existing.resolvers else boxResolvers", UI)
+
+    def test_save_writes_the_slipnet_state_and_reload_reads_it(self):
+        self.assertIn("slipnet = masterDnsSlipnet.normalized()", UI)
+        self.assertIn("masterDnsSlipnet = existing?.slipnet ?: SlipNetSettings.DEFAULTS", UI)
+
+    def test_ssh_port_range_matches_what_the_model_accepts(self):
+        # normalized() rewrites 0 to 22, so 0 must never be accepted as a value:
+        # the field would show one number while the profile held another.
+        self.assertIn('number(Strings.t("SSH port"), s.sshPort, 1..65535)', UI)
+        self.assertIn(
+            "sshPort = if (sshPort in 1..65535) sshPort else 22",
+            (APP / "SlipNetSettings.kt").read_text(),
+        )
+
+    def test_number_fields_refuse_out_of_range_keystrokes(self):
+        block = slice_between(UI, "fun number(", "fun choice(")
+        self.assertIn("if (n !in range)", block)
+        self.assertIn('box.error = Strings.tf("Range %s to %s", range.first, range.last)', block)
+        # The write happens only after the guard, and the error clears on the
+        # next valid keystroke.
+        write = block.index("onChange(n)")
+        guard = block.index("if (n !in range)")
+        self.assertLess(guard, write)
+        self.assertIn("box.error = null", block)
 
 
 class ToggleSmoothness(unittest.TestCase):
