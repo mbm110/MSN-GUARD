@@ -249,6 +249,26 @@ class TransportRail(
     } else index / columns
     private fun columnsFor(row: Int): Int = if (labels.size == 7 && row == 1) 4 else columns
     private fun columnFor(index: Int): Int = if (labels.size == 7 && index >= 3) index - 3 else index % columns
+
+    /**
+     * Column index in PHYSICAL coordinates, for positioning the thumb.
+     *
+     * RTL RAIL RULE (3.4.52): the rows mirror their cells in Persian — index 0
+     * occupies the rightmost slot — but translationX is a physical offset from
+     * the left edge and does not flip by itself. Without this mirror the thumb
+     * for MASQUE (index 0) sits under Lantern, the last cell. Same root as the
+     * switch thumb that OrbitToggleRow.restingThumbX already handles.
+     *
+     * LTR is untouched: mirroring only happens when the layout is RTL, so
+     * English stays pixel-identical.
+     */
+    private fun physicalColumnFor(index: Int): Int {
+        val column = columnFor(index)
+        return if (layoutDirection == LAYOUT_DIRECTION_RTL) {
+            columnsFor(rowFor(index)) - 1 - column
+        } else column
+    }
+
     private fun widthFor(index: Int): Float =
         (width - paddingLeft - paddingRight).coerceAtLeast(0).toFloat() / columnsFor(rowFor(index))
 
@@ -297,7 +317,12 @@ class TransportRail(
         // No margins here: the FrameLayout padding already insets children. An
         // earlier version added another 5dp on three sides on top of the padding,
         // which is why the lit thumb sat short of the cell it was under.
-        addView(thumb, LayoutParams(0, 0))
+        //
+        // RTL RAIL RULE (3.4.52): the anchor is pinned to the PHYSICAL left.
+        // FrameLayout resolves a default (START) gravity to the right edge in
+        // Persian, which shifted the thumb a second time on top of the column
+        // maths and put it under a neighbouring label.
+        addView(thumb, LayoutParams(0, 0).apply { gravity = Gravity.TOP or Gravity.LEFT })
 
         val grid = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val starts = if (labels.size == 7) listOf(0, 3) else labels.indices.step(columns).toList()
@@ -399,7 +424,7 @@ class TransportRail(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (cellWidth <= 0f || cellHeight <= 0f) return
-        thumb.translationX = columnFor(selectedIndex) * widthFor(selectedIndex)
+        thumb.translationX = physicalColumnFor(selectedIndex) * widthFor(selectedIndex)
         thumb.translationY = rowFor(selectedIndex) * cellHeight
     }
 
@@ -445,7 +470,7 @@ class TransportRail(
         params.width = slotX.roundToInt()
         thumb.layoutParams = params
         if (slotX <= 0f || slotY <= 0f) return
-        val targetX = columnFor(index) * slotX
+        val targetX = physicalColumnFor(index) * slotX
         val targetY = rowFor(index) * slotY
         thumbAnimator?.cancel()
         if (!animate) {
