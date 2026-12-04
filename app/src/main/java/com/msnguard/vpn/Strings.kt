@@ -11,6 +11,15 @@ object Strings {
 
 
     private val table = mapOf(
+        "DNS Settings" to Triple("DNS Settings", "تنظیمات DNS", "DNS 设置"),
+        "You can change DNS settings. Other profile details are locked." to Triple("You can change DNS settings. Other profile details are locked.", "تنظیمات DNS را می‌توانی عوض کنی. بقیهٔ مشخصات پروفایل قفل است.", "可以修改 DNS 设置，其他配置文件详情已锁定。"),
+        "Credentials" to Triple("Credentials", "اطلاعات ورود", "凭据"),
+        "Username" to Triple("Username", "نام کاربری", "用户名"),
+        "Re-sharing: Allowed" to Triple("Re-sharing: Allowed", "بازارسال: مجاز", "允许转发"),
+        "Re-sharing: Disabled" to Triple("Re-sharing: Disabled", "بازارسال: غیرفعال", "禁止转发"),
+        "Locked share link copied" to Triple("Locked share link copied", "لینک اشتراک قفل‌دار کپی شد", "已复制锁定分享链接"),
+        "%d resolvers (hidden)" to Triple("%d resolvers (hidden)", "%d ریزالور (مخفی)", "%d 个解析器（已隐藏）"),
+        "This build has no MSN config key, so encrypted profiles cannot be opened" to Triple("This build has no MSN config key, so encrypted profiles cannot be opened", "این نسخه کلید MSN را ندارد؛ پروفایل‌های رمزشده باز نمی‌شوند", "此版本没有 MSN 密钥，无法打开加密的配置文件"),
         // 3.4.51: locked SlipNet profiles (see SlipNetLock / the Export dialog).
         "Locked" to Triple("Locked", "قفل‌شده", "已锁定"),
         "Locked Profile" to Triple("Locked Profile", "پروفایل قفل‌دار", "已锁定配置"),

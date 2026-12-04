@@ -103,7 +103,11 @@ def kotlin_flags(region: str, *, soar, vay, noiz, ssh, transport, resolver_count
     s.dnsttAuthoritative = authoritative
     s.dnsAutoTune = auto_tune
     env = dict(soar=soar, vay=vay, noiz=noiz, ssh=ssh, s=s, Settings=_Settings,
-               boxTokenCount=resolver_count, masterDnsResolverSource="custom")
+               boxTokenCount=resolver_count, masterDnsResolverSource="custom",
+               # 3.4.51: the section builder grew a locked view. This contract is
+               # about the UNLOCKED editor's order, so the flag is off here and
+               # the credential rows are always allowed.
+               lockedView=False, allowCreds=True)
     # Every scenario here is a Custom box, so the built-in shortcut is off and
     # resolverCount is exactly the token count the caller passed.
     env["MasterDnsResolvers"] = type("R", (), {"isBuiltIn": staticmethod(lambda src: False)})

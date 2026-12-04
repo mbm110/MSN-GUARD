@@ -91,12 +91,14 @@ jobs:
           # 3.4.51: SlipNet's AES-256 key for locked (slipnet-enc://) profiles.
           # Read by app/build.gradle.kts and split into XOR-obfuscated fields.
           SLIPNET_CONFIG_KEY: ${{ secrets.SLIPNET_CONFIG_KEY }}
+          MSN_CONFIG_KEY: ${{ secrets.MSN_CONFIG_KEY }}
           # foojay can no longer serve JDK 21, so stop Gradle trying to fetch
           # one and use the JDK installed above. auto-detect is Gradle's default.
           ORG_GRADLE_PROJECT_org.gradle.java.installations.auto-download: 'false'
         run: |
           test -n "$MSN_IDENTITY_RELAY_HMAC" || { echo 'MSN_IDENTITY_RELAY_HMAC secret is required for relay builds' >&2; exit 1; }
           test -n "$SLIPNET_CONFIG_KEY" || { echo 'SLIPNET_CONFIG_KEY secret is required for locked SlipNet profiles' >&2; exit 1; }
+          test -n "$MSN_CONFIG_KEY" || { echo 'MSN_CONFIG_KEY secret is required for msn-enc:// locked profiles' >&2; exit 1; }
           # AGP's ABI splitter has been failing nondeterministically inside
           # IncrementalSplitterRunnable after compile/lint already passed.
           # Serialize packaging so split APK writers cannot race, and retain

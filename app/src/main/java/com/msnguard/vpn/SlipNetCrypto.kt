@@ -37,6 +37,15 @@ object SlipNetCrypto {
 
     const val SCHEME_ENC = "slipnet-enc://"
     const val SCHEME_BUNDLE = "slipnet-bundle-enc://"
+    /**
+     * 3.4.51: MSN's OWN envelope for Storm/MasterDNS/Cotten profiles.
+     *
+     * SlipNet cannot read those profiles, so `slipnet-enc://` was never an
+     * option for them. This wraps the plain engine link in the SAME
+     * AES-256-GCM frame, under a SEPARATE 32-byte key (`MSN_CONFIG_KEY`) — the
+     * SlipNet key is not reused. It is MSN-to-MSN only, by design.
+     */
+    const val SCHEME_MSN = "msn-enc://"
 
     private const val FORMAT_VERSION = 0x01
     const val IV_BYTES = 12
@@ -68,6 +77,26 @@ object SlipNetCrypto {
     /** A keyless build can still read plaintext links, and says so clearly. */
     const val NO_KEY_MESSAGE = "This build has no SlipNet config key, so encrypted profiles cannot be opened"
 
+    /**
+     * 3.4.51: the MSN key — a DIFFERENT 32 bytes from the SlipNet one, from its
+     * own secret (`MSN_CONFIG_KEY`), obfuscated the same way at build time.
+     *
+     * Honest about what this is: the key ships in every MSN install and can be
+     * extracted from the APK, exactly as we extracted SlipNet's. The lock is a
+     * distribution control — it keeps a profile out of view and out of naive
+     * re-sharing — not a secrecy guarantee against a determined reverse
+     * engineer. Do not describe it as unbreakable anywhere in the UI.
+     */
+    fun msnKey(): ByteArray? {
+        if (!BuildConfig.MSN_KEY_PRESENT) return null
+        val seg = hexBytes(BuildConfig.MSN_KEY_SEG) ?: return null
+        val mask = hexBytes(BuildConfig.MSN_KEY_MASK) ?: return null
+        if (seg.size != 32 || mask.size != 32) return null
+        return ByteArray(32) { i -> (seg[i].toInt() xor mask[i].toInt()).toByte() }
+    }
+
+    const val MSN_NO_KEY_MESSAGE = "This build has no MSN config key, so encrypted profiles cannot be opened"
+
     // ---- single profile ----
 
     /** `slipnet-enc://<b64>` → the pipe record, or null for any failure. */
@@ -84,8 +113,15 @@ object SlipNetCrypto {
         return SCHEME_ENC + android.util.Base64.encodeToString(blob, android.util.Base64.NO_WRAP)
     }
 
-    fun decryptSingle(blob: ByteArray): ByteArray? {
-        val key = configKey() ?: return null
+    fun decryptSingle(blob: ByteArray): ByteArray? = decryptFrame(blob, configKey())
+
+    /**
+     * 3.4.51: the ONE AES-GCM frame, under whichever 32-byte key the caller
+     * holds. `slipnet-enc://` passes the SlipNet key, `msn-enc://` the MSN key;
+     * there is deliberately no second cipher implementation anywhere.
+     */
+    fun decryptFrame(blob: ByteArray, key: ByteArray?): ByteArray? {
+        if (key == null || key.size != 32) return null
         if (blob.isEmpty() || blob[0] != FORMAT_VERSION.toByte()) return null
         if (blob.size < 1 + IV_BYTES + TAG_BYTES) return null
         val iv = blob.copyOfRange(1, 1 + IV_BYTES)
@@ -106,8 +142,10 @@ object SlipNetCrypto {
         }
     }
 
-    fun encryptSingle(plain: ByteArray): ByteArray? {
-        val key = configKey() ?: return null
+    fun encryptSingle(plain: ByteArray): ByteArray? = encryptFrame(plain, configKey())
+
+    fun encryptFrame(plain: ByteArray, key: ByteArray?): ByteArray? {
+        if (key == null || key.size != 32) return null
         return try {
             val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
             val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -121,6 +159,22 @@ object SlipNetCrypto {
         } catch (_: Exception) {
             null
         }
+    }
+
+    // ---- MSN envelope (Storm / MasterDNS / Cotten) ----
+
+    /** `msn-enc://<b64>` → the sealed plaintext, or null for any failure. */
+    fun openMsn(link: String): String? {
+        val payload = payloadOf(link, SCHEME_MSN) ?: return null
+        val blob = decodeBase64(payload) ?: return null
+        val plain = decryptFrame(blob, msnKey()) ?: return null
+        return String(plain, Charsets.UTF_8)
+    }
+
+    /** Plaintext → the `msn-enc://` link this app emits. */
+    fun makeMsnLink(text: String): String? {
+        val blob = encryptFrame(text.toByteArray(Charsets.UTF_8), msnKey()) ?: return null
+        return SCHEME_MSN + android.util.Base64.encodeToString(blob, android.util.Base64.NO_WRAP)
     }
 
     // ---- password bundle ----
@@ -202,6 +256,8 @@ object SlipNetCrypto {
     // ---- link plumbing ----
 
     fun isSingle(text: String): Boolean = text.trim().startsWith(SCHEME_ENC, ignoreCase = true)
+
+    fun isMsn(text: String): Boolean = text.trim().startsWith(SCHEME_MSN, ignoreCase = true)
 
     fun isBundle(text: String): Boolean = text.trim().startsWith(SCHEME_BUNDLE, ignoreCase = true)
 

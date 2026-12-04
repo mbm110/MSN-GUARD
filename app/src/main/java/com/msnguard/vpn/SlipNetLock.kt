@@ -116,6 +116,40 @@ object SlipNetLock {
         return null
     }
 
+    // ---- what a locked profile may still be edited ----
+
+    /**
+     * SlipNet's `lockedCanEditDns`: a locked DNS profile still lets its owner
+     * fix the resolver path. Every MSN SlipNet engine IS a DNS tunnel, so the
+     * gate is the engine family — and it is false for Storm/Cotten, whose editor
+     * has no such block at all (they stay fully locked).
+     */
+    fun canEditDns(config: MasterDnsConfigs.Config): Boolean =
+        MasterDnsConfigs.isSlipNet(config.engine)
+
+    /**
+     * SlipNet's `lockedCanEditCreds`: only the credential rows a locked profile
+     * actually uses — the SSH hop of the *_ssh modes, or a SOCKS front when one
+     * carries a username. Nothing else (public key, SSH key material, host,
+     * port) is editable.
+     */
+    fun canEditCreds(config: MasterDnsConfigs.Config): Boolean {
+        if (!MasterDnsConfigs.isSlipNet(config.engine)) return false
+        val s = config.slipnet
+        return config.engine.endsWith("_ssh") ||
+            s.socksUsername.isNotBlank() ||
+            s.socksPassword.isNotBlank()
+    }
+
+    /**
+     * The header's Username row, in SlipNet's priority order: SSH first, then
+     * the SOCKS front. Empty means the row is not printed at all.
+     */
+    fun usernameOf(config: MasterDnsConfigs.Config): String {
+        val s = config.slipnet
+        return s.sshUsername.ifBlank { s.socksUsername }.trim()
+    }
+
     // ---- presentation ----
 
     /** The only line a locked card may print about the profile's contents. */

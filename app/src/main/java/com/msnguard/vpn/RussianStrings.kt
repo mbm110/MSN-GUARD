@@ -3,6 +3,15 @@ package com.msnguard.vpn
 /** Russian UI strings. Keep keys aligned with Strings.table. */
 internal object RussianStrings {
     private val table = mapOf(
+        "DNS Settings" to "Настройки DNS",
+        "You can change DNS settings. Other profile details are locked." to "Можно изменить настройки DNS. Остальные данные профиля заблокированы.",
+        "Credentials" to "Учётные данные",
+        "Username" to "Имя пользователя",
+        "Re-sharing: Allowed" to "Повторная передача: разрешена",
+        "Re-sharing: Disabled" to "Повторная передача: запрещена",
+        "Locked share link copied" to "Ссылка с блокировкой скопирована",
+        "%d resolvers (hidden)" to "Резолверов (скрыто): %d",
+        "This build has no MSN config key, so encrypted profiles cannot be opened" to "В этой сборке нет ключа MSN, поэтому зашифрованные профили не открыть",
         "Locked" to "Заблокировано",
         "Locked Profile" to "Заблокированный профиль",
         "locked profile" to "заблокированный профиль",

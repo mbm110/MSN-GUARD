@@ -330,6 +330,22 @@ object MasterDnsConfigs {
     ): Config? {
         val text = link.trim()
         return when {
+            // 3.4.51: MSN's own lock, for the engines SlipNet cannot read. It is
+            // checked FIRST because the branches below are prefix tests and this
+            // text must never reach one of them. The inner link is a PLAIN
+            // engine link, so it goes back through this same function — that is
+            // what keeps the SecureStore key on the normal import path.
+            text.startsWith(MsnLockLink.SCHEME, ignoreCase = true) ->
+                MsnLockLink.decode(text)?.let { terms ->
+                    decodeShareLink(terms.link, keyHolder)?.copy(
+                        isLocked = true,
+                        lockPasswordHash = terms.passwordHash,
+                        expirationDate = terms.expiration,
+                        allowSharing = terms.allowSharing,
+                        boundDeviceId = terms.boundDeviceId,
+                        resolversHidden = terms.resolversHidden,
+                    )
+                }
             // 3.4.51: masterdns:// yields the MasterDNS label. StormDNS and
             // MasterDNS are the same client, and this scheme is the name the
             // link itself carries — so the imported profile reads "MasterDNS"
@@ -418,6 +434,46 @@ object MasterDnsConfigs {
             else -> SCHEME_STORM
         }
         return scheme + b64
+    }
+
+    /**
+     * 3.4.51: the Export dialog's locked output for the three MSN engines.
+     *
+     * The inner payload is exactly the plain link this app already emits, so a
+     * recipient that decrypts it needs no second parser. [key] is the
+     * SecureStore secret of the profile (`""` for none).
+     */
+    fun encodeMsnLocked(
+        config: Config,
+        key: String,
+        password: String,
+        expirationDays: Int,
+        allowResharing: Boolean,
+        boundDeviceId: String,
+        hideResolvers: Boolean,
+    ): String? {
+        val inner = encodeShareLink(config, key)
+        return MsnLockLink.encode(
+            inner = inner,
+            password = password,
+            expirationDays = expirationDays,
+            allowSharing = allowResharing,
+            boundDeviceId = boundDeviceId,
+            resolversHidden = hideResolvers,
+        )
+    }
+
+    /**
+     * 3.4.51: re-export of a locked MSN profile.
+     *
+     * Same terms, same password hash — a re-share never re-locks. Returns null
+     * when the recipient is not allowed to re-share, so the caller says so
+     * instead of handing out a link.
+     */
+    fun encodeMsnReshare(config: Config, key: String): String? {
+        if (!config.allowSharing) return null
+        val inner = encodeShareLink(config, key)
+        return MsnLockLink.reseal(config, inner)
     }
 
     /**

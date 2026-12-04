@@ -61,6 +61,26 @@ android {
         // so plainly instead of failing to decrypt an encrypted one.
         buildConfigField("boolean", "SLIPNET_KEY_PRESENT", "${slipnetKeyHex.length == 64}")
 
+        // 3.4.51: MSN's OWN 32-byte key for `msn-enc://` (Storm / MasterDNS /
+        // Cotten profiles). A DIFFERENT secret from SlipNet's on purpose: the
+        // two formats have different audiences and neither may open the other's
+        // envelopes. Same obfuscation — four 8-byte segments, four random masks.
+        val msnKeyHex = System.getenv("MSN_CONFIG_KEY").orEmpty().trim()
+        val msnKey: ByteArray = if (msnKeyHex.length == 64) {
+            ByteArray(32) { i -> msnKeyHex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        } else {
+            ByteArray(32)
+        }
+        val msnRandom = SecureRandom()
+        val msnMasks = List(4) { ByteArray(8).also { msnRandom.nextBytes(it) } }
+        val msnSegments = List(4) { seg ->
+            ByteArray(8) { i -> (msnKey[seg * 8 + i].toInt() xor msnMasks[seg][i].toInt()).toByte() }
+        }
+        buildConfigField("String", "MSN_KEY_SEG", "\"${hexOf(msnSegments)}\"")
+        buildConfigField("String", "MSN_KEY_MASK", "\"${hexOf(msnMasks)}\"")
+        // A build without this secret cannot open msn-enc:// links and says so.
+        buildConfigField("boolean", "MSN_KEY_PRESENT", "${msnKeyHex.length == 64}")
+
     }
     buildFeatures { buildConfig = true }
 

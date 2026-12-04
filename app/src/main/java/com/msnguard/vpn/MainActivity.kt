@@ -2084,7 +2084,9 @@ class MainActivity : Activity() {
                 titleRow.addView(ImageView(this@MainActivity).apply {
                     setImageResource(R.drawable.ic_lock_24dp)
                     setColorFilter(palette.muted)
-                    scaleType = ImageView.ScaleType.CENTER
+                    // The drawable is 24dp; this view is 16dp. CENTER would
+                    // paint it at full size and clip the glyph.
+                    scaleType = ImageView.ScaleType.FIT_CENTER
                     contentDescription = Strings.t("Locked")
                 }, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) })
             }
@@ -2160,98 +2162,81 @@ class MainActivity : Activity() {
     }
 
     private fun shareMasterDnsConfig(config: MasterDnsConfigs.Config) {
-        // 3.4.51: every SlipNet profile shares through the Export Profile dialog,
-        // where a profile can also be LOCKED for distribution. The dialog is
-        // what decides between slipnet:// and slipnet-enc://.
-        if (MasterDnsConfigs.isSlipNet(config.engine)) {
-            showExportProfileDialog(config)
+        // 3.4.51: every engine shares through the Export Profile dialog, where a
+        // profile can also be LOCKED for distribution. The dialog decides between
+        // the plain link and the sealed one — `slipnet-enc://` for SlipNet,
+        // `msn-enc://` for Storm / MasterDNS / Cotten.
+        if (config.isLocked) {
+            exportLockedProfile(config)
             return
         }
-        // A SlipNet profile shares its PUBLIC key inside the profile, so
-        // there is nothing secret to read — and nothing to refuse for.
-        val slipnet = MasterDnsConfigs.isSlipNet(config.engine)
-        val key = if (slipnet) "" else MasterDnsConfigs.getKey(this, config.id)
-        if (!slipnet && key.isBlank()) {
-            toastShort(Strings.t("This config has no encryption key to share")); return
-        }
-        val link = MasterDnsConfigs.encodeShareLink(config, key)
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("MasterDNS", link))
-        toastShort(Strings.t("Share link copied"))
+        showExportProfileDialog(config)
     }
 
     /**
-     * 3.4.51: the Locked Profile page — what the editor becomes for a locked
-     * profile.
+     * 3.4.51: re-export of a LOCKED profile.
      *
-     * It prints the lock's TERMS (engine, expiry, bound device) and offers two
-     * actions: Unlock with the admin password, or Delete. Not one sensitive
-     * value is rendered — no domain, no resolvers, no public key, no SOCKS/SSH
-     * credentials, no DoH URL. That is the entire point of the lock, and it is
-     * why this page exists instead of reusing the editor with fields hidden.
+     * The owner's lock is never taken off here: the original terms ride along
+     * unchanged (same password hash, same expiry, same device binding) and the
+     * output is the sealed form only — never a plain link, never a second lock,
+     * and no password prompt. A profile whose owner disabled re-sharing yields
+     * no link at all.
+     */
+    private fun exportLockedProfile(config: MasterDnsConfigs.Config) {
+        if (!config.allowSharing) {
+            toastShort(Strings.t("This locked profile does not allow sharing"))
+            return
+        }
+        val link = if (MasterDnsConfigs.isSlipNet(config.engine)) {
+            SlipNetLink.encodeReshare(config)
+        } else {
+            MasterDnsConfigs.encodeMsnReshare(config, MasterDnsConfigs.getKey(this, config.id))
+        }
+        if (link == null) {
+            toastShort(Strings.t("Could not export this profile"))
+            return
+        }
+        copyShareText(link)
+        toastShort(Strings.t("Locked share link copied"))
+    }
+
+    /**
+     * 3.4.51: Save on a locked page writes ONLY the fields that page shows —
+     * the SlipNet DNS settings and the credential pair.
+     *
+     * The lock's own terms are never part of the copy: no `isLocked`, no
+     * `lockPasswordHash`, no expiry, no device binding, no `allowSharing`. A
+     * recipient can fix their resolvers; they cannot rewrite the lock. A stored
+     * resolver list that was hidden stays exactly as it arrived, because the box
+     * opens empty and an empty box must never overwrite it.
+     */
+    private fun saveLockedProfileEdits(existing: MasterDnsConfigs.Config?) {
+        existing ?: return
+        val boxResolvers = masterDnsEditorFields["resolvers"]?.text?.toString()?.trim().orEmpty()
+        val keepHidden = existing.resolversHidden && boxResolvers.isBlank()
+        val updated = existing.copy(
+            slipnet = masterDnsSlipnet.normalized(),
+            resolvers = if (keepHidden) existing.resolvers else boxResolvers,
+            resolverSource = masterDnsResolverSource,
+        )
+        MasterDnsConfigs.upsert(this, updated)
+        closeMasterDnsEditor()
+        rebuildMasterDnsCards()
+        toastShort(Strings.t("Saved"))
+    }
+
+    /**
+     * 3.4.51: the Locked Profile page.
+     *
+     * It is the profile editor in locked view — the same DNS controls, the same
+     * resolver group, the same Save path — because a second editor for locked
+     * profiles is exactly how the two would drift apart. What it may show is
+     * decided by two named gates, [SlipNetLock.canEditDns] and
+     * [SlipNetLock.canEditCreds]; everything else in the profile stays hidden
+     * until the admin password unlocks it.
      */
     private fun showLockedProfilePage(config: MasterDnsConfigs.Config) {
-        masterDnsEditorPage?.let(pageHost::removeView)
-        val page = FrameLayout(this).apply {
-            setBackgroundColor(CANVAS)
-            isClickable = true
-        }
-        val scroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-        }
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(24))
-        }
-        content.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(createHeaderBackButton { closeMasterDnsEditor() }, LinearLayout.LayoutParams(dp(44), dp(44)))
-            addView(ImageView(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_lock_24dp)
-                setColorFilter(MUTED)
-                scaleType = ImageView.ScaleType.CENTER
-            }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(6) })
-            addView(label(Strings.t("Locked Profile"), 20f, INK, TypefaceStyle.MEDIUM).apply {
-                setPadding(dp(6), 0, 0, 0)
-            })
-        })
-
-        fun infoRow(text: String) {
-            content.addView(label(text, 13f, MUTED), LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(12) })
-        }
-
-        content.addView(label(config.remark, 16f, INK, TypefaceStyle.MEDIUM), LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(18) })
-        infoRow(Strings.t(MasterDnsConfigs.engineLabel(config)))
-        infoRow(Strings.t("Its settings are hidden until the profile is unlocked."))
-        if (config.expirationDate > 0L) {
-            infoRow(Strings.tf("Expires %s", expireDateText(config.expirationDate)))
-        }
-        if (config.boundDeviceId.isNotBlank()) {
-            val mine = !SlipNetLock.boundToAnotherDevice(config, SlipNetLock.deviceId(this))
-            infoRow(if (mine) Strings.t("Locked to this device") else Strings.t("This profile is locked to another device"))
-        }
-
-        content.addView(createSettingsButton(Strings.t("Unlock")) { unlockSlipNetProfile(config) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(26) })
-        content.addView(createSettingsButton(Strings.t("Delete")) { deleteMasterDnsConfig(config) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(10) })
-
-        scroll.addView(content)
-        page.addView(scroll, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        page.setOnApplyWindowInsetsListener { _, insets ->
-            content.setPadding(dp(16), insets.systemWindowInsetTop + dp(12), dp(16), insets.systemWindowInsetBottom + dp(24))
-            insets
-        }
-        masterDnsEditorPage = page
-        pageHost.addView(page)
-        page.requestApplyInsets()
-        animatePageOpen(page)
+        editMasterDnsConfig(config, lockedView = true)
     }
 
     /** Locked-profile expiry, rendered in the phone's locale (date only). */
@@ -2294,22 +2279,6 @@ class MainActivity : Activity() {
      * one phone. The output is `slipnet-enc://` and nothing else.
      */
     private fun showExportProfileDialog(config: MasterDnsConfigs.Config) {
-        // A locked profile is never re-locked here; only its own terms decide.
-        if (config.isLocked) {
-            if (!config.allowSharing) {
-                toastShort(Strings.t("This locked profile does not allow sharing"))
-                return
-            }
-            val reshared = SlipNetLink.encodeReshare(config)
-            if (reshared == null) {
-                toastShort(Strings.t("Could not export this profile"))
-                return
-            }
-            copyShareText(reshared)
-            toastShort(Strings.t("Share link copied"))
-            return
-        }
-
         var lockForDistribution = false
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2453,14 +2422,28 @@ class MainActivity : Activity() {
                         toastShort(Strings.t("Days must be 1 or more"))
                         return@setOnClickListener
                     }
-                    SlipNetLink.encodeLocked(
-                        config = config,
-                        password = passwordEdit.text.toString(),
-                        hideResolvers = hideResolversSwitch.isChecked,
-                        expirationDays = days,
-                        allowResharing = reshareSwitch.isChecked,
-                        boundDeviceId = bound,
-                    )
+                    if (MasterDnsConfigs.isSlipNet(config.engine)) {
+                        SlipNetLink.encodeLocked(
+                            config = config,
+                            password = passwordEdit.text.toString(),
+                            hideResolvers = hideResolversSwitch.isChecked,
+                            expirationDays = days,
+                            allowResharing = reshareSwitch.isChecked,
+                            boundDeviceId = bound,
+                        )
+                    } else {
+                        // 3.4.51: Storm / MasterDNS / Cotten seal the plain engine
+                        // link under MSN's own key. SlipNet could never open it.
+                        MasterDnsConfigs.encodeMsnLocked(
+                            config = config,
+                            key = MasterDnsConfigs.getKey(this, config.id),
+                            password = passwordEdit.text.toString(),
+                            expirationDays = days,
+                            allowResharing = reshareSwitch.isChecked,
+                            boundDeviceId = bound,
+                            hideResolvers = hideResolversSwitch.isChecked,
+                        )
+                    }
                 }
                 if (link == null) {
                     toastShort(Strings.t("Could not export this profile"))
@@ -2499,6 +2482,10 @@ class MainActivity : Activity() {
         val edit = com.google.android.material.textfield.TextInputEditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             hint = message
+            // "Enter the profile's admin password" is longer than the dialog is
+            // wide at the default 14sp and came out as "Enter the profile's ad…".
+            // The sentence stays as it is; the type gets smaller.
+            textSize = 12f
         }
         shell.addView(edit)
         box.addView(shell)
@@ -2968,14 +2955,30 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun editMasterDnsConfig(existing: MasterDnsConfigs.Config?, prefillResolvers: String? = null) {
+    private fun editMasterDnsConfig(
+        existing: MasterDnsConfigs.Config?,
+        prefillResolvers: String? = null,
+        /**
+         * 3.4.51: the LOCKED profile's page is this same editor in locked view.
+         *
+         * Reimplementing the DNS block for it would have meant two sets of
+         * resolver controls that could disagree — the prompt is explicit that
+         * the existing ones are reused. So the page comes from here, and this
+         * flag decides what is built and what is left out.
+         */
+        lockedView: Boolean = false,
+    ) {
         // 3.4.51 red line: a locked profile is NOT editable and never opened as
-        // one. Until the admin password unlocks it, the page it opens offers
-        // Unlock and Delete and paints no field at all.
-        if (existing != null && existing.isLocked) {
+        // one. Until the admin password unlocks it, the page it opens offers the
+        // locked view below — its terms, its DNS rows, Unlock and Delete — and
+        // never the rest of the editor.
+        if (existing != null && existing.isLocked && !lockedView) {
             showLockedProfilePage(existing)
             return
         }
+        // The two named gates: what a locked profile may still be edited.
+        val lockedDns = lockedView && existing != null && SlipNetLock.canEditDns(existing)
+        val lockedCreds = lockedView && existing != null && SlipNetLock.canEditCreds(existing)
         masterDnsEditorPage?.let(pageHost::removeView)
         masterDnsEditorFields = mutableMapOf()
         masterDnsAdvanceValues = mutableMapOf()
@@ -3007,15 +3010,39 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(12), dp(16), dp(24))
         }
 
-        // Header: back + title.
-        content.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(createHeaderBackButton { closeMasterDnsEditor() }, LinearLayout.LayoutParams(dp(44), dp(44)))
-            addView(label(
-                if (existing == null) Strings.t("Add config") else Strings.t("Edit config"),
-                20f, INK, TypefaceStyle.MEDIUM,
-            ).apply { setPadding(dp(4), 0, 0, 0) })
-        })
+        // Header: back + title. A locked profile gets its own header — the lock
+        // glyph, its title, and Save in the top bar (the only action it has).
+        if (lockedView) {
+            content.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(createHeaderBackButton { closeMasterDnsEditor() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(R.drawable.ic_lock_24dp)
+                    setColorFilter(MUTED)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(2) })
+                addView(label(Strings.t("Locked Profile"), 20f, INK, TypefaceStyle.MEDIUM).apply {
+                    setPadding(dp(6), 0, 0, 0)
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                if (lockedDns || lockedCreds) {
+                    addView(label(Strings.t("Save"), 15f, primary, TypefaceStyle.MEDIUM).apply {
+                        isClickable = true
+                        isFocusable = true
+                        setPadding(dp(14), dp(10), dp(14), dp(10))
+                        setOnClickListener { saveLockedProfileEdits(existing) }
+                    })
+                }
+            })
+        } else {
+            content.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(createHeaderBackButton { closeMasterDnsEditor() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+                addView(label(
+                    if (existing == null) Strings.t("Add config") else Strings.t("Edit config"),
+                    20f, INK, TypefaceStyle.MEDIUM,
+                ).apply { setPadding(dp(4), 0, 0, 0) })
+            })
+        }
 
         // Basic / Advance segmented tabs. Only one body is visible at a time.
         val basicBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -3040,15 +3067,18 @@ class MainActivity : Activity() {
         advanceTab.setOnClickListener { select(false) }
         // Plain TabRow: the selected tab is marked by a 2dp underline, not by a
         // coloured pill. A hairline runs the full width underneath.
-        content.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(basicTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(advanceTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            .apply { topMargin = dp(14) })
-        content.addView(View(this).apply { setBackgroundColor(DIVIDER) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
-        select(true)
+        // A locked profile has one body and no tabs.
+        if (!lockedView) {
+            content.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(basicTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(advanceTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(14) })
+            content.addView(View(this).apply { setBackgroundColor(DIVIDER) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+            select(true)
+        }
 
         // ---- Basic tab ----
 
@@ -3170,6 +3200,43 @@ class MainActivity : Activity() {
         // profile and its engines fix their own crypto, so showing them there
         // would offer choices that do nothing.
         val legacyHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        // 3.4.51: a locked profile's header facts and its two actions. Nothing
+        // from the profile itself is printed — the engine's name, the account it
+        // dials as, and its terms are all the page may say.
+        val lockedHeaderHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val lockedActionsHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (lockedView && existing != null) {
+            lockedHeaderHost.addView(label(
+                Strings.t(MasterDnsConfigs.engineLabel(existing)), 13f, MUTED,
+            ).apply { setPadding(0, dp(14), 0, 0) })
+            val username = SlipNetLock.usernameOf(existing)
+            if (username.isNotEmpty()) {
+                lockedHeaderHost.addView(label(
+                    Strings.t("Username") + ": " + username, 13f, MUTED,
+                ).apply { setPadding(0, dp(8), 0, 0) })
+            }
+            lockedHeaderHost.addView(label(
+                if (existing.allowSharing) Strings.t("Re-sharing: Allowed") else Strings.t("Re-sharing: Disabled"),
+                13f, MUTED,
+            ).apply { setPadding(0, dp(8), 0, 0) })
+            if (existing.expirationDate > 0L) {
+                lockedHeaderHost.addView(label(
+                    Strings.tf("Expires %s", expireDateText(existing.expirationDate)), 13f, MUTED,
+                ).apply { setPadding(0, dp(8), 0, 0) })
+            }
+            if (existing.boundDeviceId.isNotBlank()) {
+                val mine = !SlipNetLock.boundToAnotherDevice(existing, SlipNetLock.deviceId(this))
+                lockedHeaderHost.addView(label(
+                    if (mine) Strings.t("Locked to this device") else Strings.t("This profile is locked to another device"),
+                    13f, MUTED,
+                ).apply { setPadding(0, dp(8), 0, 0) })
+            }
+            lockedActionsHost.addView(createSettingsButton(Strings.t("Unlock")) { unlockSlipNetProfile(existing) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
+            lockedActionsHost.addView(createSettingsButton(Strings.t("Delete")) { deleteMasterDnsConfig(existing) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(10) })
+        }
         // Filled in once every Basic row exists; the rebuild hooks below call
         // it through this forward declaration.
         var applyBasicRows: () -> Unit = {}
@@ -3185,6 +3252,15 @@ class MainActivity : Activity() {
                         // rebuild, and it must not be detached mid-dispatch.
                         onRebuild = { basicBody.post { rebuildCottenSection?.invoke() } },
                         resolverHost = resolverHost,
+                        // 3.4.51: the same block, filtered for a locked profile.
+                        lockedView = lockedDns,
+                        hiddenResolverCount = when {
+                            !lockedDns -> -1
+                            existing?.resolversHidden == true ->
+                                SlipNetSettings.resolverTokens(existing.resolvers).size
+                            else -> -1
+                        },
+                        allowCreds = lockedCreds,
                     ))
             }
             legacyHost.visibility =
@@ -3346,7 +3422,31 @@ class MainActivity : Activity() {
             (child.parent as? ViewGroup)?.removeView(child)
             parent.addView(child)
         }
-        applyBasicRows = {
+        // 3.4.51: the locked page's body — its terms, then only the blocks the
+        // two gates allow, then Unlock and Delete. It is deliberately kept out
+        // of applyBasicRows' ordering below: the unlocked editor's row plan must
+        // stay exactly what it was, and this page has no order of its own.
+        val applyLockedRows: () -> Unit = {
+            basicBody.removeAllViews()
+            basicBody.addView(lockedHeaderHost)
+            if (lockedDns) {
+                (cottenHost.parent as? ViewGroup)?.removeView(cottenHost)
+                basicBody.addView(cottenHost)
+            } else {
+                basicBody.addView(label(
+                    Strings.t("Its settings are hidden until the profile is unlocked."),
+                    13f, MUTED, TypefaceStyle.REGULAR,
+                ).apply { setPadding(0, dp(14), 0, 0) })
+            }
+            basicBody.addView(lockedActionsHost, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(24) })
+        }
+        applyBasicRows = rows@{
+            if (lockedView) {
+                applyLockedRows()
+                return@rows
+            }
             val slip = MasterDnsConfigs.isSlipNet(masterDnsEngineValue)
             basicBody.removeAllViews()
             // SlipNet's editor reads Remark and Domain at the top, right under
@@ -3453,6 +3553,8 @@ class MainActivity : Activity() {
         }
 
         fun buildAdvanceChunk() {
+            // A locked page has no Advance tab to fill.
+            if (lockedView) return
             // The editor may have closed while the chunk chain was running.
             if (advanceBuilt || !advanceBody.isAttachedToWindow) return
             appendAdvanceUpTo(minOf(builtUpTo + 12, fields.size))
@@ -3479,9 +3581,12 @@ class MainActivity : Activity() {
         content.addView(basicBody)
         content.addView(advanceBody)
 
-        // Save: one button for both tabs.
-        content.addView(createSettingsButton(Strings.t("Save")) { saveMasterDnsConfig(existing) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(22) })
+        // Save: one button for both tabs. A locked page saves from its top bar,
+        // because that is the only thing it may write.
+        if (!lockedView) {
+            content.addView(createSettingsButton(Strings.t("Save")) { saveMasterDnsConfig(existing) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(22) })
+        }
 
         scroll.addView(content)
         page.addView(scroll, FrameLayout.LayoutParams(
@@ -3918,11 +4023,28 @@ class MainActivity : Activity() {
     private fun buildSlipNetSection(
         onRebuild: () -> Unit,
         resolverHost: LinearLayout,
+        /**
+         * 3.4.51: the LOCKED page's view of the same block.
+         *
+         * The prompt's rule is that a locked profile still gets its DNS and
+         * credential rows — the ones it can legitimately fix — and nothing else:
+         * no public key, no SSH key material, no SSH host/port, no MTU. Rather
+         * than write a parallel editor, the SAME builder filters its own rows
+         * here, so the locked page and the full editor can never drift apart.
+         */
+        lockedView: Boolean = false,
+        /** Locked view only: how many resolvers are stored but hidden, or -1. */
+        hiddenResolverCount: Int = -1,
+        /** Locked view only: whether the credential rows may be shown at all. */
+        allowCreds: Boolean = true,
     ): LinearLayout {
         val engine = masterDnsEngineValue
         val s = masterDnsSlipnet
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun caption(text: String): TextView = label(text, 12f, MUTED, TypefaceStyle.REGULAR)
+        /** The locked page's two block headings, in the editor's section style. */
+        fun sectionTitle(text: String): TextView =
+            label(text, 14f, INK, TypefaceStyle.MEDIUM).apply { setPadding(0, dp(18), 0, 0) }
         fun group(title: String, control: View): LinearLayout =
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -3949,6 +4071,12 @@ class MainActivity : Activity() {
             onChange: (String) -> Unit,
         ): LinearLayout {
             val box = outline()
+            // A locked page shows the credentials it may edit masked, with the
+            // platform's own show/hide eye — the same control the password
+            // prompt uses, not a new one.
+            if (password && lockedView) {
+                box.endIconMode = com.google.android.material.textfield.TextInputLayout.END_ICON_PASSWORD_TOGGLE
+            }
             val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
                 setText(initial)
                 setTextColor(INK)
@@ -4340,7 +4468,16 @@ class MainActivity : Activity() {
         // Storm/Cotten order); detach before they move in here.
         (resolverHost.parent as? ViewGroup)?.removeView(resolverHost)
 
-        rows.add(publicKeyRow)
+        if (lockedView) {
+            root.addView(sectionTitle(Strings.t("DNS Settings")))
+            root.addView(label(
+                Strings.t("You can change DNS settings. Other profile details are locked."),
+                12f, MUTED, TypefaceStyle.REGULAR,
+            ).apply { setPadding(0, dp(4), 0, 0) })
+        }
+
+        // The public key is the profile's identity, never a locked profile's to edit.
+        if (!lockedView) rows.add(publicKeyRow)
         if (!soar) {
             rows.add(transportRow)
             // D1: DoH reads dohUrl, so the preset picker and URL replace the
@@ -4350,7 +4487,18 @@ class MainActivity : Activity() {
                 rows.add(dohUrlRow)
             }
         }
-        if (!doh) rows.add(resolverHost)
+        if (!doh) {
+            if (lockedView && hiddenResolverCount >= 0) {
+                // The list was hidden by whoever sent this profile: the count is
+                // all a locked page may print, and Save must not touch it.
+                rows.add(label(
+                    Strings.tf("%d resolvers (hidden)", hiddenResolverCount),
+                    13f, MUTED, TypefaceStyle.REGULAR,
+                ).apply { setPadding(0, dp(12), 0, 0) })
+            } else {
+                rows.add(resolverHost)
+            }
+        }
         if (manyResolvers) rows.add(resolverModeRow)
         if (showSpread) rows.add(spreadRow)
         if (vay) {
@@ -4386,23 +4534,29 @@ class MainActivity : Activity() {
         }
         // D7: Soar's bridge takes no SOCKS credentials, and the SSH modes dial
         // through SlipNetSsh instead — neither reads this pair.
-        if (!ssh && !soar) {
+        if (!ssh && !soar && allowCreds) {
+            if (lockedView) root.addView(sectionTitle(Strings.t("Credentials")))
             rows.add(socksUsernameRow)
             rows.add(socksPasswordRow)
         }
-        if (ssh) {
-            if (soar) rows.add(soarSshWarningRow)
+        if (ssh && allowCreds) {
+            if (soar && !lockedView) rows.add(soarSshWarningRow)
+            if (lockedView) root.addView(sectionTitle(Strings.t("Credentials")))
             rows.add(sshUsernameRow)
             rows.add(sshPasswordRow)
-            rows.add(sshPortRow)
-            rows.add(sshHostRow)
-            rows.add(sshAuthRow)
-            if (s.sshAuthType == SlipNetSettings.AUTH_KEY) {
-                rows.add(sshKeyRow)
-                rows.add(sshPassphraseRow)
+            // 3.4.51: the port, the host, the auth mode and the key material are
+            // not a locked profile's to change — only which account it dials as.
+            if (!lockedView) {
+                rows.add(sshPortRow)
+                rows.add(sshHostRow)
+                rows.add(sshAuthRow)
+                if (s.sshAuthType == SlipNetSettings.AUTH_KEY) {
+                    rows.add(sshKeyRow)
+                    rows.add(sshPassphraseRow)
+                }
             }
         }
-        rows.add(mtuRow)
+        if (!lockedView) rows.add(mtuRow)
 
         rows.forEach { root.addView(it) }
         return root
