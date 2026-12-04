@@ -4055,10 +4055,58 @@ class MainActivity : Activity() {
         val engine = masterDnsEngineValue
         val s = masterDnsSlipnet
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun caption(text: String): TextView = label(text, 12f, MUTED, TypefaceStyle.REGULAR)
+        // ---- 3.4.51 polish: this section's own contrast ramp -----------------
+        // The shared palette is tuned for the big dial screens, where a near
+        // black divider reads as a deliberate hairline. Inside a dense settings
+        // page it reads as NO border: the outline boxes carried #1C2429 strokes
+        // on a #04070B canvas, so a field had no visible edge, and the captions
+        // sat at the same value as the dimmest helper text. These three locals
+        // lift only this section; the rest of the app keeps its palette.
+        val dnsStroke = Sculpt.blend(DIVIDER, MUTED, 0.55f)
+        val dnsMuted = Sculpt.lighten(MUTED, 0.22f)
+        val dnsAccent = if (palette == AppAppearance.ORBIT) palette.neonBlue else palette.primary
+
+        /** Checked/unchecked pair for a tint list. */
+        fun dnsStates(on: Int, off: Int): android.content.res.ColorStateList =
+            android.content.res.ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(on, off),
+            )
+
+        /**
+         * The DNS section's one switch style, after SlipNet's.
+         *
+         * A bare MaterialSwitch renders its OFF track in a near-black Material
+         * default, which on this canvas is a smudge rather than a control. Here
+         * the OFF track is a visibly grey fill, the thumb stays lighter than
+         * that track in both states, and the switch sits inside a real outline
+         * ring so the control has an edge even at a glance. ON keeps the
+         * section's active colour untouched.
+         */
+        fun dnsSwitch(checked: Boolean): com.google.android.material.materialswitch.MaterialSwitch =
+            com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+                isChecked = checked
+                thumbTintList = dnsStates(
+                    palette.primaryContainer,
+                    Sculpt.blend(palette.surface, MUTED, 0.72f),
+                )
+                trackTintList = dnsStates(
+                    palette.primary,
+                    Sculpt.blend(palette.canvas, MUTED, 0.30f),
+                )
+                // The real track outline: MaterialSwitch ships a track-decoration
+                // drawable for exactly this, so the OFF ring is a stroke around
+                // the pill rather than a second shape drawn on top of it.
+                trackDecorationTintList = dnsStates(
+                    Sculpt.lighten(palette.primary, 0.25f),
+                    dnsStroke,
+                )
+            }
+
+        fun caption(text: String): TextView = label(text, 12f, dnsMuted, TypefaceStyle.REGULAR)
         /** The locked page's two block headings, in the editor's section style. */
         fun sectionTitle(text: String): TextView =
-            label(text, 14f, INK, TypefaceStyle.MEDIUM).apply { setPadding(0, dp(18), 0, 0) }
+            label(text, 14f, dnsAccent, TypefaceStyle.MEDIUM).apply { setPadding(0, dp(18), 0, 0) }
         fun group(title: String, control: View): LinearLayout =
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -4073,7 +4121,7 @@ class MainActivity : Activity() {
                 isHintEnabled = false
                 boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                 setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-                boxStrokeColor = DIVIDER
+                boxStrokeColor = dnsStroke
             }
 
         /** Free-text field; [onChange] sees every keystroke. */
@@ -4170,8 +4218,7 @@ class MainActivity : Activity() {
             row.addView(label(title, 13f, INK, TypefaceStyle.REGULAR), LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f,
             ))
-            val sw = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
-                isChecked = checked
+            val sw = dnsSwitch(checked).apply {
                 setOnCheckedChangeListener { _, value -> onChange(value) }
             }
             row.addView(sw)
@@ -4307,6 +4354,14 @@ class MainActivity : Activity() {
             }
 
             fieldView.setOnClickListener { showPicker() }
+            // SlipNet marks an opening row with a chevron; without one this row
+            // reads as a plain number field and nobody taps it. It rides the
+            // TextInputLayout's own end icon so the ripple, tint and inset are
+            // the platform's, and it forwards the tap to the same picker.
+            box.endIconMode = com.google.android.material.textfield.TextInputLayout.END_ICON_CUSTOM
+            box.setEndIconDrawable(R.drawable.ic_chevron_right)
+            box.setEndIconTintList(android.content.res.ColorStateList.valueOf(dnsMuted))
+            box.setEndIconOnClickListener { showPicker() }
             wrap.isClickable = false
             return wrap
         }
@@ -4820,6 +4875,18 @@ class MainActivity : Activity() {
     }
 
     /**
+     * The DNS pages' lifted contrast ramp (3.4.51 polish).
+     *
+     * The shared palette's divider is a hairline tuned for the big dial
+     * screens; on a dense settings page it reads as "no border" and the boxes
+     * have no visible edge. Same derivation as the local ramp inside the DNS
+     * section builder, repeated here because this dropdown is class-level and
+     * cannot see those locals.
+     */
+    private val dnsPageStroke: Int get() = Sculpt.blend(DIVIDER, MUTED, 0.55f)
+    private val dnsPageMuted: Int get() = Sculpt.lighten(MUTED, 0.22f)
+
+    /**
      * A tappable dropdown: caption outside, outline box, chevron that opens the
      * menu. The value shown is the full label; [onPick] receives the index into
      * [labels], resolved from the row the user actually tapped rather than from
@@ -4832,9 +4899,9 @@ class MainActivity : Activity() {
             isHintEnabled = false
             boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
             setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-            boxStrokeColor = DIVIDER
+            boxStrokeColor = dnsPageStroke
             endIconMode = com.google.android.material.textfield.TextInputLayout.END_ICON_DROPDOWN_MENU
-            setEndIconTintList(android.content.res.ColorStateList.valueOf(MUTED))
+            setEndIconTintList(android.content.res.ColorStateList.valueOf(dnsPageMuted))
         }
         val field = android.widget.AutoCompleteTextView(this).apply {
             setAdapter(FullListAdapter(this@MainActivity, labels))

@@ -138,5 +138,97 @@ class ToggleSmoothness(unittest.TestCase):
         self.assertIn("setOnCheckedChangeListener { _, value -> onChange(value) }", block)
 
 
+class DnsPolishFix4(unittest.TestCase):
+    """Fix 4: chevron on the query-size row, visible OFF toggles, readable text.
+
+    SlipNet is the reference the user compared against: its opening rows carry a
+    chevron, its OFF toggles keep a visible ring, and its captions and field
+    borders are brighter than this app's shared palette allowed.
+    """
+
+    def setUp(self):
+        # The DNS section builder, from its own contrast ramp to its end.
+        self.dns = slice_between(
+            UI,
+            "// ---- 3.4.51 polish: this section's own contrast ramp",
+            "val ssh = MasterDnsConfigs.isSshMode(engine)",
+        )
+
+    def test_query_size_row_carries_a_chevron(self):
+        block = slice_between(UI, "fun querySizePicker(", "val ssh = MasterDnsConfigs.isSshMode(engine)")
+        self.assertIn(
+            "box.endIconMode = com.google.android.material.textfield.TextInputLayout.END_ICON_CUSTOM",
+            block,
+            "the query-size row must draw its own chevron end icon",
+        )
+        self.assertIn("box.setEndIconDrawable(R.drawable.ic_chevron_right)", block)
+        self.assertIn("box.setEndIconOnClickListener { showPicker() }", block)
+
+    def test_chevron_asset_exists_and_mirrors_in_rtl(self):
+        asset = ROOT / "app/src/main/res/drawable/ic_chevron_right.xml"
+        self.assertTrue(asset.exists(), "the end icon needs a drawable")
+        vector = asset.read_text(encoding="utf-8")
+        self.assertIn('android:autoMirrored="true"', vector)
+        self.assertIn("<path", vector)
+
+    def test_both_query_size_call_sites_share_the_one_row(self):
+        # payloadRow (DNSTT/NoizDNS/VayDNS) and querySizeRow (Soar) both call it,
+        # so one chevron change covers both by construction.
+        self.assertEqual(UI.count("= querySizePicker("), 2)
+
+    def test_toggle_no_longer_builds_a_bare_material_switch(self):
+        # Anchor on the DNS builder's own three-argument toggle: an older
+        # dropdown-based `toggle` earlier in the file shares the short prefix.
+        block = slice_between(
+            UI,
+            "fun toggle(title: String, checked: Boolean, note: String",
+            "val ssh = MasterDnsConfigs.isSshMode(engine)",
+        )
+        self.assertNotIn(
+            "val sw = com.google.android.material.materialswitch.MaterialSwitch(this)",
+            block,
+            "a raw MaterialSwitch falls back to the near-invisible OFF default",
+        )
+        self.assertIn("dnsSwitch(checked)", block)
+
+    def test_dns_switch_keeps_an_off_outline_and_contrast(self):
+        block = slice_between(UI, "fun dnsSwitch(", "fun caption(text: String)")
+        # The OFF ring is the real track-decoration stroke, coloured with the
+        # lifted stroke value rather than the palette's near-black divider.
+        self.assertIn("trackDecorationTintList = dnsStates(", block)
+        self.assertIn("dnsStroke", block)
+        # Track and thumb are both tinted, so the OFF thumb cannot inherit the
+        # Material default and disappear into the track.
+        self.assertIn("trackTintList = dnsStates(", block)
+        self.assertIn("thumbTintList = dnsStates(", block)
+        # ON state keeps the section's active colour.
+        self.assertIn("palette.primary,", block)
+
+    def test_dns_captions_use_the_lifted_ramp(self):
+        self.assertIn(
+            "fun caption(text: String): TextView = label(text, 12f, dnsMuted, TypefaceStyle.REGULAR)",
+            self.dns,
+        )
+        self.assertNotIn("12f, MUTED", self.dns, "no DNS caption may stay on the dim palette value")
+
+    def test_field_borders_are_visible(self):
+        self.assertIn("boxStrokeColor = dnsStroke", self.dns, "the section's outline boxes need a visible edge")
+        # The shared dropdown lives at class level and cannot see the section's
+        # locals, so it carries the same ramp under its own name.
+        self.assertIn("boxStrokeColor = dnsPageStroke", UI)
+        self.assertNotIn("boxStrokeColor = DIVIDER", self.dns)
+
+    def test_section_titles_use_the_accent(self):
+        self.assertIn("label(text, 14f, dnsAccent, TypefaceStyle.MEDIUM)", self.dns)
+
+    def test_ramp_is_palette_aware_not_hardcoded(self):
+        # Both palettes exist (dark + porcelain); a literal hex here would break
+        # one of them, so the ramp must be derived.
+        block = slice_between(UI, "val dnsStroke =", "fun caption(text: String)")
+        self.assertIn("Sculpt.blend(DIVIDER, MUTED, 0.55f)", block)
+        self.assertIn("Sculpt.lighten(MUTED, 0.22f)", block)
+        self.assertIsNone(re.search(r"0xFF[0-9A-Fa-f]{8}", block), "no hardcoded colour in the DNS ramp")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=0)
