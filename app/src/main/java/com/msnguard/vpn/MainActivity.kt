@@ -4430,10 +4430,12 @@ class MainActivity : Activity() {
         ) { raw -> update { it.copy(sshPrivateKey = raw) } }.let { keyGroup ->
             val keyBox = keyGroup.getChildAt(1)
                 as com.google.android.material.textfield.TextInputLayout
-            val keyEdit = keyBox.getChildAt(0) as android.widget.EditText
+            val keyEdit = keyBox.editText  // Use Material accessor; getChildAt(0) is an internal FrameLayout
             val importButton = createSettingsButton(Strings.t("Import Key File")) {
-                masterDnsKeyImportTarget = keyEdit
-                importMasterDnsPrivateKey()
+                if (keyEdit != null) {
+                    masterDnsKeyImportTarget = keyEdit
+                    importMasterDnsPrivateKey()
+                }
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(44),
