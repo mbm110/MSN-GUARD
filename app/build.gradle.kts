@@ -84,6 +84,15 @@ android {
     }
     buildFeatures { buildConfig = true }
 
+    testOptions {
+        // FoxyLog is on the connect path, so the routing-table tests reach it
+        // through IranIpRanges.loadFromLines. Without this, `android.util.Log`
+        // in a local JVM test throws "Method i not mocked" and every test that
+        // touches that code fails for a reason that has nothing to do with the
+        // logic under test. Defaults keep the framework calls inert.
+        unitTests.isReturnDefaultValues = true
+    }
+
     splits {
         abi {
             isEnable = true
