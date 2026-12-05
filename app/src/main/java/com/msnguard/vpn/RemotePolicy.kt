@@ -571,6 +571,10 @@ object RemotePolicy {
             // requests that are supposed to look alike.
             connection.setRequestProperty("User-Agent", "Mozilla/5.0")
             connection.setRequestProperty("Accept", "application/json")
+            // Never pool this connection: an idle pooled connection is what the
+            // Android 8 platform pool crashes on five minutes later (see
+            // HttpKeepAlive). Belt-and-braces next to the process-wide property.
+            connection.setRequestProperty("Connection", "close")
             // Only conditional when there is something to keep: a 304 against a
             // missing cache file would leave the app on the built-ins for a full
             // interval. Same guard as ShardSubscription.

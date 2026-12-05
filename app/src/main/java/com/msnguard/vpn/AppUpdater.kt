@@ -120,6 +120,10 @@ class AppUpdater(private val activity: Activity) {
             readTimeout = 20_000
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("User-Agent", "MSN-GUARD-Android")
+            // Never pool this connection: an idle pooled connection is what the
+            // Android 8 platform pool crashes on five minutes later (see
+            // HttpKeepAlive). Belt-and-braces next to the process-wide property.
+            setRequestProperty("Connection", "close")
         }
         try {
             if (connection.responseCode == HttpURLConnection.HTTP_NOT_FOUND) return null

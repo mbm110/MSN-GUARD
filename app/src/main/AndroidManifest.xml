@@ -49,6 +49,7 @@
    </queries>
 
     <application
+        android:name=".MsnGuardApp"
         android:allowBackup="false"
         android:supportsRtl="true"
         android:icon="@mipmap/ic_launcher"

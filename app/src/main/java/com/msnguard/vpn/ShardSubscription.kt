@@ -186,6 +186,10 @@ object ShardSubscription {
             // anyone watching that this device runs a VPN client.
             connection.setRequestProperty("User-Agent", "Mozilla/5.0")
             connection.setRequestProperty("Accept", "text/plain")
+            // Never pool this connection: an idle pooled connection is what the
+            // Android 8 platform pool crashes on five minutes later (see
+            // HttpKeepAlive). Belt-and-braces next to the process-wide property.
+            connection.setRequestProperty("Connection", "close")
             prefs(context).getString(ETAG_PREF, null)
                 ?.takeIf { it.isNotBlank() && cacheFile(context).exists() }
                 ?.let { connection.setRequestProperty("If-None-Match", it) }

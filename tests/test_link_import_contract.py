@@ -320,8 +320,8 @@ class VersionPins(unittest.TestCase):
 
     def test_gradle(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 560", gradle)
-        self.assertIn('versionName = "3.4.52"', gradle)
+        self.assertIn("versionCode = 562", gradle)
+        self.assertIn('versionName = "3.4.54"', gradle)
 
     def test_no_stale_pin_survives(self):
         for rel in (
@@ -331,8 +331,8 @@ class VersionPins(unittest.TestCase):
             "tests/test_cottendns_contract.py",
         ):
             text = read(rel)
-            self.assertIn("versionCode = 560", text, rel)
-            self.assertIn('versionName = "3.4.52"', text, rel)
+            self.assertIn("versionCode = 562", text, rel)
+            self.assertIn('versionName = "3.4.54"', text, rel)
             self.assertNotIn("versionCode = 554", text, rel)
             self.assertNotIn('versionName = "3.4.46"', text, rel)
 
