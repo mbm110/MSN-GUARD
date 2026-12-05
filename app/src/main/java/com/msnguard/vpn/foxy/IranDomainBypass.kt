@@ -1,5 +1,6 @@
 package com.msnguard.vpn.foxy
 
+import androidx.annotation.VisibleForTesting
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -314,6 +315,19 @@ internal object IranIpRanges {
     private var v4Ends = LongArray(0)
     private var v6Starts = emptyArray<java.math.BigInteger>()
     private var v6Ends = emptyArray<java.math.BigInteger>()
+
+    @VisibleForTesting
+    internal fun reset() {
+        synchronized(lock) {
+            loaded = false
+            ready = false
+            ranges = 0
+            v4Starts = LongArray(0)
+            v4Ends = LongArray(0)
+            v6Starts = emptyArray()
+            v6Ends = emptyArray()
+        }
+    }
 
     fun ensureLoaded(context: Context): Boolean {
         if (loaded) return ready
