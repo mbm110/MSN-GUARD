@@ -228,6 +228,13 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
     private val socksConnectPending = AtomicBoolean(false)
 
     private var tun: ParcelFileDescriptor? = null
+        set(value) {
+            field = value
+            // The real moment Android got the interface: every transport ends
+            // `Builder…establish()` with an assignment to this field, so it is
+            // the one place that sees establish() for all eight methods.
+            if (value != null) TunnelDiagnostics.onTunEstablished()
+        }
     private var lastTrafficSampleMs = 0L
     private var currentTx = 0L
     private var currentRx = 0L
@@ -856,6 +863,18 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
 
     companion object {
         const val LOG_TAG = "MsnGuardVpnService"
+
+        /**
+         * Budget for bringing the Foxy relay up BEFORE the TUN exists.
+         *
+         * Foxy used to establish the TUN first and dial afterwards, so Android's
+         * validation probe met a tunnel with no egress for the whole dial — the
+         * "!" that clears only when a relay answers. This window is the dial
+         * time, not extra time: the same work simply happens before establish().
+         * On expiry the TUN is created immediately and the dial continues behind
+         * it, i.e. the previous order (fail-open).
+         */
+        private const val FOXY_RELAY_PRECHECK_MS = 8_000L
         /**
          * Ceiling on in-place SHARD node swaps per session.
          *
@@ -3222,7 +3241,46 @@ ConnectionLog.record("MTU: $psiphonChainMtu for ${chainMethod.title} (chain)")
     private fun startFoxyTunnel() {
         worker.execute {
             try {
+                // ── Relay before TUN ──────────────────────────────────────────
+                // This transport used to create the TUN first and dial the relay
+                // afterwards, so for the whole dial window Android's validation
+                // probe (and the user's first request) met a tunnel with no
+                // egress: the "!" that only clears once a relay answers. Dial
+                // first, bounded; if the dial does not finish in the budget the
+                // TUN is created immediately and the dial continues behind it,
+                // exactly the old order (fail-open, never a hang).
+                //
+                // The protect hook is armed AFTER this phase on purpose: there is
+                // no TUN yet, so an unprotected socket cannot loop, and a
+                // pre-TUN protect() returns false — which FoxyCountryPing treats
+                // as a hard failure for "Automatic" country selection.
+                var foxyRelayReady = false
+                val relayPrecheckStartedAt = SystemClock.elapsedRealtime()
+                runCatching {
+                    foxyRelayReady = kotlinx.coroutines.runBlocking {
+                        kotlinx.coroutines.withTimeoutOrNull(FOXY_RELAY_PRECHECK_MS) {
+                            com.msnguard.vpn.foxy.FoxyTunnel.start(this@MsnGuardVpnService)
+                            true
+                        } ?: false
+                    }
+                }.onFailure {
+                    ConnectionLog.record(
+                        "Foxy: relay precheck failed (${it.message ?: it::class.simpleName}) — " +
+                            "establishing the TUN first, exactly as before"
+                    )
+                }
                 ControlPlane_HookProtect()
+                if (foxyRelayReady) {
+                    ConnectionLog.record(
+                        "Foxy: relay ready in ${SystemClock.elapsedRealtime() - relayPrecheckStartedAt}ms " +
+                            "BEFORE the TUN — the validation probe will find a live path"
+                    )
+                } else {
+                    ConnectionLog.record(
+                        "Foxy: no relay within ${FOXY_RELAY_PRECHECK_MS}ms — TUN first, the dial keeps " +
+                            "running behind it (fail-open)"
+                    )
+                }
                 val address = Tun2SocksManager.selectPrivateAddress()
                 ConnectionLog.record("Foxy: creating TUN")
                 val foxyMtu = MtuAutoScan.tunMtu(
@@ -3259,8 +3317,11 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 sendStatus(STATUS_CONNECTING, Strings.t("Connecting to Foxy…"), 20)
                 // The Foxy bring-up is suspending code (OkHttp/netty); the worker
                 // is a plain executor thread, so a blocking bridge is safe here.
-                kotlinx.coroutines.runBlocking {
-                    com.msnguard.vpn.foxy.FoxyTunnel.start(this@MsnGuardVpnService)
+                // Skipped when the relay already came up before the TUN (above).
+                if (!foxyRelayReady) {
+                    kotlinx.coroutines.runBlocking {
+                        com.msnguard.vpn.foxy.FoxyTunnel.start(this@MsnGuardVpnService)
+                    }
                 }
                 publishProgress(45) // Foxy session is up; routing comes next
                 sendStatus(STATUS_CONNECTING, Strings.t("Starting device routing…"), 70)
@@ -5219,6 +5280,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // it saw here, so a teardown block that runs late can recognise that a newer
         // session has taken over and keep its hands off the lifecycle.
         val generation = ++sessionGeneration
+        // Fresh diagnostics state for this session: establish time is re-stamped
+        // when the new TUN lands, and the one-shot tunnel probe re-arms.
+        TunnelDiagnostics.resetSession()
         // A start supersedes any pending retry, whoever asked for it.
         reconnectTask?.cancel(false)
         reconnectTask = null
@@ -6966,7 +7030,21 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // tun2socks up, reconnect) and every one funnels through sendStatus.
         when (status) {
             STATUS_CONNECTED -> {
+                // "Connected" must mean the routing engine can actually carry
+                // packets. Waiting is capped at ~0.9 s and fails open: the state
+                // is reported either way, so a slow engine can never turn this
+                // into a hung or failed connect.
+                val readinessPort = activeSocksPort
+                if (!TunnelDiagnostics.awaitCoreReady(readinessPort)) {
+                    ConnectionLog.record(
+                        "Readiness: SOCKS $readinessPort not listening after " +
+                            "${TunnelDiagnostics.READINESS_BUDGET_MS}ms — reporting Connected anyway (fail-open)"
+                    )
+                }
                 if (connectedSince == 0L) connectedSince = SystemClock.elapsedRealtime()
+                // One async generate_204 through the tunnel, log only, never a
+                // gate and never retried (see TunnelDiagnostics).
+                TunnelDiagnostics.onConnected(currentProtocol, throughTunnel = vpnModeActive.get())
                 // The quick reconnect is over the moment a session reports connected.
                 // This is the latch's normal end: the scheduled restart cannot clear
                 // it itself without racing the old session's teardown readers.
@@ -8391,16 +8469,19 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 "DNS: engine=$engine → virtual resolver ${CoreConfig.SMART_DNS_RESOLVER} " +
                     "(encrypted DNS is answered in-process over the tunnel)"
             )
+            TunnelDiagnostics.noteDnsMode("virtual resolver")
             return this
         }
         if (engine == TunEnginePref.HEV) {
             runCatching { addDnsServer(java.net.InetAddress.getByName(HevEngine.MAP_DNS_ADDRESS)) }
             ConnectionLog.record("DNS: engine=Hev → mapdns ${HevEngine.MAP_DNS_ADDRESS} only (custom resolvers go to the core)")
+            TunnelDiagnostics.noteDnsMode("mapdns")
             return this
         }
         if (engine == TunEnginePref.ZEPTUN) {
             runCatching { addDnsServer(java.net.InetAddress.getByName(HevEngine.MAP_DNS_ADDRESS)) }
             ConnectionLog.record("DNS: engine=Zeptun → mapdns ${HevEngine.MAP_DNS_ADDRESS} only (custom resolvers go to the engine)")
+            TunnelDiagnostics.noteDnsMode("mapdns")
             return this
         }
         val raw = JSONObject(config).optString("dns_servers").trim()
@@ -8440,7 +8521,37 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // Iran-only resolver (e.g. 111.88.96.50) is asked via the tunnel.
         // Public fallback stays behind it so DNS still answers when the
         // custom resolver is unreachable from a foreign egress.
-        customs.forEach { runCatching { addDnsServer(it) } }
+        //
+        // A resolver that answers NOTHING is different: Android stalls the whole
+        // lookup on it (and so does its generate_204 validation probe), which is
+        // the persistent "!" and the slow first page. One bounded liveness probe
+        // before the interface is published is enough to demote the dead ones for
+        // THIS connection only — the saved config is never touched, and the next
+        // connect starts from the user's order again.
+        var aliveCustoms: List<java.net.InetAddress> = customs
+        var demotedCustoms: List<java.net.InetAddress> = emptyList()
+        if (customs.isNotEmpty()) {
+            val assessment = TunnelDnsHealth.assess(customs)
+            ConnectionLog.record("DNS health: ${assessment.describe()}")
+            // Demote only when there is somewhere better to go: with no live
+            // public fallback, a slow custom resolver is still better than none.
+            if (assessment.dead.isNotEmpty() && assessment.fallbackAlive) {
+                val dead = assessment.dead.toSet()
+                aliveCustoms = customs.filter { (it.hostAddress ?: it.toString()) !in dead }
+                demotedCustoms = customs.filter { (it.hostAddress ?: it.toString()) in dead }
+                ConnectionLog.record(
+                    "DNS: moved ${demotedCustoms.size} unresponsive resolver(s) behind the public " +
+                        "fallbacks for this connection: " +
+                        demotedCustoms.joinToString(", ") { it.hostAddress ?: it.toString() }
+                )
+            } else if (assessment.dead.isNotEmpty()) {
+                ConnectionLog.record(
+                    "DNS: no public fallback answered either — keeping the custom order untouched " +
+                        "(a slow resolver is still better than none)"
+                )
+            }
+        }
+        aliveCustoms.forEach { runCatching { addDnsServer(it) } }
         val fallback = listOf("1.1.1.1", "8.8.8.8")
         fallback.forEach { ip ->
             if (customs.none { it.hostAddress == ip }) runCatching { addDnsServer(java.net.InetAddress.getByName(ip)) }
@@ -8449,10 +8560,14 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             if (customs.none { it.hostAddress == "2606:4700:4700::1111" }) runCatching { addDnsServer(java.net.InetAddress.getByName("2606:4700:4700::1111")) }
             if (customs.none { it.hostAddress == "2001:4860:4860::8888" }) runCatching { addDnsServer(java.net.InetAddress.getByName("2001:4860:4860::8888")) }
         }
+        demotedCustoms.forEach { runCatching { addDnsServer(it) } }
         if (customs.isNotEmpty()) {
-            ConnectionLog.record("DNS: custom ${customs.joinToString(", ") { it.hostAddress ?: it.toString() }} + fallback")
+            val order = (aliveCustoms + demotedCustoms).joinToString(", ") { it.hostAddress ?: it.toString() }
+            ConnectionLog.record("DNS: custom $order + fallback, engine=$engine")
+            TunnelDiagnostics.noteDnsMode("custom+fallback")
         } else {
-            ConnectionLog.record("DNS: TUN public resolvers")
+            ConnectionLog.record("DNS: TUN public resolvers, engine=$engine")
+            TunnelDiagnostics.noteDnsMode("public")
         }
         return this
     }
