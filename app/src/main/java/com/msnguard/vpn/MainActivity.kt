@@ -14809,19 +14809,20 @@ class MainActivity : Activity() {
     private fun preferences(): SharedPreferences = profiled()
 
     /**
-     * Whether the AI Mode shortcut can act on the selected transport.
+     * The obfuscation profile the sheet shows and the engine applies.
      *
-     * v1.9.7: WoW (GOOL) ONLY. The field reports on the manual endpoint were
-     * unambiguous — 188.114.96.96:890 carried traffic on WoW and never on
-     * MASQUE or WireGuard — and the engine's seed/pin/rotation chase is
-     * built around a forced GOOL peer. On every other transport the chip is
-     * hidden (not pinned-lit): a control that cannot obey is worse than no
-     * control, and the user asked for exactly that.
+     * The fallback is the transport's own default rather than a hardcoded
+     * Balanced: plain WireGuard now defaults to Aggressive, so a getter that
+     * still said Balanced would label the row Balanced while the core ran
+     * Aggressive. Everything else — WoW, MASQUE, MIM — keeps Balanced.
      */
-    private fun obfuscationProfile(): ObfuscationProfile = preferences()
-        .getString(OBFUSCATION_PROFILE, ObfuscationProfile.BALANCED.coreName)
-        ?.let { name -> ObfuscationProfile.entries.firstOrNull { it.coreName == name } }
-        ?: ObfuscationProfile.BALANCED
+    private fun obfuscationProfile(): ObfuscationProfile {
+        val fallback = CoreConfig.defaultObfuscationProfile(savedProtocol().coreName)
+        val name = preferences().getString(OBFUSCATION_PROFILE, fallback)
+        return ObfuscationProfile.entries.firstOrNull { it.coreName == name }
+            ?: ObfuscationProfile.entries.firstOrNull { it.coreName == fallback }
+            ?: ObfuscationProfile.BALANCED
+    }
 
     private fun manualEndpoint(): String? = preferences().getString(MANUAL_ENDPOINT, null)?.takeIf(String::isNotBlank)
 

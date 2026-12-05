@@ -300,6 +300,44 @@ object CoreConfig {
         context.profiled()
             .getBoolean(GOOL_OVER_MASQUE_PREF, GOOL_OVER_MASQUE_DEFAULT)
 
+    /**
+     * The obfuscation profile used when the user has never picked one.
+     *
+     * WireGuard (W1) ships Aggressive: in the field run that motivated this, a
+     * single WireGuard session on an Iranian carrier held for roughly half an
+     * hour on Aggressive, while the same network under Balanced dropped about
+     * every ten seconds. Every other transport keeps Balanced — WoW/Gool and
+     * the chained outer legs are not touched, and MASQUE/MIM never receive a
+     * NOIZE value at all (see [obfuscationForEnv]).
+     *
+     * This is a DEFAULT only. A stored `obfuscation_profile` always wins, so a
+     * user who explicitly picked Balanced stays on Balanced; nothing is
+     * rewritten behind their back.
+     */
+    fun defaultObfuscationProfile(protocol: String?, chainedOuterLeg: Boolean = false): String =
+        if (!chainedOuterLeg && (protocol == "wireguard" || protocol == "wg")) "aggressive" else "balanced"
+
+    /**
+     * The AETHER_NOIZE value for this connect, or null when the transport takes
+     * none.
+     *
+     * [storedProfile] is the raw pref: empty means "never picked", and only then
+     * does the transport default apply. [chainedOuterLeg] is the Psiphon-over-WARP
+     * outer leg, which keeps its previous Balanced default so that chain's setup
+     * cost does not change.
+     */
+    fun obfuscationForEnv(
+        storedProfile: String,
+        protocol: String?,
+        isMasqueForEnv: Boolean,
+        chainedOuterLeg: Boolean = false,
+    ): String? {
+        if (isMasqueForEnv) return null
+        val chosen = storedProfile.trim()
+        if (chosen.isNotEmpty()) return chosen
+        return defaultObfuscationProfile(protocol, chainedOuterLeg)
+    }
+
     fun json(context: Context, protocol: String? = null): String =
         json(context, protocol, listenOverride = null, socksProxyForCore = "")
 
@@ -367,7 +405,10 @@ object CoreConfig {
             if (socksProxyForCore.isNotBlank()) put("socks_proxy", socksProxyForCore)
             text("manual_endpoint").ifBlank { null }?.let { put("forced_peer", it) }
             text("manual_inner_endpoint").ifBlank { null }?.let { put("forced_inner_peer", it) }
-            put("obfuscation_profile", text("obfuscation_profile", "balanced"))
+            // Default follows the transport: plain WireGuard reads Aggressive,
+            // everything else stays Balanced. A stored value still wins here.
+            put("obfuscation_profile", text("obfuscation_profile",
+                defaultObfuscationProfile(effectiveProtocol, chainedOuterLeg = listenOverride != null)))
             put("tls_curve_preset", text("tls_curve_preset", "chrome"))
             put("wireguard_data_check", prefs.getBoolean("wireguard_data_check", true))
             put("log_level", text("log_level", "info"))
@@ -503,11 +544,12 @@ object CoreConfig {
         // the engine defaults wireguard to "firewall" and masque to "balanced".
         // PattNG parity: MASQUE over H2 takes no obfuscation at all (UDP-only).
         // MSN hardcodes masque to H2, so skip NOIZE for masque/mim.
-        if (!isMasqueForEnv) {
-            text("obfuscation_profile").ifBlank { "balanced" }.let {
-                out["AETHER_NOIZE"] = it
-            }
-        }
+        obfuscationForEnv(
+            storedProfile = text("obfuscation_profile"),
+            protocol = originalProtocol,
+            isMasqueForEnv = isMasqueForEnv,
+            chainedOuterLeg = listenOverride != null,
+        )?.let { out["AETHER_NOIZE"] = it }
 
         // Manual obfuscation overrides. 2.3.0 exposes only the profile through
         // AETHER_NOIZE; the jc/jmin/jmax knobs the old JSON config carried are
