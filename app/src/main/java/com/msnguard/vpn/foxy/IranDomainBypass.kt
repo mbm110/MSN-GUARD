@@ -380,18 +380,6 @@ internal object IranIpRanges {
 
     fun size(): Int = ranges
 
-    fun reset() {
-        synchronized(lock) {
-            loaded = false
-            ready = false
-            ranges = 0
-            v4Starts = LongArray(0)
-            v4Ends = LongArray(0)
-            v6Starts = emptyArray()
-            v6Ends = emptyArray()
-        }
-    }
-
     /** True when [address] is inside Iran and safe to dial directly. */
     fun contains(address: InetAddress): Boolean {
         if (!ready) return false
