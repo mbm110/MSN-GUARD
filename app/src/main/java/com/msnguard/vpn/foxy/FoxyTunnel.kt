@@ -187,11 +187,16 @@ object FoxyTunnel {
                 // Iranian-hostname bypass: only wired when the asset loaded, and
                 // every socket it opens is protected through the same hook the
                 // control plane uses (an unprotected one would loop into the TUN).
-                directIranDialer = if (IranDomainBypass.ensureLoaded(context)) {
+                directIranDialer = if (IranDomainBypass.ensureLoaded(context) or IranIpRanges.ensureLoaded(context)) {
+                    ConnectionLog.record(
+                        "Foxy: Iran routing tables — ${IranDomainBypass.size()} domains " +
+                            "(geoip:ir + iran.dat), ${IranIpRanges.size()} IPv4/IPv6 ranges"
+                    )
                     DirectIranDialer(context) { socket ->
                         FoxyControlPlaneHttp.socketProtector?.invoke(socket) == true
                     }
                 } else {
+                    ConnectionLog.record("Foxy: Iran routing tables unavailable — everything stays on the relay")
                     null
                 },
             ) {

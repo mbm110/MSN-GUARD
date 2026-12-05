@@ -331,6 +331,26 @@ class LocalSocks5Server(
             return
         }
 
+        // Iranian literal addresses: the SOCKS request carried a numeric
+        // destination, so the kernel bypass cannot see it (this transport hands
+        // the relay an IP, never a route). geoip:ir decides, and a failure here
+        // falls through to the relay exactly as before.
+        if (literal != null && directIranDialer != null && IranIpRanges.contains(literal)) {
+            val direct = directIranDialer.openAddress(literal, targetPort)
+            if (direct != null) {
+                FoxyLog.i(
+                    TAG,
+                    "iran-direct $targetKey: Iranian address (geoip:ir), bypassing the relay " +
+                        "with a protected direct socket",
+                )
+                output.write(socksReply(0x00, socket.localAddress, socket.localPort))
+                output.flush()
+                relayDirect(socket, direct, output)
+                return
+            }
+            FoxyLog.d(TAG, "iran-direct $targetKey unavailable — carrying it on the relay instead")
+        }
+
         // Iranian hostnames: Foxy answers DNS inside its own mapdns range, so the
         // kernel never sees a real Iranian IP and a domestic service would be
         // relayed abroad (and often refused). The hostname is still visible here,

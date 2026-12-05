@@ -863,18 +863,6 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
 
     companion object {
         const val LOG_TAG = "MsnGuardVpnService"
-
-        /**
-         * Budget for bringing the Foxy relay up BEFORE the TUN exists.
-         *
-         * Foxy used to establish the TUN first and dial afterwards, so Android's
-         * validation probe met a tunnel with no egress for the whole dial — the
-         * "!" that clears only when a relay answers. This window is the dial
-         * time, not extra time: the same work simply happens before establish().
-         * On expiry the TUN is created immediately and the dial continues behind
-         * it, i.e. the previous order (fail-open).
-         */
-        private const val FOXY_RELAY_PRECHECK_MS = 8_000L
         /**
          * Ceiling on in-place SHARD node swaps per session.
          *
@@ -3241,46 +3229,7 @@ ConnectionLog.record("MTU: $psiphonChainMtu for ${chainMethod.title} (chain)")
     private fun startFoxyTunnel() {
         worker.execute {
             try {
-                // ── Relay before TUN ──────────────────────────────────────────
-                // This transport used to create the TUN first and dial the relay
-                // afterwards, so for the whole dial window Android's validation
-                // probe (and the user's first request) met a tunnel with no
-                // egress: the "!" that only clears once a relay answers. Dial
-                // first, bounded; if the dial does not finish in the budget the
-                // TUN is created immediately and the dial continues behind it,
-                // exactly the old order (fail-open, never a hang).
-                //
-                // The protect hook is armed AFTER this phase on purpose: there is
-                // no TUN yet, so an unprotected socket cannot loop, and a
-                // pre-TUN protect() returns false — which FoxyCountryPing treats
-                // as a hard failure for "Automatic" country selection.
-                var foxyRelayReady = false
-                val relayPrecheckStartedAt = SystemClock.elapsedRealtime()
-                runCatching {
-                    foxyRelayReady = kotlinx.coroutines.runBlocking {
-                        kotlinx.coroutines.withTimeoutOrNull(FOXY_RELAY_PRECHECK_MS) {
-                            com.msnguard.vpn.foxy.FoxyTunnel.start(this@MsnGuardVpnService)
-                            true
-                        } ?: false
-                    }
-                }.onFailure {
-                    ConnectionLog.record(
-                        "Foxy: relay precheck failed (${it.message ?: it::class.simpleName}) — " +
-                            "establishing the TUN first, exactly as before"
-                    )
-                }
                 ControlPlane_HookProtect()
-                if (foxyRelayReady) {
-                    ConnectionLog.record(
-                        "Foxy: relay ready in ${SystemClock.elapsedRealtime() - relayPrecheckStartedAt}ms " +
-                            "BEFORE the TUN — the validation probe will find a live path"
-                    )
-                } else {
-                    ConnectionLog.record(
-                        "Foxy: no relay within ${FOXY_RELAY_PRECHECK_MS}ms — TUN first, the dial keeps " +
-                            "running behind it (fail-open)"
-                    )
-                }
                 val address = Tun2SocksManager.selectPrivateAddress()
                 ConnectionLog.record("Foxy: creating TUN")
                 val foxyMtu = MtuAutoScan.tunMtu(
@@ -3317,11 +3266,8 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 sendStatus(STATUS_CONNECTING, Strings.t("Connecting to Foxy…"), 20)
                 // The Foxy bring-up is suspending code (OkHttp/netty); the worker
                 // is a plain executor thread, so a blocking bridge is safe here.
-                // Skipped when the relay already came up before the TUN (above).
-                if (!foxyRelayReady) {
-                    kotlinx.coroutines.runBlocking {
-                        com.msnguard.vpn.foxy.FoxyTunnel.start(this@MsnGuardVpnService)
-                    }
+                kotlinx.coroutines.runBlocking {
+                    com.msnguard.vpn.foxy.FoxyTunnel.start(this@MsnGuardVpnService)
                 }
                 publishProgress(45) // Foxy session is up; routing comes next
                 sendStatus(STATUS_CONNECTING, Strings.t("Starting device routing…"), 70)

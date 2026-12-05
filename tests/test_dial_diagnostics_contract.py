@@ -111,30 +111,44 @@ class PartTwoReadinessTest(unittest.TestCase):
         self.assertIn("selfTestFired.set(false)", DIAG)
 
 
-class PartThreeFoxyPrecheckTest(unittest.TestCase):
+class PartThreeFoxyOrderTest(unittest.TestCase):
+    """The relay precheck was removed again: TUN first, dial second.
+
+    It existed for one build to close the egress-less window the validation
+    probe sees; the user chose the original order because it costs up to 8 s of
+    waiting, so this pins the restored order and nothing else.
+    """
+
     def body(self):
         return between(SERVICE, "private fun startFoxyTunnel()", "private fun ControlPlane_HookProtect()")
 
-    def test_relay_is_dialed_before_the_tun(self):
+    def test_tun_is_created_before_the_relay_is_dialed(self):
         body = self.body()
-        precheck = body.index("FOXY_RELAY_PRECHECK_MS")
         establish = body.index("val address = Tun2SocksManager.selectPrivateAddress()")
-        self.assertLess(precheck, establish, "the relay precheck must precede the TUN")
+        dial = body.index("FoxyTunnel.start(this@MsnGuardVpnService)")
+        self.assertLess(establish, dial, "the TUN must exist before the relay is dialed")
 
-    def test_protect_hook_arms_after_the_precheck(self):
+    def test_relay_dial_is_unconditional(self):
         body = self.body()
-        precheck = body.index("FOXY_RELAY_PRECHECK_MS")
+        self.assertNotIn("foxyRelayReady", body)
+        self.assertNotIn("if (!foxyRelayReady)", body)
+        self.assertIn("kotlinx.coroutines.runBlocking {\n                    com.msnguard.vpn.foxy.FoxyTunnel.start", body)
+
+    def test_no_precheck_budget_or_fail_open_branch_remains(self):
+        for forbidden in (
+            "FOXY_RELAY_PRECHECK_MS",
+            "relay ready in",
+            "no relay within",
+            "relay precheck failed",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, SERVICE)
+
+    def test_protect_hook_is_armed_before_the_tun_again(self):
+        body = self.body()
         hook = body.index("ControlPlane_HookProtect()")
-        self.assertLess(precheck, hook, "protect() returns false before the TUN exists")
-
-    def test_fail_open_keeps_the_old_order(self):
-        body = self.body()
-        self.assertIn("if (!foxyRelayReady) {", body)
-        self.assertIn("(fail-open)", body)
-        self.assertIn("establishing the TUN first, exactly as before", body)
-
-    def test_budget_exists_and_is_bounded(self):
-        self.assertIn("FOXY_RELAY_PRECHECK_MS = 8_000L", SERVICE)
+        establish = body.index("val address = Tun2SocksManager.selectPrivateAddress()")
+        self.assertLess(hook, establish)
 
 
 class PartFourLoggingTest(unittest.TestCase):

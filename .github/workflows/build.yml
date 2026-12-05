@@ -82,6 +82,27 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      # The Foxy Iran routing list is refreshed from its two upstream feeds on
+      # every build (geosite:ir + iran.dat:ir). This step must never fail the
+      # build: on any download/decode problem the committed list is restored and
+      # the run continues with a loud warning, because an empty or half list
+      # would silently send Iranian traffic through the relay.
+      - name: Refresh the Foxy Iran domain list (best effort)
+        continue-on-error: true
+        run: |
+          set +e
+          cp app/src/main/assets/iran-domains.txt /tmp/iran-domains.committed
+          python3 tools/gen_iran_domains.py --out app/src/main/assets/iran-domains.txt
+          status=$?
+          if [ $status -ne 0 ]; then
+            cp /tmp/iran-domains.committed app/src/main/assets/iran-domains.txt
+            echo "::warning title=Iran domain list NOT refreshed::gen_iran_domains.py exited $status — the committed list ships unchanged"
+          else
+            echo "Iran domain list refreshed: $(grep -vc '^#' app/src/main/assets/iran-domains.txt) domains"
+          fi
+          rm -f /tmp/iran-domains.committed
+          exit 0
+
       - name: Build Release APKs
         env:
           AETHERY_KEYSTORE_PASSWORD: ${{ secrets.AETHERY_KEYSTORE_PASSWORD }}
