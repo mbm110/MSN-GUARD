@@ -42,8 +42,8 @@ class IranRoutingTablesTest {
         assertTrue(IranIpRanges.contains(address("5.22.1.1")))
         assertTrue(IranIpRanges.contains(address("2.147.255.255")))
         assertTrue(IranIpRanges.contains(address("62.60.149.10")))
-        assertFalse("outside every listed range", IranIpRanges.contains(address("8.8.8.8")))
-        assertFalse("just past the end of 5.22/16", IranIpRanges.contains(address("5.23.0.1")))
+        assertFalse(IranIpRanges.contains(address("8.8.8.8")))
+        assertFalse(IranIpRanges.contains(address("5.23.0.1")))
     }
 
     @Test
