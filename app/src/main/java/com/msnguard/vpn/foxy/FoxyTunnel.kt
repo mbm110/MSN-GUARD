@@ -184,6 +184,16 @@ object FoxyTunnel {
                 rejectFakeDnsAddresses = true,
                 dohUrl = null,
                 sessionProvider = { session },
+                // Iranian-hostname bypass: only wired when the asset loaded, and
+                // every socket it opens is protected through the same hook the
+                // control plane uses (an unprotected one would loop into the TUN).
+                directIranDialer = if (IranDomainBypass.ensureLoaded(context)) {
+                    DirectIranDialer(context) { socket ->
+                        FoxyControlPlaneHttp.socketProtector?.invoke(socket) == true
+                    }
+                } else {
+                    null
+                },
             ) {
                 onUpstreamUnhealthy()
             }

@@ -1,0 +1,70 @@
+# Iranian hostnames dialled directly by the Foxy transport (hostname bypass).
+#
+# Scope: only services that are hosted inside Iran and that have no reason to
+# leave through a foreign exit — banks, mobile/broadband operators, payment
+# switch and state services. Everything else stays on the relay.
+#
+# Why this matters: Foxy answers DNS in its own mapdns range (100.64.0.0/10), so
+# the kernel never sees an Iranian IP. A name listed here is recognised in the
+# SOCKS CONNECT request and dialled directly instead of being relayed abroad.
+# A name that is wrongly listed would lose the tunnel for that service, so the
+# list starts small on purpose and grows only after a device test.
+#
+# One hostname per line. A suffix matches its subdomains (bankmellat.ir also
+# matches www.bankmellat.ir and ib.bankmellat.ir). Blank lines and # comments
+# are ignored. Never list a bare TLD.
+
+# --- Banks (state and private) ---
+bankmellat.ir
+bmi.ir
+bankmelli.ir
+banksepah.ir
+sepahbank.ir
+bsi.ir
+tejaratbank.ir
+banktejarat.ir
+bankmaskan.ir
+bank-maskan.ir
+refah-bank.ir
+refahbank.ir
+parsian-bank.ir
+bpi.ir
+samanbank.ir
+sb24.ir
+blubank.ir
+bankpasargad.ir
+pasargadbank.ir
+bank-day.ir
+daybank.ir
+shahr-bank.ir
+sinabank.ir
+sina-bank.ir
+postbank.ir
+edbi.ir
+bki.ir
+karafarinbank.ir
+sbank.ir
+ttbank.ir
+mehrbank.ir
+ghavaminbank.ir
+resalatbank.ir
+enbank.ir
+izbank.ir
+mebank.ir
+
+# --- Payment switch (state-owned infrastructure) ---
+shaparak.ir
+cbi.ir
+
+# --- Mobile and broadband operators ---
+mci.ir
+irancell.ir
+rightel.ir
+tci.ir
+
+# --- State services ---
+gov.ir
+irib.ir
+tamin.ir
+post.ir
+tehran.ir

@@ -61,6 +61,7 @@ class LocalSocks5Server(
     private val rejectFakeDnsAddresses: Boolean,
     private val dohUrl: String? = null,
     private val sessionProvider: () -> UpstreamSession?,
+    private val directIranDialer: DirectIranDialer? = null,
     private val onSessionUnhealthy: () -> Unit = {},
 ) {
     private var serverSocket: ServerSocket? = null
@@ -330,6 +331,28 @@ class LocalSocks5Server(
             return
         }
 
+        // Iranian hostnames: Foxy answers DNS inside its own mapdns range, so the
+        // kernel never sees a real Iranian IP and a domestic service would be
+        // relayed abroad (and often refused). The hostname is still visible here,
+        // so a listed domain is dialed directly and protected from the TUN. Any
+        // failure — protect(), resolution, connect — falls through to the relay
+        // path below exactly as before.
+        if (literal == null && directIranDialer != null && IranDomainBypass.matches(targetHost)) {
+            val direct = directIranDialer.open(targetHost, targetPort)
+            if (direct != null) {
+                FoxyLog.i(
+                    TAG,
+                    "iran-direct $targetKey: listed Iranian hostname, bypassing the relay " +
+                        "with a protected direct socket",
+                )
+                output.write(socksReply(0x00, socket.localAddress, socket.localPort))
+                output.flush()
+                relayDirect(socket, direct, output)
+                return
+            }
+            FoxyLog.d(TAG, "iran-direct $targetKey unavailable — carrying it on the relay instead")
+        }
+
         if (isKnownUnreachable(targetKey)) {
             cachedRefusalRejections.incrementAndGet()
             FoxyLog.d(TAG, "refusing $targetKey: the edge refused this destination moments ago")
@@ -434,6 +457,33 @@ class LocalSocks5Server(
             }
         }
         tunneled.close()
+    }
+
+    /**
+     * Copies bytes between the SOCKS client and the direct socket, with the same
+     * half-close handling the relayed path uses so an app that shuts down its
+     * write side still gets the response back.
+     */
+    private suspend fun relayDirect(client: Socket, remote: Socket, output: OutputStream) {
+        val clientToRemote = scope.launch {
+            runCatching { client.getInputStream().copyTo(remote.getOutputStream(), RELAY_BUFFER_BYTES) }
+            runCatching { remote.getOutputStream().close() }
+        }
+
+        runCatching { remote.getInputStream().copyTo(output, RELAY_BUFFER_BYTES) }
+
+        runCatching { client.shutdownOutput() }
+
+        if (clientToRemote.isActive) {
+            val drained = withTimeoutOrNull(HALF_CLOSE_DRAIN_TIMEOUT_MS) { clientToRemote.join() }
+            if (drained == null) {
+                FoxyLog.d(TAG, "closing half-closed direct link after drain timeout=${HALF_CLOSE_DRAIN_TIMEOUT_MS}ms")
+                runCatching { client.close() }
+                runCatching { remote.close() }
+                clientToRemote.join()
+            }
+        }
+        runCatching { remote.close() }
     }
 
     private suspend fun handleUdpAssociate(socket: Socket, input: DataInputStream, output: OutputStream) {

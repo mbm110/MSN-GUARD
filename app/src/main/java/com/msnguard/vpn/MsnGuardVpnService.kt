@@ -8208,43 +8208,93 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             ConnectionLog.record("Iran bypass uses system local routes on Android 12 and older")
             return this
         }
-        var applied = 0
+        var appliedV4 = 0
+        var appliedV6 = 0
         var skipped = 0
-        assets.open("geoip-iran.cidr").bufferedReader().use { reader ->
-            reader.forEachLine { line ->
-                val cidr = line.trim()
-                if (cidr.isEmpty() || cidr.startsWith('#')) return@forEachLine
-                val (address, prefix) = cidr.split('/')
-                val prefixValue = prefix.toIntOrNull() ?: return@forEachLine
-                try {
-                    val prefixObj = IpPrefix(InetAddress.getByName(address), prefixValue)
-                    // Never exclude RFC1918/private space. The tun2socks transports
-                    // (SHARD, Psiphon, Tor) put the TUN itself on 10/8, 172.16/12 or
-                    // 192.168/16, and a geo file for Iran has no business carrying
-                    // them — but if it does, excluding it blackholes the tunnel's
-                    // own address plan and the connect dies in verification.
-                    // geoip-iran.cidr shipped 10.0.0.0/8 and broke every SHARD connect.
-                    val isPrivate = when (val raw = prefixObj.address.address) {
-                        byteArrayOf() -> false
-                        else -> raw.size == 4 && (
-                            (raw[0] == 10.toByte()) ||
-                                (raw[0] == 172.toByte() && raw[1] in 16..31) ||
-                                (raw[0] == 192.toByte() && raw[1] == 168.toByte())
-                            )
-                    }
-                    if (isPrivate || prefixObj.prefixLength <= 7) {
+        runCatching {
+            assets.open("geoip-iran.cidr").bufferedReader().use { reader ->
+                reader.forEachLine { line ->
+                    val cidr = line.trim()
+                    if (cidr.isEmpty() || cidr.startsWith('#')) return@forEachLine
+                    try {
+                        // split/parse must stay INSIDE the try: one malformed line
+                        // used to throw out of the whole TUN construction and kill
+                        // the connect. A bad line is now just one skipped range.
+                        val slash = cidr.indexOf('/')
+                        if (slash <= 0 || slash == cidr.lastIndex) {
+                            skipped++
+                            return@forEachLine
+                        }
+                        val address = cidr.substring(0, slash).trim()
+                        val prefixValue = cidr.substring(slash + 1).trim().toIntOrNull()
+                        if (address.isEmpty() || prefixValue == null) {
+                            skipped++
+                            return@forEachLine
+                        }
+                        val prefixObj = IpPrefix(InetAddress.getByName(address), prefixValue)
+                        if (isNeverExcluded(prefixObj)) {
+                            skipped++
+                            return@forEachLine
+                        }
+                        excludeRoute(prefixObj)
+                        if (prefixObj.address is java.net.Inet6Address) appliedV6++ else appliedV4++
+                    } catch (e: Exception) {
                         skipped++
-                        return@forEachLine
                     }
-                    excludeRoute(prefixObj)
-                    applied++
-                } catch (e: Exception) {
-                    skipped++
                 }
             }
+        }.onFailure {
+            // Missing or unreadable asset: keep the connect exactly as it was
+            // without a bypass list (no exclusion, no crash).
+            ConnectionLog.record("Iran bypass list unavailable: ${it.message ?: it::class.simpleName}")
         }
-        ConnectionLog.record("Iran bypass active: $applied IPv4 ranges excluded, $skipped unparseable")
+        ConnectionLog.record(
+            "Iran bypass active: $appliedV4 IPv4 + $appliedV6 IPv6 ranges excluded, $skipped skipped"
+        )
         return this
+    }
+
+    /**
+     * Address space that must never become an `excludeRoute` throw route.
+     *
+     * The tun2socks transports (SHARD, Psiphon, Tor) put the TUN itself on 10/8,
+     * 172.16/12 or 192.168/16 and Foxy's mapdns answers live in 100.64/10 —
+     * excluding any of those blackholes the tunnel's own address plan and the
+     * connect dies in verification (the shipped geo file once carried
+     * 10.0.0.0/8 and broke every SHARD connect). IPv6 needs the same care: a ULA
+     * or link-local exclusion would blackhole the IPv6 tunnel address, and
+     * documentation space has no business in a geo list at all.
+     */
+    private fun isNeverExcluded(prefix: IpPrefix): Boolean {
+        val raw = prefix.address.address
+        if (prefix.prefixLength <= 7) return true
+        if (raw.size == 4) {
+            val a = raw[0].toInt() and 0xFF
+            val b = raw[1].toInt() and 0xFF
+            return a == 0 ||                                   // 0/8 this network
+                a == 10 ||                                     // RFC1918
+                (a == 100 && b in 64..127) ||                  // 100.64/10 CGNAT / mapdns
+                a == 127 ||                                    // loopback
+                (a == 169 && b == 254) ||                      // link-local
+                (a == 172 && b in 16..31) ||                   // RFC1918
+                (a == 192 && b == 168) ||                      // RFC1918
+                a >= 224                                       // multicast + reserved
+        }
+        if (raw.size != 16) return false
+        val first = raw[0].toInt() and 0xFF
+        val second = raw[1].toInt() and 0xFF
+        return when {
+            prefix.prefixLength == 128 -> prefix.address.isAnyLocalAddress ||
+                prefix.address.isLoopbackAddress
+            (first and 0xFE) == 0xFC -> true                   // fc00::/7 unique local
+            first == 0xFE && (second and 0xC0) == 0x80 -> true // fe80::/10 link-local
+            first == 0xFE && (second and 0xC0) == 0xC0 -> true // fec0::/10 site-local
+            first == 0xFF -> true                              // ff00::/8 multicast
+            first == 0x20 && second == 0x01 &&
+                (raw[2].toInt() and 0xFF) == 0x0D &&
+                (raw[3].toInt() and 0xFF) == 0xB8 -> true      // 2001:db8::/32 documentation
+            else -> false
+        }
     }
 
     private fun Builder.applyTunnelAddresses(addresses: NativeCore.TunnelAddresses): Builder {
