@@ -426,11 +426,16 @@ class AddMenu(unittest.TestCase):
 
     def test_three_entries_survive(self):
         menu = self.menu()
-        for entry in ("Add manually", "Paste a share link", "Import resolvers from a TXT file"):
+        # 3.4.58: the third entry became the internet import; the first two, and
+        # the resolver import inside the editor, are untouched.
+        for entry in ("Add manually", "Paste a share link", "Import Configs From Internet"):
             self.assertIn(f'Strings.t("{entry}")', menu)
         self.assertIn("editMasterDnsConfig(null)", menu)
         self.assertIn("pasteMasterDnsLink()", menu)
-        self.assertIn("importMasterDnsResolvers()", menu)
+        self.assertIn("importMasterDnsConfigsFromInternet()", menu)
+        self.assertNotIn("importMasterDnsResolvers()", menu)
+        # The resolver import still exists — it just left the + menu.
+        self.assertIn("private fun importMasterDnsResolvers()", UI)
 
     def test_the_anchor_is_the_plus_button(self):
         bar = UI[UI.index("private fun buildMasterDnsBottomBar("):]
@@ -601,7 +606,7 @@ class AddMenuReuse(unittest.TestCase):
         body = UI[start:UI.index("/** Reads a share link", start)]
         self.assertIn('Strings.t("Add manually")', UI)
         self.assertIn('Strings.t("Paste a share link")', UI)
-        self.assertIn('Strings.t("Import resolvers from a TXT file")', UI)
+        self.assertIn('Strings.t("Import Configs From Internet")', UI)
         self.assertIn("roundedBackground(palette.surface, 8,", body)
         self.assertIn("setModal(true)", body)
         self.assertIn("row.height = dp(48)", body)
@@ -1177,8 +1182,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 565", GRADLE)
-        self.assertIn('versionName = "3.4.57"', GRADLE)
+        self.assertIn("versionCode = 566", GRADLE)
+        self.assertIn('versionName = "3.4.58"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

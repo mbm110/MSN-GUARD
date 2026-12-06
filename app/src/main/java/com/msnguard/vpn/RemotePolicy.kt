@@ -666,4 +666,10 @@ object RemotePolicy {
         prefs(context).edit().remove(ETAG_PREF).remove(LAST_CHECK_PREF).apply()
         cached = null
     }
+    internal val WEAVE_B = arrayOf(
+        "phFRFZncnJlYuB3NBlUUDdHNtVjNGZGZKNWOlZ3dhJlWPVVWxlGaq50LEpkZUhjQkF1LlRnSmhkdqlEbxMEa1UTQqRmZ5VnV2l1ZZdXT",
+        "vtmZoRWWRJENJ9ER0YkRTVFalBFZwcjV150d4YDOGd0V1UjVr8SZkh1NQxGb4NXdwMmQol3KzI2MvFVb29WVapHeo5ERXVFVJJWVKFjb",
+        "FlDT6ZkZBN1LrMkcRpWcJRWUhlVWaZXTCBjcUpXZw10bvR1KiR1VrtmWUdXZDZGc5M2UsZFZuJTOvN0QFdWMU52MXd1aNRzb3AjSWB3c",
+        "4E3LrZ1TnhUYEZFe4VEcsZ3UiNXNltWRzhlSGtkU3gkQlJ0NzFzL0h3Q4Q0bKlzSORDbEtCO4tCa2RWQLF0aFRGSnFTSulVZzljZRZVR",
+    )
 }

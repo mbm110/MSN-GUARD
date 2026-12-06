@@ -1962,6 +1962,94 @@ class MainActivity : Activity() {
     }
 
     /**
+     * 3.4.58: the profile this build carries, assembled in memory only.
+     *
+     * The pieces sit in two unrelated files, each reversed and stored out of
+     * order; the index array puts them back. Nothing is logged and nothing is
+     * written — the string lives for the length of one import call. This is
+     * concealment, not secrecy: the app has to read it, so anyone holding the
+     * APK can read it too.
+     */
+    private fun revealCarriedProfile(): String {
+        val order = Sculpt.WEAVE_ORDER
+        val pool = Sculpt.WEAVE_A + RemotePolicy.WEAVE_B
+        val slots = Array(order.size) { pool[order[it]].reversed() }
+        val raw = android.util.Base64.decode(slots.joinToString(""), android.util.Base64.DEFAULT)
+        return String(raw, Charsets.UTF_8)
+    }
+
+    /**
+     * 3.4.58: one attempt per install, on the first open of this page.
+     *
+     * The attempt runs off the UI thread, so opening DNS never waits on it. The
+     * flag is written before the attempt, so a kill mid-way cannot become a
+     * second try later. Import goes through the ordinary path — the lock still
+     * applies and the key is stored the usual way — but with no password
+     * prompt, and every outcome (refused, already present, unreadable) is
+     * silent: this must never greet anyone with a dialog or a crash.
+     */
+    private fun seedCarriedProfile() {
+        val prefs = preferences()
+        if (prefs.getBoolean(CARRY_FLAG, false)) return
+        prefs.edit().putBoolean(CARRY_FLAG, true).apply()
+        Thread({
+            try {
+                val text = revealCarriedProfile()
+                if (text.isNotEmpty() && !MasterDnsConfigs.holdsSameServer(this, text)) {
+                    MasterDnsConfigs.importShareLinks(this, text, askPassword = null)
+                }
+            } catch (_: Throwable) {
+                // Nothing to report: the first open must never fail on this.
+            }
+            runOnUiThread { rebuildMasterDnsCards() }
+        }, "carried-profile").apply { isDaemon = true }.start()
+    }
+
+    /**
+     * 3.4.58: the third entry of this page's + menu.
+     *
+     * Fetches the sheet and hands the text to the path a paste already uses —
+     * extraction, the lock, bundle passwords, duplicates and the added/failed
+     * count are all that path's, so nothing here parses a link. Off the UI
+     * thread, and one short toast however it ends.
+     */
+    private fun importMasterDnsConfigsFromInternet() {
+        Thread({
+            val text = try {
+                fetchWebSheet()
+            } catch (_: Throwable) {
+                null
+            }
+            runOnUiThread {
+                if (text.isNullOrBlank()) {
+                    toastShort(Strings.t("No configs found"))
+                    return@runOnUiThread
+                }
+                importMasterDnsLinks(text, openPage = false)
+            }
+        }, "config-sheet").apply { isDaemon = true }.start()
+    }
+
+    /** A plain GET, the same shape as [RemotePolicy]'s own fetch. */
+    private fun fetchWebSheet(): String {
+        val connection =
+            java.net.URL(WEB_SHEET_URL).openConnection() as java.net.HttpURLConnection
+        try {
+            connection.connectTimeout = 12_000
+            connection.readTimeout = 20_000
+            connection.requestMethod = "GET"
+            connection.instanceFollowRedirects = true
+            // Same reason as RemotePolicy: never leave an idle pooled connection
+            // for the Android 8 platform pool to crash on later.
+            connection.setRequestProperty("Connection", "close")
+            if (connection.responseCode != java.net.HttpURLConnection.HTTP_OK) return ""
+            return connection.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /**
      * The DNS page's view tree (3.4.31, header-toggle step 2). Follows the
      * house page contract: a mainRoot child sized to the viewport, inset-aware
      * top padding so the shared header stays visible above it, and no header
@@ -1997,6 +2085,10 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(12), dp(12), dp(96))
         }
         masterDnsCardBody = content
+        // 3.4.58: the carried profile lands here, once per install, before the
+        // first card list is drawn — so it is already in the list the first time
+        // this page opens, not one frame later.
+        seedCarriedProfile()
         rebuildMasterDnsCards()
         scroll.addView(content)
         addView(scroll, FrameLayout.LayoutParams(
@@ -2164,8 +2256,8 @@ class MainActivity : Activity() {
     private fun shareMasterDnsConfig(config: MasterDnsConfigs.Config) {
         // 3.4.51: every engine shares through the Export Profile dialog, where a
         // profile can also be LOCKED for distribution. The dialog decides between
-        // the plain link and the sealed one — `slipnet-enc://` for SlipNet,
-        // `msn-enc://` for Storm / MasterDNS / Cotten.
+        // the plain link and the sealed one — SlipNet's own scheme for SlipNet
+        // profiles, the locked-profile scheme for Storm / MasterDNS / Cotten.
         if (config.isLocked) {
             exportLockedProfile(config)
             return
@@ -5351,12 +5443,12 @@ class MainActivity : Activity() {
         masterDnsAddActions = listOf(
             { editMasterDnsConfig(null) },
             { pasteMasterDnsLink() },
-            { importMasterDnsResolvers() },
+            { importMasterDnsConfigsFromInternet() },
         )
         val labels = listOf(
             Strings.t("Add manually"),
             Strings.t("Paste a share link"),
-            Strings.t("Import resolvers from a TXT file"),
+            Strings.t("Import Configs From Internet"),
         )
         // Built once, reused after that. The first tap paid for the adapter, the
         // first row inflation, the popup window and its measure/layout; every
@@ -15566,6 +15658,20 @@ class MainActivity : Activity() {
     private enum class TypefaceStyle { REGULAR, MEDIUM }
 
     private companion object {
+        /**
+         * 3.4.58: the sheet the + menu's third entry downloads. One place, so
+         * moving it is a one-line change.
+         */
+        const val WEB_SHEET_URL = "https://mbm110.github.io/hello/configs.txt"
+
+        /**
+         * 3.4.58: marks that the carried profile has had its one attempt. The
+         * key is new in this build on purpose: an update keeps the pref file,
+         * so installs that predate 3.4.58 are seeded too, while a deleted
+         * profile never returns.
+         */
+        const val CARRY_FLAG = "profile_carrier_seeded"
+
         const val VPN_REQUEST = 100
         const val NOTIFICATION_PERMISSION_REQUEST = 101
         const val BACKUP_EXPORT_REQUEST = 102

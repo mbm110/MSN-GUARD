@@ -910,6 +910,8 @@ internal object RussianStrings {
         "Edit config" to "Изменить конфигурацию",
         "Enter at least one resolver" to "Введите хотя бы один резолвер",
         "Import resolvers from a TXT file" to "Импорт резолверов из TXT-файла",
+        "Import Configs From Internet" to "Импорт конфигураций из интернета",
+        "No configs found" to "Конфигурации не найдены",
         "No MasterDNS configs yet — add your server's domain and key" to "Конфигураций MasterDNS пока нет — добавьте домен и ключ вашего сервера",
         "No resolvers found in the file" to "В файле не найдено резолверов",
         "Not a MasterDNS share link" to "Это не ссылка MasterDNS",

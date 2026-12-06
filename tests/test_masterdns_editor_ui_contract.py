@@ -146,7 +146,7 @@ class AdvanceLayout(unittest.TestCase):
 
     def test_bool_rows_are_title_plus_scaled_switch(self):
         region = editor_region()
-        # 3.4.57: the row's switch is the shared DNS switch, so the 0.8 scale
+        # 3.4.58: the row's switch is the shared DNS switch, so the 0.8 scale
         # and the tint pair moved into dnsSwitch() and are checked there.
         self.assertIn('val sw = dnsSwitch(shown.equals("true", ignoreCase = true))', region)
         self.assertNotIn("palette.primary, SURFACE_VARIANT", region)

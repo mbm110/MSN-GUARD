@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Contract: the DNS section's buttons and switches look like PingNG's (3.4.57).
+"""Contract: the DNS section's buttons and switches look like PingNG's (3.4.58).
 
 PingNG draws a plain Material 3 `Button` for "Find Desync Setting" / "MSP
 Setting" — 40dp tall, fully pill-shaped, 24dp/8dp inner padding, `labelLarge`
@@ -175,7 +175,7 @@ class BlastRadius(unittest.TestCase):
 class OneSwitchEverywhere(unittest.TestCase):
     """Every DNS page builds its toggle through `dnsSwitch()` — none hand-rolls.
 
-    Before 3.4.57 the Locked Profile page had the PingNG switch while the
+    Before 3.4.58 the Locked Profile page had the PingNG switch while the
     StormDNS editor's Fast mode, the Advanced BOOL rows and all four Export
     Profile switches built their own `MaterialSwitch`. Same section, seven
     different toggles. The helper is a class member now, and this class pins
@@ -278,8 +278,8 @@ class OneSwitchEverywhere(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_single_step_bump(self):
-        self.assertIn("versionCode = 565", GRADLE)
-        self.assertIn('versionName = "3.4.57"', GRADLE)
+        self.assertIn("versionCode = 566", GRADLE)
+        self.assertIn('versionName = "3.4.58"', GRADLE)
 
 
 if __name__ == "__main__":

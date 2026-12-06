@@ -312,7 +312,7 @@ class Strings(unittest.TestCase):
 
     def test_russian_pin_tracks_the_table(self):
         pin = read("tests/test_russian_strings.py")
-        self.assertIn("self.assertEqual(len(keys), 1129)", pin)
+        self.assertIn("self.assertEqual(len(keys), 1131)", pin)
 
 
 class VersionPins(unittest.TestCase):
@@ -320,8 +320,8 @@ class VersionPins(unittest.TestCase):
 
     def test_gradle(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 565", gradle)
-        self.assertIn('versionName = "3.4.57"', gradle)
+        self.assertIn("versionCode = 566", gradle)
+        self.assertIn('versionName = "3.4.58"', gradle)
 
     def test_no_stale_pin_survives(self):
         for rel in (
@@ -331,8 +331,8 @@ class VersionPins(unittest.TestCase):
             "tests/test_cottendns_contract.py",
         ):
             text = read(rel)
-            self.assertIn("versionCode = 565", text, rel)
-            self.assertIn('versionName = "3.4.57"', text, rel)
+            self.assertIn("versionCode = 566", text, rel)
+            self.assertIn('versionName = "3.4.58"', text, rel)
             self.assertNotIn("versionCode = 554", text, rel)
             self.assertNotIn('versionName = "3.4.46"', text, rel)
 

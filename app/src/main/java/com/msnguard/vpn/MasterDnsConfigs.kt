@@ -641,6 +641,10 @@ object MasterDnsConfigs {
         // `slipnet://` — the character after "slipnet" is '-' and not '/'.
         SlipNetCrypto.SCHEME_ENC,
         SlipNetCrypto.SCHEME_BUNDLE,
+        // 3.4.58: the locked-profile scheme. Same gap as above — it was decoded
+        // just fine, but the scanner never looked for it, so a locked link was
+        // invisible to both the clipboard and the sheet.
+        MsnLockLink.SCHEME,
     )
 
     /** Punctuation that glue itself to a pasted link's tail. */
@@ -679,6 +683,21 @@ object MasterDnsConfigs {
             cursor = if (end > at + scheme.length) end else at + scheme.length
         }
         return out.distinct()
+    }
+
+    /**
+     * 3.4.58: true when the first link in [text] names a server this list
+     * already holds — same engine, same domain. The carried profile asks this
+     * before importing, so a profile the user added by hand is never duplicated
+     * by the built-in one.
+     */
+    fun holdsSameServer(context: Context, text: String): Boolean {
+        val link = extractShareLinks(text).firstOrNull() ?: return false
+        val holder = mutableListOf<String>()
+        val incoming = decodeShareLink(link, holder) ?: return false
+        return list(context).any {
+            it.engine == incoming.engine && it.domain.equals(incoming.domain, ignoreCase = true)
+        }
     }
 
     /** Outcome of one paste/deep-link import. */

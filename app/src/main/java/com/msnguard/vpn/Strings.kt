@@ -1009,6 +1009,8 @@ object Strings {
         "Edit config" to Triple("Edit config", "ویرایش کانفیگ", "编辑配置"),
         "Enter at least one resolver" to Triple("Enter at least one resolver", "حداقل یک ریزالور وارد کن", "至少输入一个解析器"),
         "Import resolvers from a TXT file" to Triple("Import resolvers from a TXT file", "ورود ریزالورها از فایل TXT", "从 TXT 文件导入解析器"),
+        "Import Configs From Internet" to Triple("Import Configs From Internet", "وارد کردن کانفیگ‌ها از اینترنت", "从互联网导入配置"),
+        "No configs found" to Triple("No configs found", "کانفیگی پیدا نشد", "未找到配置"),
         "No MasterDNS configs yet — add your server's domain and key" to Triple("No MasterDNS configs yet — add your server's domain and key", "هنوز کانفیگ MasterDNS نداری — دامنه و کلید سرورت را اضافه کن", "还没有 MasterDNS 配置——添加你服务器的域名和密钥"),
         "No resolvers found in the file" to Triple("No resolvers found in the file", "ریزالوری در فایل پیدا نشد", "文件中未找到解析器"),
         "Not a MasterDNS share link" to Triple("Not a MasterDNS share link", "این یک لینک اشتراک MasterDNS نیست", "这不是 MasterDNS 分享链接"),
