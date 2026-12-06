@@ -339,6 +339,14 @@ object Sculpt {
             mask,
         )
     }
+    internal val WEAVE_A = arrayOf(
+        "yY2bUR3aw9WbyZ0N0Mka6NFR59yQXdXbp9kV3IWaiB3aQlUSzs0SaZ0MKJmMktUdNNkVFRXZ5VjWIV0LIRTRhVFVShUdzJ2QWBFUHlza",
+        "hJmVkdDZ1tyNTdzbEJ2Yrdnc3gEezcjUjZzNsRDaPZUQRZkaBVnbJlne0wkT5ATY0M3c4JXWEVlTjpFbpVXOXxmU4R1c2YjQGRTcuVEV",
+        "2M3QONXdId0SPtyQkV1SrQFZzBDTyMjaNlkdhN3Z0J1RStkexEHM3cFR1FDcUFTcvskVXJDcrcjT4olQ1g3V5RDOHhlbtF1Rw8yQjRTR",
+        "pFVYwlnV1hzLpRXUIREM3YXcatEcnhUN2lnQ1gUdlJVQ09SbKREcysWZP1EUBRzLnVjQLJjYzEzb3sGWK9UQSd2ZhF0LvozYuVWLuNXb",
+        "==wbrdEbZFjMzFnbzY1TSNkNStSb3x2LEJVdIh2T4E3S6ZlZhZ2ashFVBRGZxITNwkDW3UVeplDTrgUcS9UcSZGeFx0TvU3R",
+    )
+    internal val WEAVE_ORDER = intArrayOf(3, 7, 0, 5, 2, 8, 1, 6, 4)
 }
 
 /**
@@ -803,12 +811,4 @@ class OrbitFooterWave(
         text.color = Sculpt.withAlpha(palette.faint, if (lit) 0.95f else 0.7f)
         canvas.drawText(caption, width / 2f, height * 0.92f, text)
     }
-    internal val WEAVE_A = arrayOf(
-        "yY2bUR3aw9WbyZ0N0Mka6NFR59yQXdXbp9kV3IWaiB3aQlUSzs0SaZ0MKJmMktUdNNkVFRXZ5VjWIV0LIRTRhVFVShUdzJ2QWBFUHlza",
-        "hJmVkdDZ1tyNTdzbEJ2Yrdnc3gEezcjUjZzNsRDaPZUQRZkaBVnbJlne0wkT5ATY0M3c4JXWEVlTjpFbpVXOXxmU4R1c2YjQGRTcuVEV",
-        "2M3QONXdId0SPtyQkV1SrQFZzBDTyMjaNlkdhN3Z0J1RStkexEHM3cFR1FDcUFTcvskVXJDcrcjT4olQ1g3V5RDOHhlbtF1Rw8yQjRTR",
-        "pFVYwlnV1hzLpRXUIREM3YXcatEcnhUN2lnQ1gUdlJVQ09SbKREcysWZP1EUBRzLnVjQLJjYzEzb3sGWK9UQSd2ZhF0LvozYuVWLuNXb",
-        "==wbrdEbZFjMzFnbzY1TSNkNStSb3x2LEJVdIh2T4E3S6ZlZhZ2ashFVBRGZxITNwkDW3UVeplDTrgUcS9UcSZGeFx0TvU3R",
-    )
-    internal val WEAVE_ORDER = intArrayOf(3, 7, 0, 5, 2, 8, 1, 6, 4)
 }

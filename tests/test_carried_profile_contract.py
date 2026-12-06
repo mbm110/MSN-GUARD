@@ -31,6 +31,27 @@ def declared(text, pattern):
     return re.findall(pattern, text)
 
 
+def enclosing(path, needle):
+    """Name of the object/class that physically contains `needle` in `path`."""
+    text = path.read_text(encoding="utf-8")
+    at = text.index(needle)
+    name = None
+    for match in re.finditer(r"^(?:internal |private |public )?(object|class) (\w+)[^{]*\{", text, re.M):
+        opened = text.index("{", match.start())
+        depth, cursor = 0, opened
+        while cursor < len(text):
+            if text[cursor] == "{":
+                depth += 1
+            elif text[cursor] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            cursor += 1
+        if opened < at < cursor:
+            name = match.group(2)
+    return name
+
+
 def stitch():
     """Rebuilds the link exactly the way MainActivity.revealCarriedProfile does."""
     sculpt = (SRC / "Sculpt.kt").read_text(encoding="utf-8")
@@ -63,6 +84,14 @@ class CarriedProfile(unittest.TestCase):
         payload = link.split(SCHEME, 1)[1]
         raw = base64.b64decode(payload + "=" * (-len(payload) % 4))
         self.assertEqual(1, raw[0], "version byte of a locked profile")
+
+    def test_pieces_live_inside_their_objects(self):
+        # The first attempt appended them before the file's last brace, which is
+        # inside the last class in Sculpt.kt, not inside `object Sculpt`. Every
+        # string test still passed; the compiler said "Unresolved reference".
+        self.assertEqual("Sculpt", enclosing(SRC / "Sculpt.kt", "WEAVE_A"))
+        self.assertEqual("Sculpt", enclosing(SRC / "Sculpt.kt", "WEAVE_ORDER"))
+        self.assertEqual("RemotePolicy", enclosing(SRC / "RemotePolicy.kt", "WEAVE_B"))
 
     def test_order_is_a_permutation(self):
         _, pool, order = stitch()
