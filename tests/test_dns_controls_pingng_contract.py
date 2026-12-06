@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Contract: the DNS section's buttons and switches look like PingNG's (3.4.55).
+"""Contract: the DNS section's buttons and switches look like PingNG's (3.4.56).
 
 PingNG draws a plain Material 3 `Button` for "Find Desync Setting" / "MSP
 Setting" — 40dp tall, fully pill-shaped, 24dp/8dp inner padding, `labelLarge`
@@ -172,10 +172,85 @@ class BlastRadius(unittest.TestCase):
         )
 
 
+class OneSwitchEverywhere(unittest.TestCase):
+    """Every DNS page builds its toggle through `dnsSwitch()` — none hand-rolls.
+
+    Before 3.4.56 the Locked Profile page had the PingNG switch while the
+    StormDNS editor's Fast mode, the Advanced BOOL rows and all four Export
+    Profile switches built their own `MaterialSwitch`. Same section, seven
+    different toggles. The helper is a class member now, and this class pins
+    that each of those call sites uses it.
+    """
+
+    def test_only_one_materialswitch_construction_remains(self):
+        self.assertEqual(
+            1,
+            UI.count("MaterialSwitch(this)"),
+            "a second MaterialSwitch construction means a page drifted again",
+        )
+        helper = slice_between(UI, "private fun dnsSwitch(", "private fun buildSlipNetSection(")
+        self.assertIn("MaterialSwitch(this)", helper)
+
+    def test_helper_and_tint_pair_are_class_members(self):
+        # Four builders call the helper, so a local definition cannot serve them.
+        self.assertEqual(1, len(re.findall(r"\n    private fun dnsSwitch\(", UI)))
+        self.assertEqual(1, len(re.findall(r"\n    private fun dnsStates\(", UI)))
+        # …and the local copies inside the Locked Profile builder are gone.
+        self.assertNotIn("\n        fun dnsSwitch(", UI)
+        self.assertNotIn("\n        fun dnsStates(", UI)
+
+    def test_fast_mode_switch_uses_the_helper(self):
+        block = slice_between(UI, "val fastSwitch =", "masterDnsFastValue = fastSwitch.isChecked")
+        self.assertIn("dnsSwitch(existing?.fastMode ?: true)", block)
+        # The value it writes on toggle is the feature; the look is the fix.
+        self.assertIn("setOnCheckedChangeListener { _, on -> masterDnsFastValue = on }", block)
+
+    def test_advanced_bool_rows_use_the_helper(self):
+        block = slice_between(
+            UI,
+            "MasterDnsTuning.Kind.BOOL ->",
+            "com.google.android.material.textfield.TextInputLayout(this).apply",
+        )
+        self.assertIn('val sw = dnsSwitch(shown.equals("true", ignoreCase = true))', block)
+        self.assertIn('masterDnsAdvanceValues[f.key] = if (on) "true" else "false"', block)
+        # The hand-rolled 0.8 scale and green track are gone with it.
+        self.assertNotIn("scaleX", block)
+        self.assertNotIn("trackTintList", block)
+
+    def test_export_dialog_switches_use_the_helper(self):
+        for name, label_key in (
+            ("lockSwitch", "Lock for distribution"),
+            ("hideResolversSwitch", "Hide DNS resolver"),
+            ("expirationSwitch", "Set expiration"),
+            ("reshareSwitch", "Allow re-sharing"),
+        ):
+            self.assertIn('val %s = dnsSwitch(false)' % name, UI)
+            site = slice_between(UI, "val %s = dnsSwitch(false)" % name, "addView(%s" % name)
+            self.assertIn('text = Strings.t("%s")' % label_key, site)
+        # The dialog still reads the live state when Export is pressed.
+        self.assertIn("hideResolvers = hideResolversSwitch.isChecked", UI)
+        self.assertIn("allowResharing = reshareSwitch.isChecked", UI)
+        self.assertIn("lockSwitch.setOnCheckedChangeListener", UI)
+
+    def test_no_hand_written_tint_arrays_outside_the_pair(self):
+        # dnsStates() is the only place that spells out state_checked now.
+        self.assertEqual(1, UI.count("state_checked"))
+
+    def test_no_switch_is_built_outside_the_helper(self):
+        # Belt and braces: one construction, and it is the helper's own. A
+        # `MaterialSwitch(` anywhere else — however spelled, however indented —
+        # fails here, which is what keeps a new DNS page from drifting.
+        self.assertEqual(1, len(re.findall(r"MaterialSwitch\(", UI)))
+        helper_line = UI.index("private fun dnsSwitch(")
+        construction = UI.index("MaterialSwitch(this)")
+        self.assertLess(helper_line, construction)
+        self.assertGreater(UI.index("private fun buildSlipNetSection("), construction)
+
+
 class Version(unittest.TestCase):
     def test_single_step_bump(self):
-        self.assertIn("versionCode = 563", GRADLE)
-        self.assertIn('versionName = "3.4.55"', GRADLE)
+        self.assertIn("versionCode = 564", GRADLE)
+        self.assertIn('versionName = "3.4.56"', GRADLE)
 
 
 if __name__ == "__main__":

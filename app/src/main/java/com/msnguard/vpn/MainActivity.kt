@@ -2285,9 +2285,8 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(4), dp(20), 0)
         }
 
-        val lockSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+        val lockSwitch = dnsSwitch(false).apply {
             text = Strings.t("Lock for distribution")
-            isChecked = false
         }
         box.addView(lockSwitch)
 
@@ -2321,17 +2320,15 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(4) })
 
-        val hideResolversSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+        val hideResolversSwitch = dnsSwitch(false).apply {
             text = Strings.t("Hide DNS resolver")
-            isChecked = false
         }
         section.addView(hideResolversSwitch, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(10) })
 
-        val expirationSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+        val expirationSwitch = dnsSwitch(false).apply {
             text = Strings.t("Set expiration")
-            isChecked = false
         }
         section.addView(expirationSwitch, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -2348,9 +2345,8 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(4) })
 
-        val reshareSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+        val reshareSwitch = dnsSwitch(false).apply {
             text = Strings.t("Allow re-sharing")
-            isChecked = false
         }
         section.addView(reshareSwitch, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -3326,8 +3322,7 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(2) },
         )
         fastRow.addView(fastText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val fastSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
-            isChecked = existing?.fastMode ?: true
+        val fastSwitch = dnsSwitch(existing?.fastMode ?: true).apply {
             setOnCheckedChangeListener { _, on -> masterDnsFastValue = on }
         }
         masterDnsFastValue = fastSwitch.isChecked
@@ -4027,6 +4022,55 @@ class MainActivity : Activity() {
      * their own crypto (Noise+KCP for DNSTT/NoizDNS/VayDNS, X25519+ChaCha20-
      * Poly1305 for Soar), so a selector would be a knob that does nothing.
      */
+    /** The outline ring every DNS switch's track carries. */
+    private val dnsSwitchStroke: Int
+        get() = Sculpt.blend(DIVIDER, MUTED, 0.55f)
+
+    /** Checked/unchecked pair for a tint list. */
+    private fun dnsStates(on: Int, off: Int): android.content.res.ColorStateList =
+        android.content.res.ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(on, off),
+        )
+
+    /**
+     * The one DNS switch in the app, after PingNG's.
+     *
+     * Every DNS page builds its switches here — the Locked Profile block, the
+     * StormDNS/MasterDNS editor's Fast mode, the Advanced settings rows and the
+     * Export Profile dialog — so they cannot drift apart again. PingNG draws a
+     * plain Material 3 `Switch` at `Modifier.scale(0.8f)`, which leaves the
+     * layout box alone and shrinks the control inside it; `scaleX`/`scaleY` are
+     * the same thing in View terms. The state colours are the values measured
+     * off PingNG's own switches: an ON track that matches the segmented
+     * button's fill with a dark thumb, and the platform's Material 3 OFF pair.
+     * The outline ring around the track is this app's own.
+     *
+     * It has to live at class level: the callers sit in four different builders,
+     * and a helper local to one of them is exactly how the pages drifted apart.
+     */
+    private fun dnsSwitch(checked: Boolean): com.google.android.material.materialswitch.MaterialSwitch =
+        com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+            isChecked = checked
+            scaleX = DnsControlStyle.SWITCH_SCALE
+            scaleY = DnsControlStyle.SWITCH_SCALE
+            thumbTintList = dnsStates(
+                DnsControlStyle.SWITCH_THUMB_ON,
+                DnsControlStyle.SWITCH_THUMB_OFF,
+            )
+            trackTintList = dnsStates(
+                DnsControlStyle.SWITCH_TRACK_ON,
+                DnsControlStyle.SWITCH_TRACK_OFF,
+            )
+            // The real track outline: MaterialSwitch ships a track-decoration
+            // drawable for exactly this, so the OFF ring is a stroke around
+            // the track rather than a box drawn behind the whole control.
+            trackDecorationTintList = dnsStates(
+                Sculpt.lighten(palette.primary, 0.25f),
+                dnsSwitchStroke,
+            )
+        }
+
     /**
      * The SlipNet block of the profile editor, in SlipNet's own field order.
      *
@@ -4073,49 +4117,13 @@ class MainActivity : Activity() {
         // on a #04070B canvas, so a field had no visible edge, and the captions
         // sat at the same value as the dimmest helper text. These three locals
         // lift only this section; the rest of the app keeps its palette.
-        val dnsStroke = Sculpt.blend(DIVIDER, MUTED, 0.55f)
+        val dnsStroke = dnsSwitchStroke
         val dnsMuted = Sculpt.lighten(MUTED, 0.22f)
         val dnsAccent = if (palette == AppAppearance.ORBIT) palette.neonBlue else palette.primary
 
-        /** Checked/unchecked pair for a tint list. */
-        fun dnsStates(on: Int, off: Int): android.content.res.ColorStateList =
-            android.content.res.ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(on, off),
-            )
-
-        /**
-         * The DNS section's one switch style, after PingNG's.
-         *
-         * PingNG draws a plain Material 3 `Switch` at `Modifier.scale(0.8f)`,
-         * which leaves the layout box alone and shrinks the control inside it;
-         * `scaleX`/`scaleY` here are the same thing in View terms. The state
-         * colours are the values measured off PingNG's own switches: an ON
-         * track that matches the segmented button's fill with a dark thumb, and
-         * the platform's Material 3 OFF pair. The outline ring around the track
-         * is this app's own and stays.
-         */
-        fun dnsSwitch(checked: Boolean): com.google.android.material.materialswitch.MaterialSwitch =
-            com.google.android.material.materialswitch.MaterialSwitch(this).apply {
-                isChecked = checked
-                scaleX = DnsControlStyle.SWITCH_SCALE
-                scaleY = DnsControlStyle.SWITCH_SCALE
-                thumbTintList = dnsStates(
-                    DnsControlStyle.SWITCH_THUMB_ON,
-                    DnsControlStyle.SWITCH_THUMB_OFF,
-                )
-                trackTintList = dnsStates(
-                    DnsControlStyle.SWITCH_TRACK_ON,
-                    DnsControlStyle.SWITCH_TRACK_OFF,
-                )
-                // The real track outline: MaterialSwitch ships a track-decoration
-                // drawable for exactly this, so the OFF ring is a stroke around
-                // the pill rather than a second shape drawn on top of it.
-                trackDecorationTintList = dnsStates(
-                    Sculpt.lighten(palette.primary, 0.25f),
-                    dnsStroke,
-                )
-            }
+        // dnsStates() and dnsSwitch() are class members now: the StormDNS
+        // editor, the Advanced settings rows and the Export Profile dialog all
+        // build the very same switch, so the one definition cannot live here.
 
         fun caption(text: String): TextView = label(text, 12f, dnsMuted, TypefaceStyle.REGULAR)
         /** The locked page's two block headings, in the editor's section style. */
@@ -5220,14 +5228,7 @@ class MainActivity : Activity() {
             // same outline box the numeric fields use.
             MasterDnsTuning.Kind.BOOL -> {
                 masterDnsAdvanceValues[f.key] = shown
-                val sw = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
-                    isChecked = shown.equals("true", ignoreCase = true)
-                    scaleX = 0.8f
-                    scaleY = 0.8f
-                    trackTintList = android.content.res.ColorStateList(
-                        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                        intArrayOf(palette.primary, SURFACE_VARIANT),
-                    )
+                val sw = dnsSwitch(shown.equals("true", ignoreCase = true)).apply {
                     setOnCheckedChangeListener { _, on ->
                         masterDnsAdvanceValues[f.key] = if (on) "true" else "false"
                         masterDnsProfileRefresh?.invoke()
