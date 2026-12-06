@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Contract: the DNS section's buttons and switches look like PingNG's (3.4.56).
+"""Contract: the DNS section's buttons and switches look like PingNG's (3.4.57).
 
 PingNG draws a plain Material 3 `Button` for "Find Desync Setting" / "MSP
 Setting" — 40dp tall, fully pill-shaped, 24dp/8dp inner padding, `labelLarge`
@@ -175,7 +175,7 @@ class BlastRadius(unittest.TestCase):
 class OneSwitchEverywhere(unittest.TestCase):
     """Every DNS page builds its toggle through `dnsSwitch()` — none hand-rolls.
 
-    Before 3.4.56 the Locked Profile page had the PingNG switch while the
+    Before 3.4.57 the Locked Profile page had the PingNG switch while the
     StormDNS editor's Fast mode, the Advanced BOOL rows and all four Export
     Profile switches built their own `MaterialSwitch`. Same section, seven
     different toggles. The helper is a class member now, and this class pins
@@ -225,12 +225,41 @@ class OneSwitchEverywhere(unittest.TestCase):
             ("reshareSwitch", "Allow re-sharing"),
         ):
             self.assertIn('val %s = dnsSwitch(false)' % name, UI)
-            site = slice_between(UI, "val %s = dnsSwitch(false)" % name, "addView(%s" % name)
-            self.assertIn('text = Strings.t("%s")' % label_key, site)
+            # The label is a view of its own now: dnsSwitch() scales the whole
+            # view around its centre, so text carried inside it lands in the
+            # middle of the row instead of the left edge.
+            self.assertIn('switchRow(%s, Strings.t("%s"))' % (name, label_key), UI)
         # The dialog still reads the live state when Export is pressed.
         self.assertIn("hideResolvers = hideResolversSwitch.isChecked", UI)
         self.assertIn("allowResharing = reshareSwitch.isChecked", UI)
         self.assertIn("lockSwitch.setOnCheckedChangeListener", UI)
+
+    def test_export_switch_row_is_label_left_switch_right(self):
+        row = slice_between(UI, "fun switchRow(", "val lockSwitch")
+        self.assertIn("label(title, 14f, INK, TypefaceStyle.REGULAR)", row)
+        self.assertIn(
+            "LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)", row
+        )
+        self.assertIn("row.gravity = Gravity.CENTER_VERTICAL", row)
+        self.assertIn("row.addView(sw)", row)
+        # Every row is given the dialog's full width: inside a wrap-content
+        # parent a weight-1 label with width 0 measures to zero and disappears.
+        for name in ("lockSwitch", "hideResolversSwitch", "expirationSwitch", "reshareSwitch"):
+            self.assertIsNotNone(
+                re.search(
+                    r"switchRow\(%s, Strings\.t\([^)]*\)\), LinearLayout\.LayoutParams\(\s*"
+                    r"ViewGroup\.LayoutParams\.MATCH_PARENT" % name,
+                    UI,
+                ),
+                "%s's row must be MATCH_PARENT wide" % name,
+            )
+
+    def test_no_switch_carries_its_own_label(self):
+        # A MaterialSwitch that holds its label is a switch whose 0.8 scale
+        # resizes the text and drags both ends toward the row's centre.
+        self.assertEqual(0, len(re.findall(r"dnsSwitch\([^)]*\)\.apply \{\s*text =", UI)))
+        helper = slice_between(UI, "private fun dnsSwitch(", "private fun buildSlipNetSection(")
+        self.assertNotIn("text =", helper)
 
     def test_no_hand_written_tint_arrays_outside_the_pair(self):
         # dnsStates() is the only place that spells out state_checked now.
@@ -249,8 +278,8 @@ class OneSwitchEverywhere(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_single_step_bump(self):
-        self.assertIn("versionCode = 564", GRADLE)
-        self.assertIn('versionName = "3.4.56"', GRADLE)
+        self.assertIn("versionCode = 565", GRADLE)
+        self.assertIn('versionName = "3.4.57"', GRADLE)
 
 
 if __name__ == "__main__":

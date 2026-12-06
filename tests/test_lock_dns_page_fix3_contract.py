@@ -400,7 +400,7 @@ class DnsPolishFix4(unittest.TestCase):
         # Material default and disappear into the track.
         self.assertIn("trackTintList = dnsStates(", block)
         self.assertIn("thumbTintList = dnsStates(", block)
-        # ON state is the measured PingNG pair (3.4.56), not the old mint.
+        # ON state is the measured PingNG pair (3.4.57), not the old mint.
         self.assertIn("DnsControlStyle.SWITCH_TRACK_ON", block)
         self.assertIn("DnsControlStyle.SWITCH_THUMB_ON", block)
 
@@ -424,7 +424,7 @@ class DnsPolishFix4(unittest.TestCase):
     def test_ramp_is_palette_aware_not_hardcoded(self):
         # Both palettes exist (dark + porcelain); a literal hex here would break
         # one of them, so the ramp must be derived. The stroke itself moved to a
-        # class-level property in 3.4.56 — every DNS switch's ring shares it —
+        # class-level property in 3.4.57 — every DNS switch's ring shares it —
         # so the derivation is checked where it now lives, and the block is
         # checked to be aliasing it rather than re-deriving a second value.
         block = slice_between(UI, "val dnsStroke =", "fun caption(text: String)")

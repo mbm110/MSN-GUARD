@@ -2285,10 +2285,28 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(4), dp(20), 0)
         }
 
-        val lockSwitch = dnsSwitch(false).apply {
-            text = Strings.t("Lock for distribution")
+        // One switch row: the label is a view of its own — full size, flush
+        // left, weight 1 — and the switch sits at the end of the row. It has to
+        // be split like this: dnsSwitch() scales the whole view around its
+        // centre, so a label carried inside the switch gets dragged toward the
+        // middle of the row and the toggle away from the end (3.4.56).
+        fun switchRow(
+            sw: com.google.android.material.materialswitch.MaterialSwitch,
+            title: String,
+        ): LinearLayout {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.addView(label(title, 14f, INK, TypefaceStyle.REGULAR),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(sw)
+            return row
         }
-        box.addView(lockSwitch)
+
+        val lockSwitch = dnsSwitch(false)
+        box.addView(switchRow(lockSwitch, Strings.t("Lock for distribution")), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
 
         val section = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2320,17 +2338,13 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(4) })
 
-        val hideResolversSwitch = dnsSwitch(false).apply {
-            text = Strings.t("Hide DNS resolver")
-        }
-        section.addView(hideResolversSwitch, LinearLayout.LayoutParams(
+        val hideResolversSwitch = dnsSwitch(false)
+        section.addView(switchRow(hideResolversSwitch, Strings.t("Hide DNS resolver")), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(10) })
 
-        val expirationSwitch = dnsSwitch(false).apply {
-            text = Strings.t("Set expiration")
-        }
-        section.addView(expirationSwitch, LinearLayout.LayoutParams(
+        val expirationSwitch = dnsSwitch(false)
+        section.addView(switchRow(expirationSwitch, Strings.t("Set expiration")), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(6) })
 
@@ -2345,10 +2359,8 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(4) })
 
-        val reshareSwitch = dnsSwitch(false).apply {
-            text = Strings.t("Allow re-sharing")
-        }
-        section.addView(reshareSwitch, LinearLayout.LayoutParams(
+        val reshareSwitch = dnsSwitch(false)
+        section.addView(switchRow(reshareSwitch, Strings.t("Allow re-sharing")), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(6) })
 
