@@ -195,8 +195,11 @@ class LivenessAndTeardown(unittest.TestCase):
     def test_teardown_returns_the_port_before_stopping_the_engine(self):
         stop = function_body(SERVICE, "stopTunnel")
         at = stop.index('currentProtocol.contains("MASTERDNS")')
-        block = stop[at:at + 900]
-        self.assertLess(block.index("ShardSocksFront.stop()"), block.index("MasterDnsEngine.stop()"))
+        # The branch grew in 3.4.61; search to the end of the file instead of a
+        # fixed window, then assert the order inside the MASTERDNS block.
+        front = stop.index("ShardSocksFront.stop()", at)
+        engine = stop.index("MasterDnsEngine.stop()", at)
+        self.assertLess(front, engine)
 
     def test_a_failed_start_also_releases_the_port(self):
         body = function_body(SERVICE, "startMasterDnsTunnel")
@@ -206,8 +209,8 @@ class LivenessAndTeardown(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 568", GRADLE)
-        self.assertIn('versionName = "3.4.60"', GRADLE)
+        self.assertIn("versionCode = 569", GRADLE)
+        self.assertIn('versionName = "3.4.61"', GRADLE)
 
 
 if __name__ == "__main__":

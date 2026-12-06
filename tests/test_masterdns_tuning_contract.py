@@ -90,7 +90,8 @@ assert "LOG_TO_FILE = true" in BASE, \
     "engine no longer writes the resolver cache the fast start reads"
 
 # 6) ordering: identity block, then tuning base, then advanced override
-identity = ENGINE.index('appendLine("STARTUP_MODE = \\"${if (config.fastMode && hasFreshResolverCache(root))')
+BS = chr(92)  # the TOML line is written with escaped quotes
+identity = ENGINE.index('appendLine("STARTUP_MODE = ' + BS + '"$startupMode' + BS + '"")')
 tuned = ENGINE.index("append(mergeTuningBase(tuningBase, advanced + \"\\n\" + cottenBlock))")  # 3.4.46: Cotten keys join the override set
 adv = ENGINE.index("append(advanced)", tuned)
 assert "fun mergeTuningBase(" in ENGINE, "duplicate-key guard (mergeTuningBase) is gone"

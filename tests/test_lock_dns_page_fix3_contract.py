@@ -46,8 +46,10 @@ class LockedResolverBox(unittest.TestCase):
 
     def test_locked_path_does_not_double_print_the_box(self):
         # buildSlipNetSection already adds resolverHost (or the hidden count);
-        # the locked body must not add it a second time.
-        self.assertNotIn("basicBody.addView(resolverHost)", self.locked)
+        # 3.4.61 lets the locked body add it for Storm/Cotten, but only when no
+        # engine block claimed it — and then exactly once.
+        self.assertIn("if (resolverHost.parent == null)", self.locked)
+        self.assertLessEqual(self.locked.count("basicBody.addView(resolverHost)"), 1)
 
     def test_locked_field_prefills_the_records_own_list(self):
         block = slice_between(UI, 'val resolverField = field("resolvers"', "resolverEdit = resolverField")

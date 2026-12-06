@@ -229,7 +229,8 @@ class TestLockedPage(unittest.TestCase):
         fn = body_of(UI, "private fun showLockedProfilePage(")
         self.assertIn("editMasterDnsConfig(config, lockedView = true)", fn)
         # the flag reaches the section builder and the save path
-        self.assertIn("lockedView = lockedDns", UI)
+        # 3.4.61: the section is filtered for every engine, not only SlipNet.
+        self.assertIn("lockedView = lockedView", UI)
         # and the DNS/credential headings live in that one builder
         sec = body_of(UI, "private fun buildSlipNetSection(")
         self.assertIn('Strings.t("DNS Settings")', sec)
@@ -241,10 +242,13 @@ class TestLockedPage(unittest.TestCase):
         self.assertIn("fun canEditDns(", LOCK)
         self.assertIn("fun canEditCreds(", LOCK)
         fn = body_of(UI, "private fun editMasterDnsConfig(")
-        self.assertIn("SlipNetLock.canEditDns(existing)", fn)
+        # 3.4.61: the DNS gate is gone from the editor — every engine hides the
+        # same identity rows — but the named gate itself stays as the model's
+        # public answer for "may this profile's resolver path be edited".
+        self.assertNotIn("SlipNetLock.canEditDns(existing)", fn)
         self.assertIn("SlipNetLock.canEditCreds(existing)", fn)
-        # the header Save exists only while something is editable
-        self.assertIn("if (lockedDns || lockedCreds)", fn)
+        # the header Save exists on every locked page now
+        self.assertIn("if (lockedView)", fn)
 
     def test_21_header_rows(self):
         """21. Username and Re-sharing sit in the header, like SlipNet's."""
@@ -282,8 +286,10 @@ class TestLockedPage(unittest.TestCase):
         """24. In locked view the public key, SSH key/host/port and MTU are absent."""
         fn = body_of(UI, "private fun buildSlipNetSection(")
         self.assertIn("lockedView", fn)
-        for gate in ("if (!lockedView) rows.add(publicKeyRow)", "if (!lockedView) rows.add(mtuRow)"):
-            self.assertIn(gate, fn)
+        self.assertIn("if (!lockedView) rows.add(publicKeyRow)", fn)
+        # 3.4.61: the tunnel MTU is a knob, not identity — a locked page edits it.
+        self.assertIn("rows.add(mtuRow)", fn)
+        self.assertNotIn("if (!lockedView) rows.add(mtuRow)", fn)
         # credentials are gated, and the key material never appears locked
         self.assertIn("if (ssh && allowCreds)", fn)
 
@@ -327,8 +333,8 @@ class TestCatalogs(unittest.TestCase):
 
     def test_28_version_is_not_bumped(self):
         """28. Same release: 3.4.58 / 566."""
-        self.assertIn('versionName = "3.4.60"', GRADLE)
-        self.assertIn("versionCode = 568", GRADLE)
+        self.assertIn('versionName = "3.4.61"', GRADLE)
+        self.assertIn("versionCode = 569", GRADLE)
 
 
 if __name__ == "__main__":

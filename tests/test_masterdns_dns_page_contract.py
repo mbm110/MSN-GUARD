@@ -274,7 +274,8 @@ class EveryFieldReachesTheEngine(unittest.TestCase):
     def test_fast_switch_drives_startup_mode(self):
         self.assertIn("masterDnsFastValue = fastSwitch.isChecked", UI)
         self.assertIn("fastMode = masterDnsFastValue,", UI)
-        self.assertIn('STARTUP_MODE = \\"${if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"}\\"', ENGINE)
+        self.assertIn('startupMode = if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"', ENGINE)
+        self.assertIn(r'appendLine("STARTUP_MODE = \"$startupMode\"")', ENGINE)
 
     def test_resolvers_land_in_the_file_the_engine_reads(self):
         self.assertIn('File(root, "client_resolvers.txt")', ENGINE)
@@ -1182,8 +1183,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 568", GRADLE)
-        self.assertIn('versionName = "3.4.60"', GRADLE)
+        self.assertIn("versionCode = 569", GRADLE)
+        self.assertIn('versionName = "3.4.61"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

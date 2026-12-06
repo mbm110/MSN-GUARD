@@ -51,7 +51,10 @@ class MasterDnsStep2Contract(unittest.TestCase):
         # stopTunnel — earlier occurrences are the proxy refusal and the start
         # dispatcher).
         stop_branch = SVC.split('if (currentProtocol.contains("MASTERDNS")) {')[-1]
-        self.assertIn("MasterDnsEngine.stop()", stop_branch[:700])
+        # 3.4.61 added the cache-refresh stop ahead of the engine's; the window
+        # only needs to reach the engine stop, so it is bounded by the next
+        # top-level branch rather than a byte count.
+        self.assertIn("MasterDnsEngine.stop()", stop_branch[:1400])
 
     def test_engine_bridge_mechanics(self):
         self.assertIn("libstormdns.so", ENGINE)

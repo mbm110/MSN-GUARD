@@ -3835,6 +3835,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 repostNotification()
                 startMasterDnsTrafficPolling()
                 startWatchdog()
+                startResolverCacheRefresh(config, key)
             } catch (e: Exception) {
                 // 3.4.36 (field log 11): the second connect failed and its
                 // engine output had already scrolled out of the exported
@@ -3934,6 +3935,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         repostNotification()
         startMasterDnsTrafficPolling()
         startWatchdog()
+        startResolverCacheRefresh(config, key)
     }
 
     /**
@@ -3977,6 +3979,69 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         }
         ConnectionLog.record("MasterDNS proxy: no SOCKS5 answer on $host:$port within ${DNS_PROXY_READY_BUDGET_MS}ms")
         return false
+    }
+
+    /** 3.4.61: true while the background resolver-cache refresh may keep going. */
+    @Volatile private var resolverRefreshAllowed = false
+
+    /**
+     * 3.4.61: keeps the Fast-start cache honest.
+     *
+     * Fast mode boots the engine from the proven-resolver log and skips its own
+     * MTU scan — which is exactly why that list can rot: the 3.4.60 field log
+     * showed nine of twelve cached resolvers dead while every reconnect kept
+     * trusting them. So after a Fast connect, the same engine runs once more
+     * with `--scan-only` over the config's FULL list ([EngineScanner]), and only
+     * its finished output replaces the cache. The running session is untouched:
+     * the scan works in its own tree and the swap happens on disk, where the
+     * next connect reads.
+     *
+     * Not started when Fast is off (the engine already full-scans on connect) or
+     * when the cache was not fresh (same reason).
+     */
+    private fun startResolverCacheRefresh(config: MasterDnsConfigs.Config, key: String) {
+        if (!config.fastMode) return
+        if (!MasterDnsEngine.hasFreshResolverCache(MasterDnsEngine.configRoot(this, config))) return
+        resolverRefreshAllowed = true
+        val list = config.resolvers.takeIf { it.isNotBlank() }
+            ?: MasterDnsResolvers.read(this, config.resolverSource)
+        val total = EngineScanner.resolverCount(list)
+        Thread({
+            if (!EngineScanner.tryAcquire()) {
+                ConnectionLog.record("Resolver cache refresh: a scan is already running — cache left as it is")
+                return@Thread
+            }
+            try {
+                ConnectionLog.record(
+                    "Resolver cache refresh: fast start used the cached list; re-probing all $total resolvers in the background"
+                )
+                val replaced = EngineScanner.refreshCache(
+                    this, config, key, list,
+                    onProgress = { p ->
+                        // Every 500 is a line, not a flood: the log ring is small
+                        // and a 7,629-resolver scan would otherwise own it.
+                        if (p.processed % 500 == 0) {
+                            ConnectionLog.record(
+                                "Resolver cache refresh: ${p.processed}/$total scanned, ${p.healthy} healthy so far"
+                            )
+                        }
+                    },
+                    cancelled = { !resolverRefreshAllowed },
+                )
+                when {
+                    !resolverRefreshAllowed ->
+                        ConnectionLog.record("Resolver cache refresh: stopped before finishing — the cache was left as it was")
+                    replaced ->
+                        ConnectionLog.record("Resolver cache refresh: cache replaced with this scan's proven resolvers")
+                    else ->
+                        ConnectionLog.record("Resolver cache refresh: scan did not complete — the cache was left as it was")
+                }
+            } catch (e: Exception) {
+                ConnectionLog.record("Resolver cache refresh failed: ${e.message} — the cache was left as it was")
+            } finally {
+                EngineScanner.release()
+            }
+        }, "resolver-cache-refresh").start()
     }
 
     /**
@@ -6536,6 +6601,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         }
 
         if (currentProtocol.contains("MASTERDNS")) {
+            // 3.4.61: the cache refresh belongs to this session — stopping it
+            // first keeps it from swapping a cache under the next connect.
+            resolverRefreshAllowed = false
             // 3.4.59: in proxy mode the published front holds the user's port;
             // stopping it first means a reconnect can bind again immediately,
             // and the UDP relay threads die with it. Idempotent on the VPN path.

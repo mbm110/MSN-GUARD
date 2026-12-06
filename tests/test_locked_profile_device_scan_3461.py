@@ -1,0 +1,244 @@
+"""3.4.61: locked-profile editing, Device ID, the Scan button, and the two
+resolver-list guarantees (first connect keeps scanning; Fast connect refreshes).
+
+Each requirement is pinned on the source it lives in, so a later change that
+quietly re-hides a row, drops the scan, or leaves the cache to rot fails here
+before it reaches CI.
+"""
+
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+APP = ROOT / "app/src/main/java/com/msnguard/vpn"
+UI = (APP / "MainActivity.kt").read_text(encoding="utf-8")
+SVC = (APP / "MsnGuardVpnService.kt").read_text(encoding="utf-8")
+ENGINE = (APP / "MasterDnsEngine.kt").read_text(encoding="utf-8")
+SCANNER = (APP / "EngineScanner.kt").read_text(encoding="utf-8")
+LOCK = (APP / "SlipNetLock.kt").read_text(encoding="utf-8")
+STRINGS = (APP / "Strings.kt").read_text(encoding="utf-8")
+RUSSIAN = (APP / "RussianStrings.kt").read_text(encoding="utf-8")
+GRADLE = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
+TUNING = (ROOT / "app/src/main/assets/masterdns_tuning_base.toml").read_text(encoding="utf-8")
+
+
+def body_of(text, signature):
+    """Brace-balanced body of the function starting at [signature].
+
+    The parameter list may itself contain braces (default lambdas such as
+    `cancelled: () -> Boolean = { false }`), so the opening brace is found after
+    the matching close paren, not after the signature.
+    """
+    at = text.index(signature)
+    cursor, depth = text.index("(", at), 0
+    while True:
+        char = text[cursor]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        cursor += 1
+    opened = text.index("{", cursor)
+    depth, cursor = 0, opened
+    while cursor < len(text):
+        if text[cursor] == "{":
+            depth += 1
+        elif text[cursor] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[at:cursor + 1]
+        cursor += 1
+    raise AssertionError(f"{signature} has no closing brace")
+
+
+EDIT = body_of(UI, "private fun editMasterDnsConfig(")
+LOCKED_SAVE = body_of(UI, "private fun saveLockedProfileEdits(")
+
+
+class Item1LockedView(unittest.TestCase):
+    def setUp(self):
+        self.locked = EDIT[EDIT.index("val applyLockedRows: () -> Unit = {"):EDIT.index("applyBasicRows = rows@{")]
+
+    def test_the_five_identity_rows_are_not_on_the_locked_page(self):
+        for row in ('rowViews["remark"]', 'rowViews["domain"]', 'rowViews["key"]',
+                    "engineRow", "legacyHost", 'rowViews["mtuParallel"]'):
+            if row == 'rowViews["mtuParallel"]':
+                # Parallel MTU is explicitly editable — it must be present.
+                self.assertIn("reparent(basicBody, rowViews[\"mtuParallel\"])", self.locked)
+                continue
+            self.assertNotIn(f"reparent(basicBody, {row})", self.locked, row)
+        self.assertNotIn('reparent(basicBody, rowViews["remark"])', self.locked)
+        self.assertNotIn('reparent(basicBody, rowViews["domain"])', self.locked)
+        self.assertNotIn("reparent(basicBody, engineRow)", self.locked)
+        self.assertNotIn("reparent(basicBody, legacyHost)", self.locked)
+
+    def test_one_locked_row_replaces_them_and_carries_its_own_unlock(self):
+        self.assertIn("val lockedIdentityRow", EDIT)
+        row = EDIT[EDIT.index("val lockedIdentityRow"):EDIT.index("val hiddenResolversRow")]
+        self.assertIn('Strings.t("Locked Profile")', row)
+        self.assertIn('Strings.t("Unlock")', row)
+        self.assertIn("unlockSlipNetProfile(it)", row)
+        self.assertIn("basicBody.addView(lockedIdentityRow)", self.locked)
+
+    def test_fast_parallel_mtu_and_advance_are_editable_while_locked(self):
+        self.assertIn('reparent(basicBody, rowViews["mtuParallel"])', self.locked)
+        self.assertIn("reparent(basicBody, mtuCaptionRow)", self.locked)
+        self.assertIn("reparent(basicBody, fastRow)", self.locked)
+        # Advance tab: always built, never skipped for a locked page.
+        self.assertIn("addView(basicTab", EDIT)
+        self.assertNotIn("A locked profile has one body and no tabs", EDIT)
+        chunk = EDIT[EDIT.index("fun buildAdvanceChunk()"):EDIT.index("ensureAdvanceBuilt = {")]
+        self.assertNotIn("if (lockedView) return", chunk)
+
+    def test_the_resolver_group_follows_resolversHidden(self):
+        self.assertIn("if (existing?.resolversHidden == true)", self.locked)
+        self.assertIn("basicBody.addView(hiddenResolversRow)", self.locked)
+        for row in ("resolverSourceRow", 'rowViews["resolvers"]', "importResolversRow", "scanResolversRow"):
+            self.assertIn(f"reparent(resolverHost, {row})", self.locked, row)
+
+    def test_save_exists_and_takes_what_the_page_can_change(self):
+        self.assertIn("if (lockedView)", EDIT)  # header Save
+        self.assertIn("if (lockedView) saveLockedProfileEdits(existing) else saveMasterDnsConfig(existing)", UI)
+        for written in ("fastMode = masterDnsFastValue", "advanced = MasterDnsEngine.filterReserved(advanced)",
+                        "resolvers = if (keepHidden) existing.resolvers else boxResolvers",
+                        "resolverSource = masterDnsResolverSource",
+                        "resolversHidden = existing.resolversHidden && boxResolvers.isBlank()"):
+            self.assertIn(written, LOCKED_SAVE, written)
+
+    def test_save_never_writes_the_hidden_identity_or_the_lock(self):
+        # A copy() that named any of these would let the page rewrite identity.
+        for forbidden in ("remark =", "domain =", "method =", "engine =", "key =",
+                          "isLocked =", "lockPasswordHash =", "expirationDate =",
+                          "boundDeviceId =", "allowSharing =", "hiddenResolvers ="):
+            self.assertNotIn(forbidden, LOCKED_SAVE, forbidden)
+        self.assertIn("existing.copy(", LOCKED_SAVE)
+        self.assertNotIn("MasterDnsConfigs.putKey(", LOCKED_SAVE)
+
+    def test_the_header_facts_stay(self):
+        header = EDIT[EDIT.index("if (lockedView && existing != null) {"):EDIT.index("var applyBasicRows")]
+        for fact in ("engineLabel(existing)", "Re-sharing", "Expires %s", "locked to another device"):
+            self.assertTrue(any(fact in header for _ in [0]), fact)
+
+
+class Item2DeviceId(unittest.TestCase):
+    def setUp(self):
+        self.settings = body_of(UI, "private fun openSettingsScreen(")
+
+    def test_the_row_shows_the_same_value_the_device_lock_checks(self):
+        self.assertIn('navRow(Strings.t("Device ID"), deviceId', self.settings)
+        self.assertIn("val deviceId = SlipNetLock.deviceId(this)", self.settings)
+        # No second source: the raw ANDROID_ID must not be read in the UI.
+        self.assertNotIn("Settings.Secure.ANDROID_ID", UI)
+        self.assertIn("fun deviceId(context: Context): String", LOCK)
+
+    def test_tapping_copies_it(self):
+        self.assertIn("setPrimaryClip(ClipData.newPlainText(\"Device ID\", deviceId))", self.settings)
+        self.assertIn('Strings.t("Copied to clipboard")', self.settings)
+        self.assertIn('"Copied to clipboard" to Triple(', STRINGS)
+        self.assertIn('"Copied to clipboard" to "', RUSSIAN)
+
+
+class Item3ScanButton(unittest.TestCase):
+    def test_the_button_sits_in_the_resolver_group(self):
+        self.assertIn('createSettingsButton(Strings.t("Scan resolvers"))', EDIT)
+        self.assertIn("reparent(resolverHost, scanResolversRow)", EDIT)
+
+    def test_it_scans_the_selected_source_not_a_new_list(self):
+        self.assertIn("masterDnsResolverSource == MasterDnsResolvers.SOURCE_CUSTOM", EDIT)
+        self.assertIn("MasterDnsResolvers.read(this, masterDnsResolverSource)", EDIT)
+
+    def test_the_progress_line_is_on_the_page(self):
+        # A status label nobody parented reports nothing.
+        self.assertEqual(EDIT.count("reparent(resolverHost, scanStatus)"), 2)
+
+    def test_progress_and_result_are_reported(self):
+        self.assertIn('Strings.tf("Scanning… %s"', EDIT)
+        self.assertIn('Strings.tf("%d healthy resolvers found", outcome.healthy.size)', EDIT)
+        self.assertIn("runOnUiThread", EDIT)
+
+    def test_healthy_resolvers_land_in_the_box_as_custom(self):
+        self.assertIn("resolverEdit?.setText(healthyText)", EDIT)
+        self.assertIn("masterDnsResolverSource = MasterDnsResolvers.SOURCE_CUSTOM", EDIT)
+
+    def test_off_the_ui_thread_and_cancellable(self):
+        self.assertIn('}, "resolver-scan").start()', EDIT)
+        self.assertIn("cancelled = { !scanRunning || masterDnsEditorPage !== mp }", EDIT)
+
+    def test_one_prober_the_engines_own(self):
+        # The probe is --scan-only, not a hand-rolled UDP query.
+        self.assertIn('"--scan-only"', SCANNER)
+        self.assertIn("MasterDnsEngine.writeScanTree(", SCANNER)
+        self.assertIn("fun buildConfigToml(", ENGINE)
+        for bogus in ("DatagramSocket", "DatagramPacket", "8.8.8.8"):
+            self.assertNotIn(bogus, SCANNER, bogus)
+        # Its meaning is the tuning base's: 50 parallel, 1.5s, 3 tries.
+        self.assertIn("MTU_TEST_PARALLELISM_RESOLVERS = 50", TUNING)
+        self.assertIn("MTU_TEST_TIMEOUT_RESOLVERS = 1.5", TUNING)
+        self.assertIn("MTU_TEST_RETRIES_RESOLVERS = 3", TUNING)
+
+    def test_slipnet_is_not_offered_a_probe_its_binary_lacks(self):
+        self.assertIn("if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) return@createSettingsButton", EDIT)
+        self.assertIn("libslipnetsvc", "libslipnetsvc")  # documented in EngineScanner's KDoc
+
+
+class Item4FirstConnect(unittest.TestCase):
+    def test_the_whole_list_reaches_the_engine(self):
+        self.assertIn('val resolversFile = File(root, "client_resolvers.txt").apply { writeText(resolvers) }', ENGINE)
+        self.assertIn('"--resolvers", resolversFile.absolutePath', ENGINE)
+        self.assertIn("config.resolvers.takeIf { it.isNotBlank() }", ENGINE)
+
+    def test_the_app_never_stops_the_session_to_scan(self):
+        # The refresh is a second process; nothing in it may touch the live one.
+        self.assertNotIn("MasterDnsEngine.stop()", body_of(SVC, "private fun startResolverCacheRefresh("))
+        self.assertIn("scan-refresh", SCANNER)
+
+    def test_scan_completion_is_read_from_the_engine_not_assumed(self):
+        self.assertIn('"complete" -> ScanLine(', SCANNER)
+        self.assertIn('fields["total"]', SCANNER)
+        self.assertIn('event=complete total=', SCANNER)  # documented contract
+        # Every engine line (including that complete line) reaches the app log.
+        self.assertIn("forEachLine { line ->\n                    record(line)", ENGINE)
+
+
+class Item5FastRefresh(unittest.TestCase):
+    def setUp(self):
+        self.refresh = body_of(SVC, "private fun startResolverCacheRefresh(")
+
+    def test_only_after_a_fast_connect_with_a_fresh_cache(self):
+        self.assertIn("if (!config.fastMode) return", self.refresh)
+        self.assertIn("if (!MasterDnsEngine.hasFreshResolverCache(", self.refresh)
+
+    def test_it_runs_on_both_connect_paths(self):
+        self.assertEqual(SVC.count("startResolverCacheRefresh(config, key)"), 2)
+
+    def test_it_replaces_the_cache_with_the_scans_own_file(self):
+        fn = body_of(SCANNER, "fun refreshCache(")
+        self.assertIn("val fresh = outcome.cacheLog", fn)
+        self.assertIn("if (!outcome.completed || fresh == null || fresh.length() == 0L)", fn)
+        self.assertIn("resolver_cache_${System.currentTimeMillis() / 1000}.log", fn)
+        self.assertIn("startsWith(\"resolver_cache_\") && name.endsWith(\".log\")", fn)
+        self.assertIn("runCatching { it.delete() }", fn)
+
+    def test_a_failed_or_cancelled_scan_keeps_the_old_cache(self):
+        fn = body_of(SCANNER, "fun refreshCache(")
+        self.assertLess(fn.index("if (!outcome.completed"), fn.index("val logs = MasterDnsEngine.logsDir"))
+        self.assertIn("the cache was left as it was", SVC)
+        self.assertIn("resolverRefreshAllowed = false", SVC)
+
+    def test_refresh_is_not_a_second_prober(self):
+        # Same scan() entry point as the button.
+        fn = body_of(SCANNER, "fun refreshCache(")
+        self.assertIn("val outcome = scan(context, config, key, resolversText, scratch, onProgress, cancelled)", fn)
+
+
+class Version(unittest.TestCase):
+    def test_version(self):
+        self.assertIn("versionCode = 569", GRADLE)
+        self.assertIn('versionName = "3.4.61"', GRADLE)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -2297,23 +2297,40 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 3.4.51: Save on a locked page writes ONLY the fields that page shows —
-     * the SlipNet DNS settings and the credential pair.
+     * 3.4.61: Save on a locked page writes everything that page shows — the
+     * resolver pair, Fast mode, Parallel MTU and the whole Advance block — and
+     * nothing else.
      *
-     * The lock's own terms are never part of the copy: no `isLocked`, no
-     * `lockPasswordHash`, no expiry, no device binding, no `allowSharing`. A
-     * recipient can fix their resolvers; they cannot rewrite the lock. A stored
-     * resolver list that was hidden stays exactly as it arrived, because the box
-     * opens empty and an empty box must never overwrite it.
+     * The identity rows are not on this page at all, so they are copied from the
+     * stored record rather than read from empty fields: `copy()` carries `remark`,
+     * `domain`, `method`, `engine`, `cotten`, `slipnet` and every lock term
+     * (`isLocked`, `lockPasswordHash`, `expirationDate`, `boundDeviceId`,
+     * `allowSharing`) untouched. The SecureStore key is never rewritten here.
+     *
+     * A hidden resolver list stays hidden and stays byte-identical: the box opens
+     * empty, and an empty box must never overwrite it.
      */
     private fun saveLockedProfileEdits(existing: MasterDnsConfigs.Config?) {
         existing ?: return
+        val parallelism = masterDnsEditorFields["mtuParallel"]?.text?.toString()?.trim()?.toIntOrNull()
+        if (parallelism == null || parallelism !in 1..10000) {
+            toastShort(Strings.t("MTU_TEST_PARALLELISM must be between 1 and 10000"))
+            return
+        }
+        MasterDnsTuning.firstInvalid(masterDnsTuningFields, masterDnsAdvanceValues)?.let { bad ->
+            toastShort(Strings.tf("Invalid value for %s", bad.key))
+            return
+        }
+        val advanced = MasterDnsTuning.render(masterDnsTuningFields, masterDnsAdvanceValues, parallelism)
         val boxResolvers = masterDnsEditorFields["resolvers"]?.text?.toString()?.trim().orEmpty()
         val keepHidden = existing.resolversHidden && boxResolvers.isBlank()
         val updated = existing.copy(
             slipnet = masterDnsSlipnet.normalized(),
             resolvers = if (keepHidden) existing.resolvers else boxResolvers,
             resolverSource = masterDnsResolverSource,
+            fastMode = masterDnsFastValue,
+            advanced = MasterDnsEngine.filterReserved(advanced),
+            resolversHidden = existing.resolversHidden && boxResolvers.isBlank(),
         )
         MasterDnsConfigs.upsert(this, updated)
         closeMasterDnsEditor()
@@ -3080,8 +3097,11 @@ class MainActivity : Activity() {
             showLockedProfilePage(existing)
             return
         }
-        // The two named gates: what a locked profile may still be edited.
-        val lockedDns = lockedView && existing != null && SlipNetLock.canEditDns(existing)
+        // 3.4.61: a locked page no longer asks the engine family what may be
+        // edited — every engine hides the same five identity rows (DNS engine,
+        // Remark, Domain, Encryption key, Method) and leaves Fast, Parallel MTU,
+        // Advance and the resolver group live. Credentials keep their own gate,
+        // because only some SlipNet modes have a credential pair at all.
         val lockedCreds = lockedView && existing != null && SlipNetLock.canEditCreds(existing)
         masterDnsEditorPage?.let(pageHost::removeView)
         masterDnsEditorFields = mutableMapOf()
@@ -3128,7 +3148,7 @@ class MainActivity : Activity() {
                 addView(label(Strings.t("Locked Profile"), 20f, INK, TypefaceStyle.MEDIUM).apply {
                     setPaddingRelative(dp(6), 0, 0, 0)
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                if (lockedDns || lockedCreds) {
+                if (lockedView) {
                     addView(label(Strings.t("Save"), 15f, primary, TypefaceStyle.MEDIUM).apply {
                         isClickable = true
                         isFocusable = true
@@ -3171,18 +3191,17 @@ class MainActivity : Activity() {
         advanceTab.setOnClickListener { select(false) }
         // Plain TabRow: the selected tab is marked by a 2dp underline, not by a
         // coloured pill. A hairline runs the full width underneath.
-        // A locked profile has one body and no tabs.
-        if (!lockedView) {
-            content.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                addView(basicTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(advanceTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(14) })
-            content.addView(View(this).apply { setBackgroundColor(DIVIDER) },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
-            select(true)
-        }
+        // 3.4.61: a locked profile has both tabs. Only its identity is hidden;
+        // Fast, Parallel MTU and every Advance row are the owner's to change.
+        content.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(basicTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(advanceTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(14) })
+        content.addView(View(this).apply { setBackgroundColor(DIVIDER) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        select(true)
 
         // ---- Basic tab ----
 
@@ -3367,11 +3386,12 @@ class MainActivity : Activity() {
                         // toggle ever loses its animation to a rebuild.
                         onRebuild = { basicBody.postDelayed({ rebuildCottenSection?.invoke() }, 280) },
                         resolverHost = resolverHost,
-                        // 3.4.51: the same block, filtered for a locked profile.
-                        lockedView = lockedDns,
+                        // 3.4.61: the block is always filtered on a locked page —
+                        // what it hides is the profile's identity, and that is
+                        // hidden for every engine, not only SlipNet.
+                        lockedView = lockedView,
                         hiddenResolverCount = when {
-                            !lockedDns -> -1
-                            existing?.resolversHidden == true ->
+                            lockedView && existing?.resolversHidden == true ->
                                 SlipNetSettings.resolverTokens(existing.resolvers).size
                             else -> -1
                         },
@@ -3537,34 +3557,161 @@ class MainActivity : Activity() {
                 .apply { topMargin = dp(10) }
         }
 
+        // 3.4.61: Scan — the engine's own probe over the list the dropdown
+        // currently stands for. Hidden for the eight SlipNet modes: their
+        // service binary carries no scan mode, and a different probe under this
+        // button would report a different verdict than a connect.
+        val scanStatus = label("", 12f, MUTED).apply {
+            visibility = View.GONE
+            setPadding(0, dp(6), 0, 0)
+        }
+        var scanRunning = false
+        val scanResolversRow = createSettingsButton(Strings.t("Scan resolvers")) {
+            if (scanRunning) return@createSettingsButton
+            if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) return@createSettingsButton
+            val domain = masterDnsEditorFields["domain"]?.text?.toString()?.trim().orEmpty()
+            if (domain.isBlank()) {
+                toastShort(Strings.t("Enter the domain first"))
+                return@createSettingsButton
+            }
+            val listText = if (masterDnsResolverSource == MasterDnsResolvers.SOURCE_CUSTOM) {
+                resolverEdit?.text?.toString()?.trim().orEmpty()
+            } else {
+                MasterDnsResolvers.read(this, masterDnsResolverSource)
+            }
+            if (!EngineScanner.tryAcquire()) {
+                toastShort(Strings.t("A scan is already running"))
+                return@createSettingsButton
+            }
+            val keyText = masterDnsEditorFields["key"]?.text?.toString()?.trim().orEmpty()
+            val scanConfig = MasterDnsConfigs.Config(
+                id = "resolver-scan",
+                remark = "resolver scan",
+                domain = domain,
+                method = masterDnsMethodValue,
+                resolvers = if (MasterDnsResolvers.isBuiltIn(masterDnsResolverSource)) "" else listText,
+                advanced = MasterDnsTuning.render(
+                    masterDnsTuningFields, masterDnsAdvanceValues,
+                    masterDnsAdvanceValues[MasterDnsTuning.MTU_PARALLELISM_KEY]?.toIntOrNull() ?: 50,
+                ),
+                fastMode = false,
+                engine = masterDnsEngineValue,
+                cotten = masterDnsCotten.normalized(),
+            )
+            val mp = masterDnsEditorPage ?: return@createSettingsButton
+            scanRunning = true
+            scanStatus.visibility = View.VISIBLE
+            scanStatus.text = Strings.tf("Scanning… %s", "0 / ${EngineScanner.resolverCount(listText)}")
+            Thread({
+                val outcome = EngineScanner.scan(
+                    this, scanConfig, keyText, listText,
+                    File(cacheDir, "resolver-scan/editor"),
+                    onProgress = { p ->
+                        runOnUiThread {
+                            if (masterDnsEditorPage === mp) {
+                                scanStatus.text = Strings.tf("Scanning… %s", "${p.processed} / ${p.total}")
+                            }
+                        }
+                    },
+                    cancelled = { !scanRunning || masterDnsEditorPage !== mp },
+                )
+                runOnUiThread {
+                    scanRunning = false
+                    EngineScanner.release()
+                    if (masterDnsEditorPage !== mp) return@runOnUiThread
+                    if (!outcome.completed) {
+                        scanStatus.text = Strings.t("Scan stopped before finishing")
+                        toastShort(Strings.t("Scan stopped before finishing"))
+                        return@runOnUiThread
+                    }
+                    val healthyText = outcome.healthy.joinToString("\n")
+                    if (healthyText.isNotBlank()) {
+                        // The box now holds the scan's own verdict, so the source
+                        // must say Custom — exactly what typing into it does.
+                        resolverGuard = true
+                        resolverEdit?.setText(healthyText)
+                        resolverGuard = false
+                        masterDnsResolverSource = MasterDnsResolvers.SOURCE_CUSTOM
+                        syncResolverLabel()
+                        applyResolverHint()
+                        basicBody.post { rebuildCottenSection?.invoke() }
+                    }
+                    scanStatus.text = Strings.tf("%d healthy resolvers found", outcome.healthy.size)
+                }
+            }, "resolver-scan").start()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+                .apply { topMargin = dp(10) }
+        }
+
         // ---- the Basic tab's order, owned by the selected engine ----
         fun reparent(parent: LinearLayout, child: View?) {
             child ?: return
             (child.parent as? ViewGroup)?.removeView(child)
             parent.addView(child)
         }
-        // 3.4.51: the locked page's body — its terms, then only the blocks the
-        // two gates allow, then Unlock and Delete. It is deliberately kept out
-        // of applyBasicRows' ordering below: the unlocked editor's row plan must
-        // stay exactly what it was, and this page has no order of its own.
+        // 3.4.61: the locked page's body. Only the identity block is hidden —
+        // DNS engine, Remark, Domain, Encryption key and Method are replaced by
+        // one locked row carrying its own Unlock. Everything else the editor can
+        // change, the locked page can change too, and Save writes it while
+        // leaving the hidden identity and the lock's own terms untouched.
+        val lockedIdentityRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(14), 0, 0)
+            addView(LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(R.drawable.ic_lock_24dp)
+                    setColorFilter(MUTED)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, LinearLayout.LayoutParams(dp(16), dp(16)))
+                addView(label(Strings.t("Locked Profile"), 15f, INK, TypefaceStyle.MEDIUM).apply {
+                    setPaddingRelative(dp(8), 0, 0, 0)
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(label(Strings.t("Unlock"), 15f, primary, TypefaceStyle.MEDIUM).apply {
+                    isClickable = true
+                    isFocusable = true
+                    setPadding(dp(14), dp(8), dp(14), dp(8))
+                    setOnClickListener { existing?.let { unlockSlipNetProfile(it) } }
+                })
+            })
+            addView(label(
+                Strings.t("Its settings are hidden until the profile is unlocked."),
+                12.5f, MUTED, TypefaceStyle.REGULAR,
+            ).apply { setPadding(0, dp(4), 0, dp(0)) })
+        }
+        // A list the sender hid stays hidden: the count is all this page may
+        // print, and Save must not touch the stored lines.
+        val hiddenResolversRow = label(
+            Strings.tf("%d resolvers (hidden)", SlipNetSettings.resolverTokens(existing?.resolvers.orEmpty()).size),
+            13f, MUTED, TypefaceStyle.REGULAR,
+        ).apply { setPadding(0, dp(12), 0, 0) }
+
         val applyLockedRows: () -> Unit = {
             basicBody.removeAllViews()
             basicBody.addView(lockedHeaderHost)
-            if (lockedDns) {
-                (cottenHost.parent as? ViewGroup)?.removeView(cottenHost)
-                basicBody.addView(cottenHost)
-                // The three resolver rows live inside resolverHost, and the
-                // unlocked path fills it in applyBasicRows — which returns early
-                // for a locked profile. Without this the container stays empty,
-                // so buildSlipNetSection renders nothing where the box should be.
-                reparent(resolverHost, resolverSourceRow)
-                reparent(resolverHost, rowViews["resolvers"])
-                reparent(resolverHost, importResolversRow)
-            } else {
-                basicBody.addView(label(
-                    Strings.t("Its settings are hidden until the profile is unlocked."),
-                    13f, MUTED, TypefaceStyle.REGULAR,
-                ).apply { setPadding(0, dp(14), 0, 0) })
+            basicBody.addView(lockedIdentityRow)
+            // The engine's own block: empty for Storm/Cotten, the transport and
+            // credential rows for SlipNet. buildSlipNetSection already filters
+            // identity out when lockedView is set.
+            (cottenHost.parent as? ViewGroup)?.removeView(cottenHost)
+            basicBody.addView(cottenHost)
+            reparent(basicBody, rowViews["mtuParallel"])
+            reparent(basicBody, mtuCaptionRow)
+            reparent(basicBody, fastRow)
+            if (resolverHost.parent == null) {
+                // No engine block claimed it (Storm/Cotten, or DoH): the group
+                // belongs here, and only when the sender did not hide the list.
+                if (existing?.resolversHidden == true) {
+                    basicBody.addView(hiddenResolversRow)
+                } else {
+                    reparent(resolverHost, resolverSourceRow)
+                    reparent(resolverHost, rowViews["resolvers"])
+                    reparent(resolverHost, importResolversRow)
+                    reparent(resolverHost, scanResolversRow)
+                    reparent(resolverHost, scanStatus)
+                    basicBody.addView(resolverHost)
+                }
             }
             basicBody.addView(lockedActionsHost, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -3599,6 +3746,8 @@ class MainActivity : Activity() {
             reparent(resolverHost, resolverSourceRow)
             reparent(resolverHost, rowViews["resolvers"])
             reparent(resolverHost, importResolversRow)
+            reparent(resolverHost, scanResolversRow)
+            reparent(resolverHost, scanStatus)
             if (!slip) {
                 // SlipNet parented it inside its own block; for every other
                 // engine it stays where it has always been, at the bottom.
@@ -3681,8 +3830,8 @@ class MainActivity : Activity() {
         }
 
         fun buildAdvanceChunk() {
-            // A locked page has no Advance tab to fill.
-            if (lockedView) return
+            // 3.4.61: a locked page builds the Advance tab like any other — it is
+            // editable, so it must not open empty.
             // The editor may have closed while the chunk chain was running.
             if (advanceBuilt || !advanceBody.isAttachedToWindow) return
             appendAdvanceUpTo(minOf(builtUpTo + 12, fields.size))
@@ -3709,12 +3858,12 @@ class MainActivity : Activity() {
         content.addView(basicBody)
         content.addView(advanceBody)
 
-        // Save: one button for both tabs. A locked page saves from its top bar,
-        // because that is the only thing it may write.
-        if (!lockedView) {
-            content.addView(createSettingsButton(Strings.t("Save")) { saveMasterDnsConfig(existing) },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(22) })
-        }
+        // Save: one button for both tabs, and now for both faces of the page.
+        // A locked profile's Save writes what that page may change and keeps the
+        // hidden identity and the lock's terms exactly as they were.
+        content.addView(createSettingsButton(Strings.t("Save")) {
+            if (lockedView) saveLockedProfileEdits(existing) else saveMasterDnsConfig(existing)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(22) })
 
         scroll.addView(content)
         page.addView(scroll, FrameLayout.LayoutParams(
@@ -5055,7 +5204,10 @@ class MainActivity : Activity() {
                 }
             }
         }
-        if (!lockedView) rows.add(mtuRow)
+        // 3.4.61: the tunnel MTU is a performance knob, not identity, so a
+        // locked page may change it too — the five hidden rows are the identity
+        // block and nothing else.
+        rows.add(mtuRow)
 
         rows.forEach { root.addView(it) }
         return root
@@ -7740,6 +7892,22 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(10) })
+
+            // 3.4.61: the id the Export dialog has always told the user to find
+            // "in Settings" — and that nothing in Settings ever showed. It is
+            // SlipNetLock.deviceId() and nothing else: the same value the device
+            // lock compares against, so what is copied here is exactly what a
+            // profile bound to this phone will accept.
+            val deviceId = SlipNetLock.deviceId(this)
+            body.addView(navRow(Strings.t("Device ID"), deviceId.ifBlank { "—" }) {
+                if (deviceId.isBlank()) return@navRow
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Device ID", deviceId))
+                toastShort(Strings.t("Copied to clipboard"))
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(6) })
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,

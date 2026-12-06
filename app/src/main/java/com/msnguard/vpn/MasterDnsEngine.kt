@@ -118,19 +118,14 @@ object MasterDnsEngine {
         // Separate roots matter: each engine keeps its own resolver cache, and a
         // profile that switched engines must not boot from the other one's
         // proven-resolver log.
-        val engine = config.engine.takeIf { it in MasterDnsConfigs.engines }
+        val engine = MasterDnsConfigs.engines.firstOrNull { it == config.engine }
             ?: MasterDnsConfigs.ENGINE_STORM
-        val isCotten = engine == MasterDnsConfigs.ENGINE_COTTEN
-        val binaryName = if (isCotten) "libcottendns_client.so" else "libstormdns.so"
-        val binary = File(context.applicationInfo.nativeLibraryDir, binaryName)
+        val binary = binaryFor(context, engine)
         check(binary.isFile && binary.canExecute()) {
-            "DNS core is missing for this APK ABI ($binaryName)"
+            "DNS core is missing for this APK ABI (${binary.name})"
         }
 
-        val root = File(
-            context.filesDir,
-            if (isCotten) "cottendns/${config.id}" else "masterdns/${config.id}",
-        ).apply { mkdirs() }
+        val root = configRoot(context, config).apply { mkdirs() }
 
         // Resolvers: the config's own text when its source is Custom, else the
         // built-in list that source names (3.4.45). A pre-3.4.45 entry with a
@@ -144,63 +139,16 @@ object MasterDnsEngine {
 
         // Config TOML: identity from the profile, advanced keys filtered of
         // everything the app owns (DOMAINS/KEY/METHOD/LISTEN/AUTH/LOCAL_DNS).
-        // 3.4.32: the tuning base rides between them — stock engine defaults
-        // starved the resolver scan in the field. Advanced TOML still wins.
-        // 3.4.34: the engine is StormDNS (MasterDnsVPN fork). Its default
-        // STARTUP_MODE is "ask" — an interactive 10s prompt that a spawned
-        // child with /dev/null stdin answers only by timing out, delaying
-        // every connect. Pin "resolvers" (the stock behavior) as an identity
-        // key so neither the base nor user TOML can flip it back.
-        // The Cotten block is app-owned: it is rendered from the profile's own
-        // settings, so a stale Advance line naming one of its keys would be a
-        // second definition of the same key — which the engine's TOML parser
-        // rejects outright. Dropping those lines keeps exactly one source of
-        // truth (the editor) and one definition per key.
-        val cottenBlock = if (isCotten) config.cotten.normalized().tomlBlock(config.domain) else ""
-        val cottenKeys = cottenBlock.lineSequence()
-            .map { it.substringBefore('=').trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") }
-            .toSet()
-        val advanced = filterReserved(config.advanced).let { text ->
-            if (cottenKeys.isEmpty()) text else text.lineSequence()
-                .filter { it.substringBefore('=').trim() !in cottenKeys }
-                .joinToString("\n")
+        // 3.4.61: the builder is shared with the scan-only runs, so a probe can
+        // never run on a different TOML than the session it is predicting.
+        val configFile = File(root, "client_config.toml").apply {
+            writeText(
+                buildConfigToml(
+                    context, config, key,
+                    startupMode = if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers",
+                )
+            )
         }
-        val tuningBase = runCatching {
-            context.assets.open("masterdns_tuning_base.toml").bufferedReader().use { it.readText() }
-        }.getOrDefault("")
-        val toml = buildString {
-            appendLine("DOMAINS = [\"${config.domain}\"]")
-            appendLine("ENCRYPTION_KEY = ${tomlString(key)}")
-            appendLine("DATA_ENCRYPTION_METHOD = ${config.method}")
-            appendLine("PROTOCOL_TYPE = \"SOCKS5\"")
-            appendLine("LISTEN_IP = \"127.0.0.1\"")
-            appendLine("LISTEN_PORT = $PORT")
-            appendLine("SOCKS5_AUTH = false")
-            appendLine("LOCAL_DNS_ENABLED = false")
-            // 3.4.35 (the user's scan-behavior request): start from the LAST
-            // session's known-good resolvers when a fresh cache exists
-            // ("logs" — the engine skips the full MTU scan for them), else
-            // full-scan all resolvers ("resolvers"). The engine's
-            // BootstrapFromLogs falls back to a full scan by itself when the
-            // cache yields nothing, so a stale/empty cache degrades safely.
-            //
-            // 3.4.37: the Fast switch is real. Fast ON is the behavior above.
-            // Fast OFF forces "resolvers", i.e. a full MTU scan on every
-            // connect — that is what its help text promises, and until now the
-            // flag was stored but never read, so the switch lied.
-            appendLine("STARTUP_MODE = \"${if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"}\"")
-            // The base is filtered against BOTH override sources, so neither a
-            // user line nor a Cotten key can end up defined twice.
-            append(mergeTuningBase(tuningBase, advanced + "\n" + cottenBlock))
-            appendLine()
-            append(advanced)
-            if (cottenBlock.isNotEmpty()) {
-                appendLine()
-                append(cottenBlock)
-            }
-        }
-        val configFile = File(root, "client_config.toml").apply { writeText(toml) }
 
         record("Starting engine: ${MasterDnsConfigs.engineLabelFor(engine)}, domain=${config.domain}, method=${config.method}")
 
@@ -273,6 +221,112 @@ object MasterDnsEngine {
         process = null
         activeId = null
         activeEngine = null
+    }
+
+    // ---- shared paths and the one TOML builder (3.4.61) ----
+
+    /**
+     * The per-config runtime root the engine is given via `--config`.
+     *
+     * Public so a scan-only probe and the cache refresh can write into the same
+     * tree the session uses without re-deriving the layout — the two must agree
+     * or a refreshed cache lands where the next connect never looks.
+     */
+    internal fun configRoot(context: Context, config: MasterDnsConfigs.Config): File {
+        val cotten = config.engine == MasterDnsConfigs.ENGINE_COTTEN
+        return File(context.filesDir, if (cotten) "cottendns/${config.id}" else "masterdns/${config.id}")
+    }
+
+    /** The engine binary for [engine]; Storm is the fallback for every other name. */
+    internal fun binaryFor(context: Context, engine: String): File = File(
+        context.applicationInfo.nativeLibraryDir,
+        if (engine == MasterDnsConfigs.ENGINE_COTTEN) "libcottendns_client.so" else "libstormdns.so",
+    )
+
+    /** A config's logs directory — where the engine writes `resolver_cache_*.log`. */
+    internal fun logsDir(context: Context, config: MasterDnsConfigs.Config): File =
+        File(configRoot(context, config), "logs")
+
+    /**
+     * The exact TOML a session is started with.
+     *
+     * Extracted in 3.4.61 because the resolver Scan button and the background
+     * cache refresh both run the engine in `--scan-only` mode, and a probe that
+     * ran on different tuning than the connect would be a different measurement
+     * wearing the same name. One builder, one behavior.
+     *
+     * [startupMode] is app-owned: "resolvers" for a full scan, "logs" for the
+     * Fast start from a fresh cache. Scan-only ignores it (the engine skips the
+     * startup prompt entirely under that flag), but it is written anyway so the
+     * file stays the same shape everywhere.
+     */
+    internal fun buildConfigToml(
+        context: Context,
+        config: MasterDnsConfigs.Config,
+        key: String,
+        startupMode: String,
+    ): String {
+        // The Cotten block is app-owned: it is rendered from the profile's own
+        // settings, so a stale Advance line naming one of its keys would be a
+        // second definition of the same key — which the engine's TOML parser
+        // rejects outright. Dropping those lines keeps exactly one source of
+        // truth (the editor) and one definition per key.
+        val cotten = config.engine == MasterDnsConfigs.ENGINE_COTTEN
+        val cottenBlock = if (cotten) config.cotten.normalized().tomlBlock(config.domain) else ""
+        val cottenKeys = cottenBlock.lineSequence()
+            .map { it.substringBefore('=').trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .toSet()
+        val advanced = filterReserved(config.advanced).let { text ->
+            if (cottenKeys.isEmpty()) text else text.lineSequence()
+                .filter { it.substringBefore('=').trim() !in cottenKeys }
+                .joinToString("\n")
+        }
+        val tuningBase = runCatching {
+            context.assets.open("masterdns_tuning_base.toml").bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+        return buildString {
+            appendLine("DOMAINS = [\"${config.domain}\"]")
+            appendLine("ENCRYPTION_KEY = ${tomlString(key)}")
+            appendLine("DATA_ENCRYPTION_METHOD = ${config.method}")
+            appendLine("PROTOCOL_TYPE = \"SOCKS5\"")
+            appendLine("LISTEN_IP = \"127.0.0.1\"")
+            appendLine("LISTEN_PORT = $PORT")
+            appendLine("SOCKS5_AUTH = false")
+            appendLine("LOCAL_DNS_ENABLED = false")
+            // 3.4.34: the stock default is "ask" — an interactive prompt a
+            // spawned child answers only by timing out. 3.4.35/3.4.37 made the
+            // Fast switch real through this key; both notes still hold.
+            appendLine("STARTUP_MODE = \"$startupMode\"")
+            // The base is filtered against BOTH override sources, so neither a
+            // user line nor a Cotten key can end up defined twice.
+            append(mergeTuningBase(tuningBase, advanced + "\n" + cottenBlock))
+            appendLine()
+            append(advanced)
+            if (cottenBlock.isNotEmpty()) {
+                appendLine()
+                append(cottenBlock)
+            }
+        }
+    }
+
+    /**
+     * Writes a self-contained engine tree into [dir] and returns its config
+     * path, for `--scan-only`. The resolver list is written verbatim: the scan
+     * must see the same lines the session would.
+     */
+    internal fun writeScanTree(
+        context: Context,
+        dir: File,
+        config: MasterDnsConfigs.Config,
+        key: String,
+        resolversText: String,
+    ): File {
+        dir.mkdirs()
+        File(dir, "client_resolvers.txt").writeText(resolversText)
+        return File(dir, "client_config.toml").apply {
+            writeText(buildConfigToml(context, config, key, startupMode = "resolvers"))
+        }
     }
 
     // ---- TOML helpers ----
