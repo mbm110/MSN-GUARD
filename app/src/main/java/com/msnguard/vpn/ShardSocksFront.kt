@@ -194,6 +194,28 @@ object ShardSocksFront {
     }
 
     /**
+     * 3.4.59: says out loud that a UDP flow cannot be served here.
+     *
+     * Throttled like [reportOversizedUdp]: a browser opens several QUIC flows at
+     * once and every one of them would otherwise write a line, pushing the
+     * user's own connect log out of the ring buffer.
+     */
+    @Volatile private var lastUdpRefusalReport = 0L
+
+    private fun reportUdpRefusal(destination: String, port: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastUdpRefusalReport < UDP_REFUSAL_REPORT_INTERVAL_MS) return
+        lastUdpRefusalReport = now
+        ConnectionLog.record(
+            "$TAG UDP ASSOCIATE $destination:$port refused — this transport carries a TCP stream " +
+                "over DNS queries and has no UDP path to the exit, so the app must fall back to TCP"
+        )
+    }
+
+    /** How often the UDP refusal diagnosis is written. One line per minute. */
+    private const val UDP_REFUSAL_REPORT_INTERVAL_MS = 60_000L
+
+    /**
      * The live udpgw stream, so the DNS channel can answer on it.
      *
      * There is exactly one at a time — tun2socks opens a single CONNECT to
@@ -299,10 +321,22 @@ object ShardSocksFront {
         get() = running.get()
 
     /**
-     * @param socksPort xray's SOCKS listener, i.e. [ShardManager.SOCKS_PORT].
+     * @param socksPort the upstream SOCKS listener — xray's
+     *   [ShardManager.SOCKS_PORT] on the SHARD path, or the DNS engine's own
+     *   listener ([DnsProxyPlan.upstreamPort]) on the 3.4.59 proxy path.
+     * @param listenHost where to publish. Defaults to loopback; the proxy path
+     *   passes the user's LAN/chosen interface so the published port is
+     *   reachable from where they expect it, and a bad host fails the start
+     *   instead of silently binding somewhere else.
+     * @param listenPort where to publish. Defaults to [LISTEN_PORT] so every
+     *   existing caller keeps the old behaviour.
      */
     @Synchronized
-    fun start(socksPort: Int): Boolean {
+    fun start(
+        socksPort: Int,
+        listenHost: String = "127.0.0.1",
+        listenPort: Int = LISTEN_PORT
+    ): Boolean {
         if (running.get()) {
             ConnectionLog.record("$TAG already running")
             return true
@@ -312,12 +346,14 @@ object ShardSocksFront {
         val server = try {
             ServerSocket().apply {
                 reuseAddress = true
-                bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), LISTEN_PORT))
+                bind(InetSocketAddress(InetAddress.getByName(listenHost), listenPort))
             }
         } catch (e: Exception) {
-            ConnectionLog.record("$TAG could not bind 127.0.0.1:$LISTEN_PORT: ${e.message}")
+            ConnectionLog.record("$TAG could not bind $listenHost:$listenPort: ${e.message}")
             return false
         }
+
+        ConnectionLog.record("$TAG publishing SOCKS5 on $listenHost:$listenPort → $socksPort")
 
         serverSocket = server
         connPool = Executors.newCachedThreadPool()
@@ -439,7 +475,15 @@ object ShardSocksFront {
 
             if (command != CMD_CONNECT) {
                 // tun2socks never issues UDP ASSOCIATE itself — it uses udpgw for
-                // UDP — so anything else here is a client we do not serve.
+                // UDP — so on the SHARD path this is a client we do not serve.
+                //
+                // On the 3.4.59 DNS proxy path the caller is an ordinary app, and
+                // an app DOES try UDP ASSOCIATE. Refusing it quietly is what the
+                // release contract forbids ("no silent TCP-only proxy"), so say
+                // so once per session: the DNS transports carry a TCP stream over
+                // DNS queries and have no UDP path to the exit at all, and no
+                // udpgw server sits behind them for the rendezvous to reach.
+                if (command == CMD_UDP_ASSOCIATE) reportUdpRefusal(host, port)
                 replyFailure(output, REP_GENERAL_FAILURE)
                 closeQuietly(client)
                 return

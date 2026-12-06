@@ -1114,6 +1114,15 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         // cheap and the loop exits the instant the listener answers.
         private const val SOCKS_READY_TIMEOUT_MS = 180_000L
         private const val SOCKS_READY_PROBE_MS = 2_000
+
+        /**
+         * 3.4.59: how long the DNS proxy path waits for its published port to
+         * answer a real SOCKS5 greeting. The engine has just started and the
+         * front's accept loop is on a fresh thread, so a few hundred ms of
+         * grace is normal; anything beyond this is a broken session and must
+         * fail rather than show green.
+         */
+        private const val DNS_PROXY_READY_BUDGET_MS = 10_000L
         private const val SOCKS_READY_POLL_MS = 500L
         // The watchdog's liveness probe for the aether SOCKS listener. Short: it
         // runs every 30 s on a live tunnel and only has to distinguish "the
@@ -3747,6 +3756,16 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     error(Strings.t("This MasterDNS config has no encryption key — edit it on the DNS page"))
                 }
 
+                // 3.4.59: PROXY MODE — the engine's own SOCKS5 listener IS the
+                // product. No Builder, no TUN, no tun2socks, nothing routed
+                // device-wide: the same shape the Psiphon and WARP proxy paths
+                // already use, and the same port the user configured. SlipNet
+                // reaches its SOCKS face through the bridge port.
+                if (proxyMode) {
+                    startMasterDnsProxy(config, slipnet, key)
+                    return@execute
+                }
+
                 val address = Tun2SocksManager.selectPrivateAddress()
                 ConnectionLog.record("MasterDNS: creating TUN before the engine starts")
                 val mtu = if (slipnet) {
@@ -3827,11 +3846,137 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 MasterDnsEngine.lastEngineLines().forEach {
                     ConnectionLog.record("MasterDNS: $it")
                 }
+                // The proxy path may have published its front before the failure;
+                // a front left behind holds the user's port and every reconnect
+                // then fails to bind. Idempotent, so harmless on the VPN path.
+                ShardSocksFront.stop()
                 MasterDnsEngine.stop()
                 SlipNetEngine.stop()
                 failAndStop(e.message ?: "MasterDNS start failed")
             }
         }
+    }
+
+    /**
+     * 3.4.59: MasterDNS, StormDNS, CottenDNS and the eight SlipNet modes in
+     * PROXY MODE.
+     *
+     * Nothing here touches the device: no [Builder], no TUN address, no
+     * tun2socks, no mapdns. The engine starts exactly as it does on the VPN
+     * path — same config, same key, same port — and its SOCKS5 listener is
+     * republished on the user's chosen bind host and port, which is the one and
+     * only thing this mode promises.
+     *
+     * The front is [ShardSocksFront] rather than a bare TCP forwarder because
+     * apps answer a published SOCKS port with UDP ASSOCIATE (QUIC, calls) and a
+     * forwarder cannot carry that. The front's udpgw translation now runs on
+     * this path too; whether a flow gets real UDP depends on the tunnel exit
+     * exposing udpgw, which the DNS servers do not (see the report for 3.4.59).
+     */
+    private fun startMasterDnsProxy(config: MasterDnsConfigs.Config, slipnet: Boolean, key: String) {
+        val host = CoreConfig.proxyBindHost(this)
+        val port = CoreConfig.proxyListenPort(this)
+        val upstream = DnsProxyPlan.upstreamPort(slipnet)
+        TunnelStatus.isProxyMode = true
+        TunnelStatus.isNativeTunMode = false
+        // Never a VPN session: a stale true here would arm the kill switch over a
+        // device that never had a TUN, and the notification would claim routing.
+        vpnModeActive.set(false)
+        ConnectionLog.record(
+            "MasterDNS proxy: ${MasterDnsConfigs.engineLabel(config)} — publishing SOCKS on $host:$port " +
+                "from the engine's listener on 127.0.0.1:$upstream"
+        )
+
+        sendStatus(
+            STATUS_CONNECTING,
+            Strings.tf("Starting the %s engine…", MasterDnsConfigs.engineLabel(config)),
+            20
+        )
+        // Stated at connect, not only when a flow is refused: this proxy is TCP,
+        // and saying so up front is the difference between an honest proxy and a
+        // silent one that appears to break QUIC and calls.
+        ConnectionLog.record(
+            "MasterDNS proxy: this transport carries TCP over DNS — UDP ASSOCIATE is refused " +
+                "(QUIC/calls fall back to TCP)"
+        )
+        if (slipnet) {
+            if (!SlipNetEngine.start(this, config)) {
+                error(SlipNetEngine.lastError().ifBlank { "SlipNet engine failed to start" })
+            }
+        } else {
+            MasterDnsEngine.start(this, config, key)
+        }
+        publishProgress(50)
+
+        if (!ShardSocksFront.start(upstream, host, port)) {
+            error("Could not publish the SOCKS proxy on $host:$port")
+        }
+        // Both the outbound-IP check and the watchdog read this: the published
+        // port is the session's SOCKS face in proxy mode, not the engine's.
+        activeSocksPort = port
+        socksListenerPortForWatchdog = port
+        publishProgress(70)
+
+        // Reuses an existing string on purpose: this release adds no keys, so
+        // the four-language tables and their count pins stay untouched.
+        sendStatus(STATUS_CONNECTING, Strings.t("Verifying…"), 80)
+        if (!awaitSocksHandshake(host, port)) {
+            error("The SOCKS proxy on $host:$port did not answer")
+        }
+
+        currentVpnIp = ""
+        connected.set(true)
+        sendStatus(STATUS_CONNECTED, Strings.tf("MasterDNS connected via %s", config.domain))
+        ConnectionLog.record(
+            "MasterDNS proxy: connected — SOCKS on $host:$port → " +
+                "${MasterDnsConfigs.engineLabel(config)} on $upstream"
+        )
+        repostNotification()
+        startMasterDnsTrafficPolling()
+        startWatchdog()
+    }
+
+    /**
+     * Proves the published port speaks SOCKS5 before the UI says Connected.
+     *
+     * A bare TCP accept is not enough: a listener that accepts and then stalls
+     * (or answers HTTP) would show a green tunnel and fail every app. The probe
+     * sends the real greeting and needs the real reply — the same thing every
+     * client does as its first two bytes. Retried for a short budget because the
+     * front starts its accept loop on a fresh thread.
+     */
+    private fun awaitSocksHandshake(host: String, port: Int): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + DNS_PROXY_READY_BUDGET_MS
+        val greeting = DnsProxyPlan.greeting()
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (stopRequested.get() || userInitiatedStop.get()) return false
+            try {
+                java.net.Socket().use { probe ->
+                    probe.connect(java.net.InetSocketAddress(host, port), SOCKS_READY_PROBE_MS)
+                    probe.soTimeout = SOCKS_READY_PROBE_MS
+                    probe.getOutputStream().write(greeting)
+                    probe.getOutputStream().flush()
+                    val input = probe.getInputStream()
+                    val reply = ByteArray(2)
+                    var read = 0
+                    while (read < reply.size) {
+                        val n = input.read(reply, read, reply.size - read)
+                        if (n < 0) break
+                        read += n
+                    }
+                    if (DnsProxyPlan.accepted(reply, read)) return true
+                }
+            } catch (_: Exception) {
+                // Not up yet, or refused mid-handshake: sleep and retry.
+            }
+            try {
+                Thread.sleep(100)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+        ConnectionLog.record("MasterDNS proxy: no SOCKS5 answer on $host:$port within ${DNS_PROXY_READY_BUDGET_MS}ms")
+        return false
     }
 
     /**
@@ -4461,6 +4606,17 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             // circuit it holds is dead, so tor's own liveness is not enough here.
             // Checked last so a plainer cause is reported in preference to this.
             if (chainMode && !NativeCore.isRunning()) return "the WARP leg carrying Tor stopped"
+            return null
+        }
+        // 3.4.59: a DNS transport in proxy mode has no core, no TUN and no
+        // tun2socks — the engine process and the published front are the whole
+        // data path. Without this branch the generic core check below sees no
+        // NativeCore, calls a healthy listener dead, and auto-reconnect loops.
+        if (proxyMode && currentProtocol.contains("MASTERDNS")) {
+            if (!MasterDnsEngine.isRunning && !SlipNetEngine.isRunning) {
+                return "the DNS engine exited"
+            }
+            if (!ShardSocksFront.isRunning) return "the SOCKS front-end stopped"
             return null
         }
         // A core-backed SOCKS session (MASQUE/WireGuard/WoW in proxy mode) has no Go
@@ -5520,20 +5676,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             return
         }
 
-        // MASTERDNS is refused in proxy mode for the same reason as Tor: what
-        // tun2socks would talk to is the Go engine's own SOCKS listener, whose
-        // UDP ASSOCIATE only relays DNS (port 53) — a general SOCKS proxy needs
-        // UDP for QUIC and calls, and the front that would translate it
-        // (ShardSocksFront's udpgw) exists only on the VPN path. The whole
-        // device through the tunnel is the transport's contract.
-        if (proxyMode && currentProtocol.contains("MASTERDNS")) {
-            connected.set(false)
-            failAndStop(
-                Strings.t("MasterDNS runs as a VPN, not a SOCKS proxy — set Tunnel type back to ") +
-                    "VPN"
-            )
-            return
-        }
+        // 3.4.59: MASTERDNS is no longer refused in proxy mode — see
+        // startMasterDnsProxy(); the whole MASTERDNS family publishes a real
+        // SOCKS proxy there instead of taking the whole device.
 
         // PSIPHON-OVER-WARP must be tested before the plain PSIPHON branch: its
         // protocol name contains "PSIPHON" too, so the order of these checks is
@@ -6391,6 +6536,10 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         }
 
         if (currentProtocol.contains("MASTERDNS")) {
+            // 3.4.59: in proxy mode the published front holds the user's port;
+            // stopping it first means a reconnect can bind again immediately,
+            // and the UDP relay threads die with it. Idempotent on the VPN path.
+            ShardSocksFront.stop()
             // The Go child process dies here — the EXIT-STOP rule: after
             // disconnect nothing of this transport may keep running, and the
             // engine's background resolver health loop is exactly the kind of

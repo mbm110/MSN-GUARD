@@ -928,7 +928,6 @@ internal object RussianStrings {
         "Enter the encryption key" to "Введите ключ шифрования",
         "Method must be 0 to 5" to "Метод должен быть от 0 до 5",
         "Encryption key" to "Ключ шифрования",
-        "MasterDNS runs as a VPN, not a SOCKS proxy — set Tunnel type back to " to "MasterDNS работает как VPN, а не SOCKS-прокси — верните тип туннеля на ",
         "No MasterDNS config selected — add one on the DNS page" to "Не выбрана конфигурация MasterDNS — добавьте её на странице DNS",
         "Starting the MasterDNS engine…" to "Запуск движка MasterDNS…",
         "This MasterDNS config has no encryption key — edit it on the DNS page" to "У этой конфигурации MasterDNS нет ключа шифрования — отредактируйте её на странице DNS",

@@ -1027,7 +1027,6 @@ object Strings {
         "Enter the encryption key" to Triple("Enter the encryption key", "کلید رمزنگاری را وارد کن", "请输入加密密钥"),
         "Method must be 0 to 5" to Triple("Method must be 0 to 5", "متد باید بین ۰ تا ۵ باشد", "方法必须是 0 到 5"),
         "Encryption key" to Triple("Encryption key", "کلید رمزنگاری", "加密密钥"),
-        "MasterDNS runs as a VPN, not a SOCKS proxy — set Tunnel type back to " to Triple("MasterDNS runs as a VPN, not a SOCKS proxy — set Tunnel type back to ", "‏MasterDNS به‌صورت VPN کار می‌کند نه پروکسی SOCKS — نوع تونل را برگردان به ", "MasterDNS 以 VPN 方式运行，不是 SOCKS 代理——请把隧道类型改回 "),
         "No MasterDNS config selected — add one on the DNS page" to Triple("No MasterDNS config selected — add one on the DNS page", "کانفیگ MasterDNS انتخاب نشده — در صفحهٔ DNS یکی اضافه کن", "未选择 MasterDNS 配置——在 DNS 页面添加一个"),
         "Starting the MasterDNS engine…" to Triple("Starting the MasterDNS engine…", "در حال روشن کردن موتور MasterDNS…", "正在启动 MasterDNS 引擎…"),
         "This MasterDNS config has no encryption key — edit it on the DNS page" to Triple("This MasterDNS config has no encryption key — edit it on the DNS page", "این کانفیگ MasterDNS کلید رمزنگاری ندارد — در صفحهٔ DNS ویرایشش کن", "此 MasterDNS 配置没有加密密钥——在 DNS 页面编辑它"),
