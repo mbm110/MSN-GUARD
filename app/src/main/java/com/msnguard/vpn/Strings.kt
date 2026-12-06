@@ -1013,7 +1013,7 @@ object Strings {
         "No configs found" to Triple("No configs found", "کانفیگی پیدا نشد", "未找到配置"),
         "No MasterDNS configs yet — add your server's domain and key" to Triple("No MasterDNS configs yet — add your server's domain and key", "هنوز کانفیگ MasterDNS نداری — دامنه و کلید سرورت را اضافه کن", "还没有 MasterDNS 配置——添加你服务器的域名和密钥"),
         "No resolvers found in the file" to Triple("No resolvers found in the file", "ریزالوری در فایل پیدا نشد", "文件中未找到解析器"),
-        "Not a MasterDNS share link" to Triple("Not a MasterDNS share link", "این یک لینک اشتراک MasterDNS نیست", "这不是 MasterDNS 分享链接"),
+        "No share link found" to Triple("No share link found", "لینک اشتراکی پیدا نشد", "未找到分享链接"),
         "Paste a share link" to Triple("Paste a share link", "چسباندن لینک اشتراک", "粘贴分享链接"),
         "Share link copied" to Triple("Share link copied", "لینک اشتراک کپی شد", "分享链接已复制"),
         "This config has no encryption key to share" to Triple("This config has no encryption key to share", "این کانفیگ کلید رمزنگاری برای اشتراک ندارد", "此配置没有可分享的加密密钥"),

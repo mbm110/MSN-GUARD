@@ -1182,8 +1182,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 567", GRADLE)
-        self.assertIn('versionName = "3.4.59"', GRADLE)
+        self.assertIn("versionCode = 568", GRADLE)
+        self.assertIn('versionName = "3.4.60"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

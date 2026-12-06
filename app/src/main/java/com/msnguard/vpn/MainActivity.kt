@@ -1949,6 +1949,10 @@ class MainActivity : Activity() {
             ) {
                 resolveExitCountry(coreExitIp)
             }
+            // 3.4.60: the one-time DNS introduction. Posted, not called inline:
+            // the page was just added to the root and the dialog must attach to
+            // a laid-out window, not race the current layout pass.
+            masterDnsPage?.post { maybeShowDnsIntroPopup() }
         } else {
             masterDnsPage?.visibility = View.GONE
         }
@@ -5550,7 +5554,7 @@ class MainActivity : Activity() {
             toastShort(reason)
         }
         if (!result.found) {
-            toastShort(Strings.t("Not a MasterDNS share link"))
+            toastShort(Strings.t("No share link found"))
             return
         }
         if (result.added > 0) {
@@ -10247,7 +10251,13 @@ class MainActivity : Activity() {
     // install by definition and shows it again. The ✕ at the top closes
     // the popup with exactly the «بعداً» behavior.
     // ─────────────────────────────────────────────────────────────────
+    @Suppress("UNREACHABLE_CODE")
     private fun maybeShowCoffeePopup() {
+        // 2026-12-06: the coffee popup is switched OFF for now. The function,
+        // showCoffeePopup(), the arm/dismiss helpers, both state keys, the
+        // strings and the «یک فنجان قهوه ☕» settings row all stay exactly as
+        // they are — deleting this one return brings the popup back.
+        return
         val lang = AppLanguage.current()
         if (lang != "en" && lang != "fa") return  // only English or Persian
         val prefs = preferences()
@@ -10409,6 +10419,146 @@ class MainActivity : Activity() {
             .putInt(COFFEE_POPUP_STATE, COFFEE_POPUP_LATER)
             .putLong(COFFEE_POPUP_DUE_AT, System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000)
             .apply()
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // 3.4.60: the DNS introduction popup.
+    //
+    // Shown once per install — the first time the DNS page is opened — and
+    // never again after «خواندم و متوجه شدم». The flag simply not existing is
+    // what makes an upgrading device and a fresh install behave the same, so
+    // there is nothing to migrate and nothing to seed.
+    //
+    // Persian and right-to-left in EVERY app language, by contract: the copy
+    // below is a literal, not a Strings table entry, so no locale can
+    // translate it and no translation row can drift. Every view that carries
+    // text says RTL out loud rather than inheriting it, because the app's own
+    // LTR/English direction must not leak into this dialog.
+    // ─────────────────────────────────────────────────────────────────
+    private fun maybeShowDnsIntroPopup() {
+        if (preferences().getBoolean(DNS_INTRO_POPUP_SEEN, false)) return
+        showDnsIntroPopup()
+    }
+
+    private fun showDnsIntroPopup() {
+        val dialog = Dialog(this).apply { requestWindowFeature(Window.FEATURE_NO_TITLE) }
+        dialog.setCancelable(true)
+        dialog.setCanceledOnTouchOutside(false)
+
+        // The card: same family as the coffee popup — rounded 28dp on SURFACE,
+        // ✕ on its head, and pinned RTL no matter what the app language is.
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(10), dp(24), dp(24))
+            background = roundedBackground(SURFACE, 28, SURFACE)
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+
+        // The ✕ head row — same behavior as «بعدا می‌خوانم»: dismiss and do NOT
+        // set the flag, so the next visit to the DNS page shows it again.
+        val headRow = LinearLayout(this).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        val closeX = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(MUTED)
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(12), dp(12), dp(12), dp(4))
+        }
+        closeX.setOnClickListener { dialog.dismiss() }
+        headRow.addView(closeX)
+        card.addView(headRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+
+        card.addView(label("📡 اتصال با DNS", 22f, INK, TypefaceStyle.MEDIUM).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+            textDirection = View.TEXT_DIRECTION_RTL
+        })
+
+        // The body, exactly as the author wrote it: the blank line between the
+        // two paragraphs is part of the copy, not spacing.
+        val body =
+            "دوستان،\n" +
+                "روش‌های اتصال مبتنی بر DNS که در این بخش فراهم شده‌اند، تنها برای زمانی هستند که اینترنت ملی می‌شود و دسترسی به اینترنت بین‌الملل قطع می‌گردد.🌐⛔\n" +
+                "\n" +
+                "در آن شرایط، از آنجا که همهٔ اتصالات بین‌الملل قطع است، اتصال تنها با کمک DNS امکان‌پذیر است؛ بنابراین سرعت آن‌ها قطعاً پایین است و نباید انتظار سرعت بالا داشته باشید. 🐢\n" +
+                "برای اتصال به یک کانفیگ نیاز دارید؛ یک کانفیگ اختصاصی MSN-GUARD در این بخش قرار داده شده است. ✅\n" +
+                "توجه داشته باشید که برای برقراری اتصال، ابتدا باید اسکن ریزالور انجام شود که زمان‌بر است؛ لطفاً چند دقیقه صبر کنید. ⏳\n" +
+                "برای سرعت بهتر، به‌جای VPN از قابلیت SOCKS استفاده کنید؛ کافی است در تنظیمات، نوع تونل را روی SOCKS بگذارید. ⚡\n"
+
+        val message = label(body, 13.5f, INK).apply {
+            setLineSpacing(dp(3).toFloat(), 1f)
+            typeface = faceFor("fa")
+            textDirection = View.TEXT_DIRECTION_RTL
+            gravity = Gravity.RIGHT
+        }
+        card.addView(message, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) })
+
+        // Two ring buttons in the Foxy action family, the exact colors the
+        // coffee popup already uses: the green of «یه قهوه مهمونم کن» for the
+        // acknowledgment, the red of «دیگه نشون نده» for «بعدا می‌خوانم».
+        val buttonsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(0), dp(18), dp(0), dp(0))
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        val okBtn = foxyActionButton("خواندم و متوجه شدم", true).apply {
+            setTextColor(foxyC(0xFF27C93F, 0xFF0A7340))
+            background = roundedBackground(Color.TRANSPARENT, 10, foxyC(0xFF27C93F, 0xFF17A05E), 2)
+        }
+        okBtn.setOnClickListener {
+            preferences().edit().putBoolean(DNS_INTRO_POPUP_SEEN, true).apply()
+            dialog.dismiss()
+        }
+        val laterBtn = foxyActionButton("بعدا می‌خوانم", true).apply {
+            setTextColor(foxyC(0xFFFF5F56, 0xFFDC2626))
+            background = roundedBackground(Color.TRANSPARENT, 10, foxyC(0xFFFF5F56, 0xFFDC2626), 2)
+        }
+        laterBtn.setOnClickListener { dialog.dismiss() }
+        // Child #1 sits at the START edge, which this RTL row puts on the
+        // right — «خواندم و متوجه شدم» first, then «بعدا می‌خوانم», exactly the
+        // order the specification names.
+        listOf(okBtn, laterBtn).forEachIndexed { i, btn ->
+            buttonsRow.addView(btn, LinearLayout.LayoutParams(
+                0, dp(44), if (i == 0) 1.15f else 1f,
+            ).apply { marginStart = if (i == 0) 0 else dp(8) })
+        }
+        card.addView(buttonsRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+
+        // Long Persian copy → the card scrolls; same pattern as the coffee
+        // popup so a short screen never cuts a paragraph.
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        scroll.addView(card, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        dialog.setContentView(FrameLayout(this).apply {
+            setPadding(dp(16), 0, dp(16), dp(16))
+            addView(scroll, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+        })
+        dialog.show()
+        dialog.window?.apply {
+            mirrorDialog(dialog)
+            // mirrorDialog follows the app language; this dialog is RTL even
+            // when the language is English, so the window is corrected here.
+            decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.62f)
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.BOTTOM)
+        }
     }
 
     private fun chooseEgressRegion(after: (() -> Unit)? = null) {
@@ -15898,6 +16048,14 @@ class MainActivity : Activity() {
         // timestamp; NEVER is permanent until the app data is cleared.
         const val COFFEE_POPUP_STATE = "coffee_popup_state"
         const val COFFEE_POPUP_DUE_AT = "coffee_popup_due_at"
+
+        /**
+         * 3.4.60: one-shot flag for the DNS introduction popup. A NEW key on
+         * purpose — absent means "not shown yet", so an upgraded install and a
+         * fresh one both see it once, and it is entirely independent of the
+         * coffee popup's state.
+         */
+        const val DNS_INTRO_POPUP_SEEN = "dns_intro_popup_seen"
         const val COFFEE_POPUP_UNDECIDED = 0
         const val COFFEE_POPUP_LATER = 1
         const val COFFEE_POPUP_NEVER = 2

@@ -914,7 +914,7 @@ internal object RussianStrings {
         "No configs found" to "Конфигурации не найдены",
         "No MasterDNS configs yet — add your server's domain and key" to "Конфигураций MasterDNS пока нет — добавьте домен и ключ вашего сервера",
         "No resolvers found in the file" to "В файле не найдено резолверов",
-        "Not a MasterDNS share link" to "Это не ссылка MasterDNS",
+        "No share link found" to "Ссылка не найдена",
         "Paste a share link" to "Вставить ссылку",
         "Share link copied" to "Ссылка скопирована",
         "This config has no encryption key to share" to "У этой конфигурации нет ключа для отправки",
