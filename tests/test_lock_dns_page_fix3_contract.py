@@ -400,8 +400,9 @@ class DnsPolishFix4(unittest.TestCase):
         # Material default and disappear into the track.
         self.assertIn("trackTintList = dnsStates(", block)
         self.assertIn("thumbTintList = dnsStates(", block)
-        # ON state keeps the section's active colour.
-        self.assertIn("palette.primary,", block)
+        # ON state is the measured PingNG pair (3.4.55), not the old mint.
+        self.assertIn("DnsControlStyle.SWITCH_TRACK_ON", block)
+        self.assertIn("DnsControlStyle.SWITCH_THUMB_ON", block)
 
     def test_dns_captions_use_the_lifted_ramp(self):
         self.assertIn(

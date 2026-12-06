@@ -4085,25 +4085,28 @@ class MainActivity : Activity() {
             )
 
         /**
-         * The DNS section's one switch style, after SlipNet's.
+         * The DNS section's one switch style, after PingNG's.
          *
-         * A bare MaterialSwitch renders its OFF track in a near-black Material
-         * default, which on this canvas is a smudge rather than a control. Here
-         * the OFF track is a visibly grey fill, the thumb stays lighter than
-         * that track in both states, and the switch sits inside a real outline
-         * ring so the control has an edge even at a glance. ON keeps the
-         * section's active colour untouched.
+         * PingNG draws a plain Material 3 `Switch` at `Modifier.scale(0.8f)`,
+         * which leaves the layout box alone and shrinks the control inside it;
+         * `scaleX`/`scaleY` here are the same thing in View terms. The state
+         * colours are the values measured off PingNG's own switches: an ON
+         * track that matches the segmented button's fill with a dark thumb, and
+         * the platform's Material 3 OFF pair. The outline ring around the track
+         * is this app's own and stays.
          */
         fun dnsSwitch(checked: Boolean): com.google.android.material.materialswitch.MaterialSwitch =
             com.google.android.material.materialswitch.MaterialSwitch(this).apply {
                 isChecked = checked
+                scaleX = DnsControlStyle.SWITCH_SCALE
+                scaleY = DnsControlStyle.SWITCH_SCALE
                 thumbTintList = dnsStates(
-                    palette.primaryContainer,
-                    Sculpt.blend(palette.surface, MUTED, 0.72f),
+                    DnsControlStyle.SWITCH_THUMB_ON,
+                    DnsControlStyle.SWITCH_THUMB_OFF,
                 )
                 trackTintList = dnsStates(
-                    palette.primary,
-                    Sculpt.blend(palette.canvas, MUTED, 0.30f),
+                    DnsControlStyle.SWITCH_TRACK_ON,
+                    DnsControlStyle.SWITCH_TRACK_OFF,
                 )
                 // The real track outline: MaterialSwitch ships a track-decoration
                 // drawable for exactly this, so the OFF ring is a stroke around
@@ -4281,14 +4284,17 @@ class MainActivity : Activity() {
             var sel = selectedIndex
             val buttons = ArrayList<TextView>()
             val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val radius = DnsControlStyle.BUTTON_CORNER_DP
             fun paint() {
                 buttons.forEachIndexed { i, b ->
                     val active = i == sel
-                    b.background = roundedBackground(
-                        if (active) palette.primary else SURFACE_VARIANT, 16,
-                        if (active) palette.primary else SURFACE_VARIANT,
-                    )
-                    b.setTextColor(if (active) Color.WHITE else INK)
+                    val fill = if (active) DnsControlStyle.SELECTED_BACKGROUND else SURFACE_VARIANT
+                    b.background = roundedBackground(fill, radius, fill)
+                    b.setTextColor(if (active) DnsControlStyle.SELECTED_TEXT else INK)
+                    // Re-register the focus ring with this row's own fill and
+                    // radius: the shared button helper stamped a 16dp rectangle
+                    // at creation, and a focused pill must not fall back to it.
+                    b.highlightOnFocus(radius, fill, fill)
                 }
             }
             labels.forEachIndexed { i, name ->
@@ -4299,8 +4305,19 @@ class MainActivity : Activity() {
                         onPick(i)
                     }
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply {
-                        if (i > 0) marginStart = dp(6)
+                    // PingNG's plain Material 3 button: a 13sp label with 24dp
+                    // horizontal padding inside a 40dp pill. The shared helper
+                    // keeps sizing the rest of the app, so the DNS overrides
+                    // live here instead of in it.
+                    textSize = DnsControlStyle.BUTTON_TEXT_SP
+                    setPadding(
+                        dp(DnsControlStyle.BUTTON_H_PADDING_DP),
+                        dp(DnsControlStyle.BUTTON_V_PADDING_DP),
+                        dp(DnsControlStyle.BUTTON_H_PADDING_DP),
+                        dp(DnsControlStyle.BUTTON_V_PADDING_DP),
+                    )
+                    layoutParams = LinearLayout.LayoutParams(0, dp(DnsControlStyle.BUTTON_HEIGHT_DP), 1f).apply {
+                        if (i > 0) marginStart = dp(DnsControlStyle.BUTTON_GAP_DP)
                     }
                 }
                 buttons.add(b)
