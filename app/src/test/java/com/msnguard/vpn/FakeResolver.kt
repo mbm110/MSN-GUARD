@@ -33,7 +33,9 @@ internal class FakeResolver(
         synchronized(queries) { queries.add("$name/$qtype" + if (hasEdns) "/edns" else "") }
         if (!alive) return null
 
-        val parentName = labels.drop(1).joinToString(".")
+        // The NS query is FOR the parent zone (example.com), so the name
+        // server it names lives IN that zone: ns1.<zone>.
+        val zoneName = labels.joinToString(".")
         var rcode = 0
         var answers = ByteArray(0)
         var authority = ByteArray(0)
@@ -55,15 +57,16 @@ internal class FakeResolver(
                 if (!ns) {
                     rcode = 5 // REFUSED
                 } else {
-                    authority = rr(name, QTYPE_NS, nameWire("ns1.$parentName"))
+                    authority = rr(name, QTYPE_NS, nameWire("ns1.$zoneName"))
                     nsCount = 1
                 }
             qtype == QTYPE_TXT -> {
-                // The tunnel-realism probe: a long name whose every label is
-                // base32 (the short remainder label comes first).
-                val payloadLabels = labels.dropLast(2)
+                // The tunnel-realism probe is the long name that ends in the
+                // tunnel domain ("t.example.com" is THREE labels) and whose
+                // labels before it are all base32.
+                val payloadLabels = labels.dropLast(3)
                 val longBase32 = name.length > 100 && payloadLabels.isNotEmpty() &&
-                    payloadLabels.all { l -> l.all { it in 'A'..'Z' || it in '2'..'7' } }
+                    payloadLabels.all { l -> l.isNotEmpty() && l.all { it in 'A'..'Z' || it in '2'..'7' } }
                 if (longBase32 && !realism) return null
                 if (!longBase32 && !txt) return null
                 answers = rr(name, QTYPE_TXT, byteArrayOf(5) + "hello".toByteArray())

@@ -86,10 +86,11 @@ class SlipNetResolverScanTest {
         val r = FakeResolver()
         assertTrue(checks(r).tunnelRealism)
         val probe = r.queries.first { it.endsWith("/16") && it.length > 120 }
-        val first = probe.substringBefore("/16")
-        val labels = first.split(".").dropLast(2) // without the tunnel domain
-        assertTrue(labels.isNotEmpty())
-        assertTrue(labels.all { it.length <= 57 && it.all { ch -> ch in 'A'..'Z' || ch in '2'..'7' } })
+        val name = probe.substringBefore("/16")
+        // "t.example.com" is three labels; everything before it is the payload.
+        val payload = name.removeSuffix(".$domain").split(".")
+        assertEquals(listOf(37, 57, 57, 57), payload.map { it.length })
+        assertTrue(payload.all { label -> label.all { ch -> ch in 'A'..'Z' || ch in '2'..'7' } })
         assertFalse(checks(FakeResolver(realism = false)).tunnelRealism)
     }
 
@@ -208,8 +209,9 @@ class SlipNetResolverScanTest {
 
     @Test
     fun parent_domain_drops_the_first_label_and_keeps_a_two_label_name() {
+        // SlipNet's getParentDomain drops exactly ONE label, whatever the depth.
         assertEquals("example.com", SlipNetResolverScan.parentDomain("t.example.com"))
-        assertEquals("example.com", SlipNetResolverScan.parentDomain("a.b.example.com"))
+        assertEquals("b.example.com", SlipNetResolverScan.parentDomain("a.b.example.com"))
         assertEquals("example.com", SlipNetResolverScan.parentDomain("example.com"))
     }
 
