@@ -568,7 +568,11 @@ object SlipNetResolverScan {
             }
         }
         if (cancelled()) completed = false
-        return Outcome(healthy.toList(), total, aliveCount.get(), completed)
+        // The threads finish in network order; the list the user gets keeps
+        // the order the resolvers were probed in (and so the order of the list
+        // they were scanned from).
+        val probeOrder = targets.map { it.token }
+        return Outcome(healthy.sortedBy { probeOrder.indexOf(it) }, total, aliveCount.get(), completed)
     }
 
     /** Runs [block] with a fixed pool of [size] threads and waits for every task. */

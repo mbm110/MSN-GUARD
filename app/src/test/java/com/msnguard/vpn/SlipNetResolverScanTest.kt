@@ -169,6 +169,17 @@ class SlipNetResolverScanTest {
     }
 
     @Test
+    fun the_healthy_list_keeps_the_input_order_whatever_order_the_threads_finish_in() {
+        // Eight healthy resolvers over a 20-thread pool finish in network order;
+        // the outcome must still read like the list that was scanned.
+        val resolvers = (1..8).map { "192.0.2.$it" to FakeResolver() }
+        repeat(5) {
+            val out = scanOf(*resolvers.toTypedArray())
+            assertEquals((1..8).map { "192.0.2.$it" }, out.healthy)
+        }
+    }
+
+    @Test
     fun a_dead_resolver_is_never_asked_the_six_checks() {
         val dead = FakeResolver(alive = false)
         val out = scanOf("192.0.2.1" to dead, "192.0.2.2" to FakeResolver())

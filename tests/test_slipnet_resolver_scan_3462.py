@@ -322,6 +322,7 @@ class UnitTestsExist(unittest.TestCase):
                      "tunnel_realism_is_a_long_base32_txt_query_in_57_char_labels",
                      "edns_is_probed_at_512_900_and_1232", "nxdomain_is_correct_only_without_hijacking",
                      "only_the_six_of_six_resolvers_are_reported_healthy",
+                     "the_healthy_list_keeps_the_input_order_whatever_order_the_threads_finish_in",
                      "a_dead_resolver_is_never_asked_the_six_checks", "a_cancelled_scan_stops_and_says_so"):
             self.assertIn(f"fun {case}(", KTEST, case)
 
