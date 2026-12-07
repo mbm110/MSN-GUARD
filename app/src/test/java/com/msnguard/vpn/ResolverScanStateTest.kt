@@ -118,6 +118,31 @@ class ResolverScanStateTest {
         }
     }
 
+    @Test
+    fun only_an_ip_literal_has_an_identity() {
+        // A CIDR, a host name and a short form the platform parser would read
+        // as an address are not resolvers. They are known by their text, so
+        // the engine's own report of them still matches the list.
+        for (odd in listOf("10.0.0.0/8", "dns.example.com", "1.2.3", "01.2.3.4", "256.1.1.1", "2001:db8::1")) {
+            assertNull(odd, ResolverScanState.identity(odd))
+        }
+    }
+
+    @Test
+    fun every_well_formed_ipv6_spelling_between_brackets_has_an_identity() {
+        assertEquals("[::1]:53", ResolverScanState.identity("[::1]"))
+        assertEquals("[2001:db8::]:53", ResolverScanState.identity("[2001:db8::]"))
+        assertEquals("[fe80::1%wlan0]:53", ResolverScanState.identity("[fe80::1%wlan0]"))
+        assertEquals("[2001:db8::1]:853", ResolverScanState.identity("[2001:DB8::1]:853"))
+    }
+
+    @Test
+    fun a_malformed_ipv6_between_brackets_has_no_identity() {
+        for (bad in listOf("[:::1]", "[12345::1]", "[gggg::1]", "[1::2::3]", "[1:2:3:4:5:6:7:8:9]", "[abc]")) {
+            assertNull(bad, ResolverScanState.identity(bad))
+        }
+    }
+
     // ---- remaining = whole list − scanned --------------------------------
 
     private val list = listOf("8.8.8.8", "1.1.1.1:53", "9.9.9.9", "208.67.222.222:53", "4.2.2.2")

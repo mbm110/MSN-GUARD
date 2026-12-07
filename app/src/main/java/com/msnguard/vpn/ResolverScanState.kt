@@ -32,6 +32,11 @@ object ResolverScanState {
      * and `8.8.8.8:53` are the same key, and so are `[2001:db8::1]:53` and
      * `[2001:DB8::1]`.
      *
+     * Only an IP *literal* has an identity. A host name, a CIDR (`10.0.0.0/8`)
+     * or any other line gets null and is known by its text instead ([key]) —
+     * giving such a line a made-up identity would make the engine's own report
+     * of it fail to match, and a Resume would hand it to the engine forever.
+     *
      * No name lookup: this only reshapes text, so it is safe on any thread and
      * never blocks on a network that may be the very thing being diagnosed.
      */
@@ -42,7 +47,7 @@ object ResolverScanState {
             val close = t.indexOf(']')
             if (close < 0) return null
             val host = t.substring(1, close)
-            if (host.isEmpty()) return null
+            if (!isIpv6Literal(host)) return null
             val rest = t.substring(close + 1)
             val port = when {
                 rest.isEmpty() -> DEFAULT_PORT
@@ -55,15 +60,56 @@ object ResolverScanState {
         }
         val first = t.indexOf(':')
         if (first < 0) {
-            if (t.any { it.isWhitespace() }) return null
+            if (!isIpv4Literal(t)) return null
             return "${t.lowercase(Locale.ROOT)}:$DEFAULT_PORT"
         }
         // More than one colon is a bare IPv6, which is only valid bracketed.
         if (t.indexOf(':', first + 1) >= 0) return null
         val host = t.substring(0, first)
         val port = t.substring(first + 1).toIntOrNull() ?: return null
-        if (host.isEmpty() || port !in 1..65535) return null
+        if (!isIpv4Literal(host) || port !in 1..65535) return null
         return "${host.lowercase(Locale.ROOT)}:$port"
+    }
+
+    /** Dotted quad, four decimal octets of 0–255, each written without a leading zero. */
+    private fun isIpv4Literal(text: String): Boolean {
+        val parts = text.split('.')
+        if (parts.size != 4) return false
+        for (part in parts) {
+            if (part.isEmpty() || part.length > 3 || part.any { it !in '0'..'9' }) return false
+            if (part.length > 1 && part[0] == '0') return false
+            if (part.toInt() > 255) return false
+        }
+        return true
+    }
+
+    /**
+     * An IPv6 address as written between brackets: only hex digits, colons
+     * and at most one `%zone`, with `::` standing for the zero groups at most
+     * once.
+     *
+     * Checked by shape on purpose. The platform parser accepts more than an
+     * address (it resolves a host name, and reads `1.2.3` as `1.2.0.3`), and a
+     * lookup is the last thing a scan that diagnoses the network should do.
+     */
+    private fun isIpv6Literal(text: String): Boolean {
+        if (text.isEmpty() || text.indexOf(':') < 0) return false
+        val address = if (text.indexOf('%') >= 0) text.substring(0, text.indexOf('%')) else text
+        if (address.isEmpty() || address == "::" || address.contains(":::")) return false
+        val doubled = address.split("::", limit = 2)
+        if (doubled.size == 2 && doubled[1].contains("::")) return false
+        var groups = 0
+        for (side in doubled) {
+            if (side.isEmpty()) continue
+            for (group in side.split(':')) {
+                if (group.isEmpty() || group.length > 4 ||
+                    group.any { it.lowercaseChar() !in '0'..'9' && it.lowercaseChar() !in 'a'..'f' }
+                ) return false
+                groups++
+            }
+        }
+        // Eight groups at most, and fewer only where `::` stands for the rest.
+        return groups <= 8 && (doubled.size == 2 || groups == 8)
     }
 
     /**
