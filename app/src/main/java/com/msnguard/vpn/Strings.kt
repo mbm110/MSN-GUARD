@@ -53,6 +53,11 @@ object Strings {
         "Device ID" to Triple("Device ID", "شناسهٔ دستگاه", "设备 ID"),
         "Copied to clipboard" to Triple("Copied to clipboard", "در کلیپ‌بورد کپی شد", "已复制到剪贴板"),
         "Scan resolvers" to Triple("Scan resolvers", "اسکن ریزالورها", "扫描解析器"),
+        "Workers" to Triple("Workers", "ورکرها", "工作线程数"),
+        "Save Scanned Resolver" to Triple("Save Scanned Resolver", "ذخیره ریزالورهای اسکن‌شده", "保存已扫描的解析器"),
+        "Resolver scan" to Triple("Resolver scan", "اسکن ریزالور", "解析器扫描"),
+        "Last scan" to Triple("Last scan", "آخرین اسکن", "上次扫描"),
+        "Saved %d resolvers as %s" to Triple("Saved %d resolvers as %s", "‏%d ریزالور با نام %s ذخیره شد", "已将 %d 个解析器保存为 %s"),
         "Stop" to Triple("Stop", "توقف", "停止"),
         "Scan stopped — %d healthy resolvers kept" to Triple(
             "Scan stopped — %d healthy resolvers kept",

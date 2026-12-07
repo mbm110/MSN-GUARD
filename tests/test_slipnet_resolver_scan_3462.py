@@ -66,11 +66,14 @@ def code_only(text):
 
 EDIT = body_of(UI, "private fun editMasterDnsConfig(")
 CLICK = EDIT[EDIT.index('createSettingsButton(Strings.t("Scan resolvers"))'):]
-SLIPNET_UI = body_of(UI, "private fun scanSlipNetResolvers(")
-# 3.4.63: the scan's shared parts live in local functions of the editor.
-START_SCAN = body_of(UI, "fun startScan(")
-SCAN_FINISHED = body_of(UI, "fun scanFinished(")
+# 3.4.64: the SlipNet half of the Scan button is a branch of the scan service.
+SCAN_SERVICE = (APP / "ResolverScanService.kt").read_text(encoding="utf-8")
+SESSION = (APP / "ResolverScanSession.kt").read_text(encoding="utf-8")
+SERVICE_START = body_of(SCAN_SERVICE, "private fun startScan(intent: Intent)")
+RENDER_END = body_of(UI, "fun renderScanEnd(")
+RENDER_STATE = body_of(UI, "fun renderScanState(")
 WRITE_BOX = body_of(UI, "fun writeHealthyIntoBox(")
+START_SCAN = body_of(UI, "fun startScan(resume: Boolean)")
 SCAN_FUN = body_of(SCAN, "fun scan(")
 
 SLIPNET_MODES = re.search(r"slipnetEngines\s*=\s*listOf\(([^)]*)\)", CONFIGS).group(1)
@@ -91,7 +94,7 @@ class Item1ButtonForAllEightModes(unittest.TestCase):
         self.assertNotIn("if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) return@createSettingsButton", EDIT)
         self.assertIn('createSettingsButton(Strings.t("Scan resolvers"))', EDIT)
         # The status line is still hidden until a scan starts (it is empty).
-        status = EDIT[EDIT.index('val scanStatus = label("", 12f, MUTED)'):EDIT.index("val scanRunning = java.util.concurrent.atomic.AtomicBoolean(false)")]
+        status = EDIT[EDIT.index('val scanStatus = label("", 12f, MUTED)'):EDIT.index("var scanButtonView: TextView? = null")]
         self.assertIn("visibility = View.GONE", status)
         # No SlipNet condition ever sets the button's or its row's visibility.
         for row in ("scanResolversRow", "importResolversRow"):
@@ -102,10 +105,11 @@ class Item1ButtonForAllEightModes(unittest.TestCase):
     def test_the_ssh_modes_go_through_the_same_branch(self):
         # The branch is keyed on isSlipNet, which is true for all eight,
         # including the four _ssh modes — nothing keys on the SSH hop.
-        self.assertIn("MasterDnsConfigs.isSlipNet(masterDnsEngineValue)", START_SCAN)
-        self.assertIn("scanSlipNetResolvers(", START_SCAN)
-        for ssh_only in ("isSshMode(masterDnsEngineValue)", "sshHost", "sshPort", "SlipNetSsh"):
-            self.assertNotIn(ssh_only, SLIPNET_UI, ssh_only)
+        # 3.4.64: the branch is the scan service's.
+        self.assertIn("val isSlipNet = MasterDnsConfigs.isSlipNet(config.engine)", SERVICE_START)
+        service = code_only(SERVICE_START)
+        for ssh_only in ("isSshMode(", "sshHost", "sshPort", "SlipNetSsh"):
+            self.assertNotIn(ssh_only, service, ssh_only)
 
     def test_the_button_still_sits_in_the_resolver_group_for_both_views(self):
         self.assertIn("reparent(resolverHost, scanResolversRow)", EDIT)
@@ -199,8 +203,9 @@ class Item2TwoPhasesSlipnetsOwn(unittest.TestCase):
         self.assertIn("DatagramSocket()", PROBE)
 
     def test_the_realism_probe_honours_the_profiles_query_size(self):
-        self.assertIn("val querySize = masterDnsSlipnet.dnsPayloadSize", SLIPNET_UI)
-        self.assertIn("resolvers, domain, querySize,", SLIPNET_UI)
+        # 3.4.64: the profile's SlipNet settings travel to the scan service.
+        self.assertIn("putExtra(EXTRA_SLIPNET, config.slipnet.toJson().toString())", SCAN_SERVICE)
+        self.assertIn("querySize = config.slipnet.dnsPayloadSize,", SERVICE_START)
 
 
 class Item3ResultLikeStormCotten(unittest.TestCase):
@@ -217,34 +222,37 @@ class Item3ResultLikeStormCotten(unittest.TestCase):
         self.assertIn("masterDnsResolverSource = MasterDnsResolvers.SOURCE_CUSTOM", WRITE_BOX)
         self.assertIn("syncResolverLabel()", WRITE_BOX)
         self.assertIn("applyResolverHint()", WRITE_BOX)
-        self.assertIn("writeHealthyIntoBox(scanHealthy)", SCAN_FINISHED)
+        self.assertIn("writeHealthyIntoBox(s.healthy)", RENDER_END)
 
     def test_progress_is_shown_with_probed_alive_and_healthy(self):
-        # The call may wrap across lines; pin the key and its three arguments.
-        self.assertIn('"Scanning… %s · %s alive · %s healthy",', SLIPNET_UI)
-        self.assertIn('"${p.probed} / ${p.total}", p.alive, p.healthy,', SLIPNET_UI)
+        # SlipNet's progress (probed / healthy) reaches the page when the
+        # service reports the run's end.
+        self.assertIn("postProgress(scannedBefore + p.probed, s.total, healthyBefore + p.healthy)", SERVICE_START)
+        receiver = body_of(UI, "val scanReceiver = object : BroadcastReceiver()")
+        self.assertIn("renderScanEnd()", receiver)
 
     def test_the_result_is_announced(self):
         # Both probes announce through the one ending, with the total healthy
         # count (kept + fresh after a Resume).
-        self.assertIn('Strings.tf("%d healthy resolvers found", scanHealthy.size)', SCAN_FINISHED)
+        self.assertIn('Strings.tf("%d healthy resolvers found", s.healthy.size)', RENDER_END)
 
     def test_it_runs_off_the_ui_thread(self):
-        self.assertIn('}, "slipnet-resolver-scan").start()', SLIPNET_UI)
-        self.assertIn("runOnUiThread", SLIPNET_UI)
+        self.assertIn('}, "resolver-scan").start()', SERVICE_START)
+        self.assertNotIn("EngineScanner.scan(", code_only(UI))
 
     def test_a_stopped_scan_keeps_what_it_found_in_the_box(self):
         # 3.4.63: an interrupted scan no longer throws its healthy resolvers
-        # away. Both probes end in the one handler, which writes them into the
-        # box (as Custom) whenever there is at least one.
-        finished = body_of(UI, "fun scanFinished(")
-        self.assertIn("writeHealthyIntoBox(scanHealthy)", finished)
-        self.assertIn("ResolverScanState.mergeHealthy(scanHealthy, healthy, scanList)", finished)
+        # away. 3.4.64: the service merges them into the session and the
+        # editor writes them into the box (as Custom) whenever there is any.
+        self.assertIn("writeHealthyIntoBox(s.healthy)", RENDER_END)
+        finish = body_of(SESSION, "fun finish(")
+        self.assertIn("healthy = ResolverScanState.mergeHealthy(healthy, healthyFound, list)", finish)
 
     def test_the_scan_touches_neither_identity_nor_lock(self):
         for forbidden in ("putKey(", "MasterDnsConfigs.upsert(", "isLocked", "lockPasswordHash",
                           "boundDeviceId", "expirationDate", "allowSharing"):
-            self.assertNotIn(forbidden, SLIPNET_UI, forbidden)
+            self.assertNotIn(forbidden, SERVICE_START, forbidden)
+            self.assertNotIn(forbidden, RENDER_END + START_SCAN + body_of(UI, "fun promptSaveScannedList("), forbidden)
 
     def test_the_new_strings_exist_in_every_locale(self):
         for key in ("No resolvers to scan", "Scanning… %s · %s alive · %s healthy"):
@@ -254,16 +262,17 @@ class Item3ResultLikeStormCotten(unittest.TestCase):
 
 class Item3Cancellable(unittest.TestCase):
     def test_a_second_press_stops_a_running_slipnet_scan(self):
-        # 3.4.63: Stop is the same press for both probes — see the 3.4.63
-        # contract (test_scan_stop_resume_3463.py). The SlipNet worker still
-        # polls the one flag the button flips.
-        self.assertIn("cancelled = { !running.get() || page !== masterDnsEditorPage }", SLIPNET_UI)
+        # 3.4.64: Stop is the same press for both probes; the SlipNet worker
+        # polls the one flag the press flips.
+        self.assertIn("cancelled = { s.stopFlag.get() }", SERVICE_START)
 
     def test_the_worker_polls_the_stop_flag(self):
         self.assertIn("if (cancelled()) return@submit", SCAN_FUN)
 
     def test_leaving_the_page_stops_it_too(self):
-        self.assertIn("page !== masterDnsEditorPage", SLIPNET_UI)
+        # 3.4.64 reversed the 3.4.63 rule: the scan outlives the editor page.
+        self.assertNotIn("page !== masterDnsEditorPage", SCAN_SERVICE)
+        self.assertNotIn("masterDnsEditorPage !== mp", code_only(UI))
 
 
 class Item4LockedView(unittest.TestCase):
@@ -305,20 +314,24 @@ class Item4LockedView(unittest.TestCase):
 
 class NeverTheMtuProbe(unittest.TestCase):
     def test_the_slipnet_branch_never_calls_the_engine_scanner(self):
-        # Code only: the scan's own KDoc names EngineScanner to say why it is
-        # NOT used, and that sentence must not fail this pin.
-        for symbol in ("EngineScanner", "--scan-only", "writeScanTree", "MasterDnsEngine.", "tryAcquire", "MTU"):
-            self.assertNotIn(symbol, code_only(SLIPNET_UI), symbol)
-            self.assertNotIn(symbol, code_only(SCAN), symbol)
+        # The SlipNet run of the service never touches the engine. Code only:
+        # KDoc names EngineScanner to say why it is NOT used.
+        slip = SERVICE_START[SERVICE_START.index("if (isSlipNet) {"):SERVICE_START.index("if (!EngineScanner.tryAcquire())")]
+        # EngineScanner.StopReason is the one shared "why it ended" type, so
+        # its NAME may appear; no call into the engine may.
+        self.assertNotIn("EngineScanner.StopReason.", slip.replace("EngineScanner.StopReason.CANCELLED", ""))
+        for call in ("EngineScanner.scan(", "EngineScanner.tryAcquire(", "EngineScanner.release(",
+                     "--scan-only", "writeScanTree", "MasterDnsEngine.", "MTU"):
+            self.assertNotIn(call, code_only(slip), call)
+        self.assertIn("SlipNetResolverScan.scan(", slip)
 
     def test_the_slipnet_branch_never_takes_the_engine_lock(self):
         # The lock is taken for the engine's probe only: SlipNet opens no
         # engine process, so a background refresh must never block its scan.
-        lock = START_SCAN[START_SCAN.index("if (!isSlipNet && !EngineScanner.tryAcquire())"):]
-        self.assertIn("return", lock[:lock.index("scanRunning.set(true)")])
-        # And the SlipNet call returns before any engine work could follow.
-        branch = START_SCAN[START_SCAN.index("scanSlipNetResolvers("):]
-        self.assertIn("return", branch[:branch.index("val keyText = ")])
+        self.assertLess(SERVICE_START.index("SlipNetResolverScan.scan("), SERVICE_START.index("EngineScanner.tryAcquire()"))
+        self.assertIn("if (!EngineScanner.tryAcquire())", SERVICE_START)
+        # The editor itself never takes the lock: it only starts the service.
+        self.assertNotIn("EngineScanner.tryAcquire()", code_only(UI))
 
     def test_the_engine_scanner_is_untouched(self):
         # The Storm/Cotten probe itself still runs the engine's own scan.
@@ -340,8 +353,8 @@ class UnitTestsExist(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 571", GRADLE)
-        self.assertIn('versionName = "3.4.63"', GRADLE)
+        self.assertIn("versionCode = 572", GRADLE)
+        self.assertIn('versionName = "3.4.64"', GRADLE)
 
 
 if __name__ == "__main__":

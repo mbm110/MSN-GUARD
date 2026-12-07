@@ -131,6 +131,18 @@
            </intent-filter>
        </service>
 
+        <!-- 3.4.64: the resolver scan, so it outlives the editor page and the
+             screen going off. Its own notification channel and id; it never
+             touches the VPN service's notification. -->
+        <service
+            android:name=".ResolverScanService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="resolver_scan" />
+        </service>
+
         <service
             android:name=".MsnGuardTileService"
             android:icon="@drawable/ic_notification"

@@ -185,4 +185,22 @@ object ResolverScanState {
      */
     fun canResume(list: List<String>, scanned: List<String>): Boolean =
         remaining(list, scanned).isNotEmpty()
+
+    /**
+     * The resolvers reached across several runs, with no resolver twice, in
+     * the order they were first reached. [earlier] is what the runs before
+     * this one reached, [now] what this run did.
+     *
+     * Matching is by [key] like everywhere here, so the engine's `8.8.8.8:53`
+     * and the list's `8.8.8.8` are one resolver and are not counted twice.
+     */
+    fun mergeReached(earlier: List<String>, now: List<String>): List<String> {
+        val seen = HashSet<String>()
+        val out = ArrayList<String>(earlier.size + now.size)
+        for (token in earlier + now) {
+            if (token.isBlank()) continue
+            if (seen.add(key(token))) out.add(token)
+        }
+        return out
+    }
 }

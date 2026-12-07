@@ -161,6 +161,13 @@ object EngineScanner {
      * returns `completed = false`; the caller must then keep whatever cache it
      * already had. [Outcome.healthy] and [Outcome.scanned] still hold what the
      * scan had found and reached until that moment.
+     *
+     * [scanOverrides] (3.4.64) is written into the scan's TOML and nowhere
+     * else — see [MasterDnsEngine.buildConfigToml]. The editor's scan button
+     * passes the Workers value and the scan's verdict thresholds
+     * ([ResolverScanTuning]); the background cache refresh passes nothing and
+     * measures the way a connect does, because its result becomes a connect's
+     * resolver cache.
      */
     fun scan(
         context: Context,
@@ -171,6 +178,7 @@ object EngineScanner {
         onProgress: (Progress) -> Unit = {},
         cancelled: () -> Boolean = { false },
         logLabel: String = DEFAULT_LOG_LABEL,
+        scanOverrides: Map<String, String> = emptyMap(),
     ): Outcome {
         val total = resolverCount(resolversText)
         val healthy = LinkedHashSet<String>()
@@ -184,7 +192,7 @@ object EngineScanner {
             return notStarted("the engine binary is missing or not executable")
         }
         val configFile = try {
-            MasterDnsEngine.writeScanTree(context, workDir, config, key, resolversText)
+            MasterDnsEngine.writeScanTree(context, workDir, config, key, resolversText, scanOverrides)
         } catch (e: Exception) {
             return notStarted("the scan config could not be written (${e.message})")
         }

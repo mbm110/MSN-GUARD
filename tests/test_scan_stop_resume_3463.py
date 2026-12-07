@@ -1,4 +1,4 @@
-"""3.4.63: the scan no longer dies at 90 s, and Stop / keep / Resume are the
+"""3.4.64: the scan no longer dies at 90 s, and Stop / keep / Resume are the
 same for both probes.
 
 One test per clause of the change, pinned on the source that owns it:
@@ -29,6 +29,8 @@ WATCH = (APP / "StallWatch.kt").read_text(encoding="utf-8")
 STATE = (APP / "ResolverScanState.kt").read_text(encoding="utf-8")
 SLIPNET = (APP / "SlipNetResolverScan.kt").read_text(encoding="utf-8")
 SVC = (APP / "MsnGuardVpnService.kt").read_text(encoding="utf-8")
+SCAN_SERVICE = (APP / "ResolverScanService.kt").read_text(encoding="utf-8")
+SESSION = (APP / "ResolverScanSession.kt").read_text(encoding="utf-8")
 STRINGS = (APP / "Strings.kt").read_text(encoding="utf-8")
 RUSSIAN = (APP / "RussianStrings.kt").read_text(encoding="utf-8")
 KTEST_STATE = (TEST / "ResolverScanStateTest.kt").read_text(encoding="utf-8")
@@ -71,14 +73,18 @@ def code_only(text):
 EDIT = body_of(UI, "private fun editMasterDnsConfig(")
 SCAN_FUN = body_of(SCANNER, "fun scan(")
 REFRESH_FUN = body_of(SCANNER, "fun refreshCache(")
-START_SCAN = body_of(UI, "fun startScan(")
-SCAN_FINISHED = body_of(UI, "fun scanFinished(")
+# 3.4.64: the service runs the probes and folds each result into the session;
+# the editor starts a scan and paints the page from the session.
+SERVICE_START = body_of(SCAN_SERVICE, "private fun startScan(intent: Intent)")
+SESSION_BEGIN = body_of(SESSION, "fun begin(")
+SESSION_FINISH = body_of(SESSION, "fun finish(")
+START_SCAN = body_of(UI, "fun startScan(resume: Boolean)")
+RENDER_END = body_of(UI, "fun renderScanEnd(")
+RENDER_STATE = body_of(UI, "fun renderScanState(")
 WRITE_BOX = body_of(UI, "fun writeHealthyIntoBox(")
 PROGRESS = body_of(UI, "fun progressLine(")
 SLIPNET_SCAN = body_of(SLIPNET, "fun scan(")
-SLIPNET_UI = body_of(UI, "private fun scanSlipNetResolvers(")
 CLICK = EDIT[EDIT.index('createSettingsButton(Strings.t("Scan resolvers"))'):]
-CLEAR_HOOK = body_of(UI, "fun clearResume(")
 
 NEW_KEYS = (
     "Stop",
@@ -175,61 +181,67 @@ class Item0UnitTests(unittest.TestCase):
 
 
 # ---- item 1.1: Stop -----------------------------------------------------
+# 3.4.64: the scan runs in ResolverScanService; the editor's button only asks
+# it to stop, and the service's worker polls the session's stop flag.
 
 class Item1Stop(unittest.TestCase):
     def test_the_button_says_stop_while_a_scan_runs(self):
-        self.assertIn('setScanButton(Strings.t("Stop"))', START_SCAN)
-        # Back to Scan resolvers when the scan ends, however it ended.
-        self.assertEqual(START_SCAN.count('Strings.t("Stop")'), 1)
-        for ending in (SCAN_FINISHED,):
-            self.assertIn('setScanButton(Strings.t("Scan resolvers"))', ending)
+        state = code_only(RENDER_STATE)
+        self.assertIn('s.running -> {', state)
+        self.assertIn('setScanButton(Strings.t("Stop"))', state)
+        # Back to Scan resolvers when the scan ended and nothing is left.
+        self.assertIn('else -> setScanButton(Strings.t("Scan resolvers"))', state)
 
-    def test_a_press_on_stop_flips_the_flag_for_either_probe(self):
+    def test_a_press_on_stop_stops_the_scan_for_either_probe(self):
         click = code_only(CLICK)
-        self.assertIn("if (scanRunning.get()) {", click)
-        self.assertIn("scanRunning.set(false)", click)
-        self.assertIn("return@createSettingsButton", click)
-        # No probe-specific condition guards the stop any more.
+        self.assertIn("s != null && s.running -> stopScan()", click)
+        # No probe-specific condition guards the stop.
         self.assertNotIn("isSlipNet", click[:click.index("startScan(")])
 
-    def test_the_running_flag_is_atomic(self):
-        # Written on the UI thread, read on the worker.
-        self.assertIn(
-            "val scanRunning = java.util.concurrent.atomic.AtomicBoolean(false)", EDIT)
+    def test_stop_reaches_the_session_flag_the_worker_polls(self):
+        self.assertIn("ResolverScanService.stop(this)", body_of(UI, "fun stopScan("))
+        self.assertIn("session?.stopFlag?.set(true)", body_of(SCAN_SERVICE, "fun stop(context: Context)"))
+        # Told through the service as well, for a process that was recreated.
+        self.assertIn("apply { action = ACTION_STOP }", SCAN_SERVICE)
+
+    def test_the_stop_flag_is_atomic(self):
+        # Written by whichever thread handles Stop, read by the worker.
+        self.assertIn("val stopFlag = AtomicBoolean(false)", SESSION)
 
     def test_the_engine_worker_polls_the_flag_and_kills_the_process(self):
-        self.assertIn("cancelled = { !scanRunning.get() || masterDnsEditorPage !== mp }", START_SCAN)
+        self.assertIn("cancelled = { s.stopFlag.get() }", SERVICE_START)
         self.assertIn("if (cancelled()) {", SCAN_FUN)
 
     def test_the_slipnet_worker_polls_the_same_flag(self):
-        self.assertIn("cancelled = { !running.get() || page !== masterDnsEditorPage }", SLIPNET_UI)
-        self.assertIn("scanSlipNetResolvers(\n                    slipnetResolvers, domain, scanRunning, mp,", START_SCAN)
+        # Both probes are started by the one worker with the one flag.
+        self.assertEqual(code_only(SERVICE_START).count("cancelled = { s.stopFlag.get() }"), 2)
+
+    def test_leaving_the_page_does_not_stop_the_scan(self):
+        # The 3.4.63 cancel-on-page-change is gone from every path.
+        for source in (SCAN_SERVICE, START_SCAN, code_only(UI)):
+            self.assertNotIn("masterDnsEditorPage !== mp", source)
 
     def test_the_stop_string_exists_in_every_locale(self):
         self.assertIn('"Stop" to Triple("Stop", "توقف", "停止")', STRINGS)
         self.assertIn('"Stop" to "Стоп"', RUSSIAN)
 
-
 # ---- item 1.2: keeping a partial result --------------------------------
+# 3.4.64: the service folds each run's result into the session; the editor
+# paints the box and the status line from the session when a run ends.
 
 class Item2KeepPartial(unittest.TestCase):
-    def test_both_probes_end_in_the_one_handler(self):
-        # The engine's worker and the SlipNet worker both hand their outcome
-        # to scanFinished; neither writes the box or the status itself.
-        self.assertIn("scanFinished(outcome.healthy, outcome.scanned, outcome.completed, outcome.stopReason)", START_SCAN)
-        self.assertIn(") { outcome ->", START_SCAN)
-        self.assertIn("scanFinished(\n                        outcome.healthy, outcome.scanned, outcome.completed,", START_SCAN)
-        self.assertIn("runOnUiThread { onDone(outcome) }", SLIPNET_UI)
-        self.assertNotIn("resolverEdit?.setText", SLIPNET_UI)
+    def test_both_probes_fold_their_outcome_into_the_one_session(self):
+        # The engine's run and the SlipNet run both end in session.finish.
+        self.assertEqual(code_only(SERVICE_START).count("s.finish(outcome.healthy, outcome.scanned)"), 2)
+        # The editor writes the box; the service never touches a view.
+        self.assertNotIn("resolverEdit", SCAN_SERVICE)
 
     def test_a_stopped_scan_keeps_its_healthy_resolvers(self):
-        stopped = SCAN_FINISHED[SCAN_FINISHED.index("if (completed) {"):]
-        stopped = stopped[stopped.index("}\n            ") + 1:]
-        self.assertIn("writeHealthyIntoBox(scanHealthy)", stopped)
+        self.assertIn("writeHealthyIntoBox(s.healthy)", RENDER_END)
 
     def test_kept_resolvers_are_merged_never_replaced(self):
-        self.assertIn(
-            "scanHealthy = ResolverScanState.mergeHealthy(scanHealthy, healthy, scanList)", SCAN_FINISHED)
+        self.assertIn("healthy = ResolverScanState.mergeHealthy(healthy, healthyFound, list)", SESSION_FINISH)
+        self.assertIn("scanned = ResolverScanState.mergeReached(scanned, scannedNow)", SESSION_FINISH)
 
     def test_zero_healthy_leaves_the_box_alone(self):
         self.assertIn("if (healthy.isEmpty()) return", WRITE_BOX)
@@ -241,18 +253,23 @@ class Item2KeepPartial(unittest.TestCase):
             self.assertIn(step, WRITE_BOX, step)
 
     def test_the_status_says_how_many_were_kept(self):
-        self.assertIn('Strings.tf("Scan stopped — %d healthy resolvers kept", scanHealthy.size)', SCAN_FINISHED)
+        self.assertIn('Strings.tf("Scan stopped — %d healthy resolvers kept", s.healthy.size)', RENDER_END)
 
     def test_the_status_separates_stalled_from_cancelled(self):
         words = body_of(UI, "fun stopWord(")
         self.assertIn('EngineScanner.StopReason.STALLED -> Strings.t("stalled")', words)
         self.assertIn('else -> Strings.t("cancelled")', words)
-        self.assertIn('" · " + stopWord(stoppedReason)', SCAN_FINISHED)
+        self.assertIn('" · " + stopWord(end.reason)', RENDER_END)
+
+    def test_the_reason_is_carried_not_inferred(self):
+        self.assertIn("val reason: EngineScanner.StopReason?", SCAN_SERVICE)
+        self.assertIn("end = End(outcome.completed, outcome.stopReason)", SERVICE_START)
+        self.assertIn("End(false, EngineScanner.StopReason.NOT_STARTED)", SERVICE_START)
 
     def test_save_is_still_the_users(self):
         # Nothing in the scan path writes a config.
         for forbidden in ("MasterDnsConfigs.upsert(", "saveMasterDnsConfig(", "saveLockedProfileEdits("):
-            self.assertNotIn(forbidden, START_SCAN + SCAN_FINISHED + WRITE_BOX + SLIPNET_UI, forbidden)
+            self.assertNotIn(forbidden, START_SCAN + RENDER_END + WRITE_BOX + SCAN_SERVICE, forbidden)
 
     def test_the_kept_string_exists_in_every_locale(self):
         self.assertIn('"Scan stopped — %d healthy resolvers kept" to Triple(', STRINGS)
@@ -260,73 +277,60 @@ class Item2KeepPartial(unittest.TestCase):
 
     def test_the_old_stopped_message_is_gone(self):
         self.assertNotIn('Strings.t("Scan stopped before finishing")', UI)
-        self.assertNotIn("Scan stopped before finishing", START_SCAN + SCAN_FINISHED + SLIPNET_UI)
-
+        self.assertNotIn("Scan stopped before finishing", START_SCAN + RENDER_END + SCAN_SERVICE)
 
 # ---- item 1.3: Resume ---------------------------------------------------
+# 3.4.64: the position lives in the session the service owns, so it survives
+# the editor page closing and the screen going off.
 
 class Item3Resume(unittest.TestCase):
     def test_the_button_offers_resume_while_something_is_left(self):
-        self.assertIn('if (remaining.isNotEmpty()) setScanButton(Strings.t("Resume"))', SCAN_FINISHED)
+        state = code_only(RENDER_STATE)
+        self.assertIn("s.canResume() -> setScanButton(Strings.t(\"Resume\"))", state)
 
     def test_a_finished_or_exhausted_scan_offers_scan_resolvers_again(self):
-        self.assertEqual(SCAN_FINISHED.count('setScanButton(Strings.t("Scan resolvers"))'), 2)
+        self.assertIn('else -> setScanButton(Strings.t("Scan resolvers"))', code_only(RENDER_STATE))
 
     def test_resume_continues_from_the_first_unscanned_resolver(self):
-        click = code_only(CLICK)
-        self.assertIn("ResolverScanState.remaining(scanList, scanScanned)", click)
-        self.assertIn(r'startScan(remaining.joinToString("\n"), resumed = true)', click)
+        self.assertIn("s != null && s.canResume() -> startScan(resume = true)", code_only(CLICK))
+        self.assertIn("runList = s.remaining()", SERVICE_START)
+
+    def test_a_fresh_start_adopts_the_whole_list(self):
+        self.assertIn("s.begin(tokensFor(config.engine, resolversText))", SERVICE_START)
+        self.assertIn("runList = s.list", SERVICE_START)
 
     def test_the_engine_is_rerun_on_only_the_unscanned_subset(self):
-        # The same client_resolvers.txt write, fed the remaining text.
-        self.assertIn("EngineScanner.scan(", START_SCAN)
-        self.assertIn("this, scanConfig, keyText, resolversText,", START_SCAN)
+        # The same client_resolvers.txt write, fed the remaining list.
+        self.assertIn("this, config, key, resolversText,", SERVICE_START)
         self.assertIn("MasterDnsEngine.writeScanTree(", body_of(SCANNER, "fun scan("))
 
     def test_slipnet_is_rerun_on_only_the_unscanned_subset(self):
-        self.assertIn("SlipNetSettings.resolverTokens(resolversText)", START_SCAN)
-        self.assertIn("slipnetResolvers, domain, scanRunning, mp,", START_SCAN)
-
-    def test_a_fresh_start_forgets_the_stopped_run(self):
-        start = code_only(START_SCAN)
-        fresh = start[start.index("if (!resumed) {"):]
-        self.assertIn("scanScanned = emptyList()", fresh[:fresh.index("val scannedBefore")])
-        self.assertIn("scanHealthy = emptyList()", fresh[:fresh.index("val scannedBefore")])
+        # SlipNet is handed runList, which is the remaining list on a Resume.
+        slip = SERVICE_START[SERVICE_START.index("SlipNetResolverScan.scan("):]
+        self.assertIn("runList, domain = config.domain,", slip)
 
     def test_a_resumed_progress_line_counts_from_where_it_stopped(self):
-        self.assertIn("val scannedBefore = scanScanned.size", START_SCAN)
-        self.assertIn("progressLine(scannedBefore + p.processed, scanHealthy.size + p.healthy)", START_SCAN)
+        self.assertIn("val scannedBefore = s.scanned.size", SERVICE_START)
+        self.assertIn("postProgress(scannedBefore + p.processed, s.total, healthyBefore + p.healthy)", SERVICE_START)
 
     def test_a_finished_resume_reports_the_total_of_kept_and_fresh(self):
-        self.assertIn('Strings.tf("%d healthy resolvers found", scanHealthy.size)', SCAN_FINISHED)
+        self.assertIn('Strings.tf("%d healthy resolvers found", s.healthy.size)', RENDER_END)
 
-    def test_changing_the_source_drops_resume(self):
-        dropdown = body_of(UI, "val resolverSourceDropdown = masterDnsDropdown(")
-        self.assertIn("clearResumeHook()", code_only(dropdown))
-        self.assertIn("clearResumeHook = { clearResume() }", EDIT)
-
-    def test_typing_in_the_list_drops_resume(self):
-        watcher = EDIT[EDIT.index("resolverField.addTextChangedListener("):]
-        watcher = watcher[:watcher.index("resolverField.setOnFocusChangeListener")]
-        self.assertIn("clearResumeHook()", code_only(watcher))
-        # But the scan's own write into the box is guarded and does not.
-        self.assertLess(watcher.index("if (resolverGuard) return"), watcher.index("clearResumeHook()"))
-
-    def test_clearing_drops_the_position_for_good(self):
-        for line in ("scanList = emptyList()", "scanScanned = emptyList()", "scanHealthy = emptyList()", "scanTotal = 0"):
-            self.assertIn(line, CLEAR_HOOK)
-
-    def test_leaving_the_page_drops_resume_with_it(self):
-        # The state lives in the page's own scope; a closed page takes it away.
+    def test_the_position_outlives_the_page(self):
+        # The session is the service's, never a local of the editor page.
         for name in ("scanList", "scanScanned", "scanHealthy"):
-            self.assertEqual(len(re.findall(rf"\bvar {name}: List<String> = emptyList\(\)", EDIT)), 1)
-        self.assertIn("if (masterDnsEditorPage !== mp) return@runOnUiThread", START_SCAN)
-        self.assertIn("if (masterDnsEditorPage !== mp) return@scanSlipNetResolvers", START_SCAN)
+            self.assertNotIn(f"var {name}: List<String>", EDIT)
+        self.assertIn("@Volatile var session: ResolverScanSession?", SCAN_SERVICE)
+        self.assertIn("fun remaining(): List<String>", SESSION)
+
+    def test_the_editor_reattaches_to_a_running_scan(self):
+        self.assertIn("if (currentSession()?.running == true) renderScanState()", EDIT)
+        self.assertIn("val scanReceiver = object : BroadcastReceiver()", EDIT)
+        self.assertIn("IntentFilter(ResolverScanService.ACTION_EVENT)", EDIT)
 
     def test_the_resume_string_exists_in_every_locale(self):
         self.assertIn('"Resume" to Triple("Resume", "ادامه", "继续")', STRINGS)
         self.assertIn('"Resume" to "', RUSSIAN)
-
 
 class Item3StateLogic(unittest.TestCase):
     def test_remaining_is_the_list_minus_what_was_scanned(self):
@@ -365,14 +369,12 @@ class Item3StateLogic(unittest.TestCase):
 class Item4SameForBoth(unittest.TestCase):
     def test_the_progress_line_carries_the_healthy_count_for_both(self):
         self.assertIn(
-            'Strings.tf("Scanning… %s · %s healthy", "$done / $scanTotal", healthy)', PROGRESS)
-        # The engine's progress is printed through it.
-        self.assertIn("scanStatusLine(progressLine(scannedBefore + p.processed, scanHealthy.size + p.healthy))", START_SCAN)
-        # SlipNet adds its alive count, the one allowed difference.
-        self.assertIn(
-            '"Scanning… %s · %s alive · %s healthy",\n                                "${p.probed} / ${p.total}", p.alive, p.healthy,',
-            SLIPNET_UI,
-        )
+            'Strings.tf("Scanning… %s · %s healthy", "$done / $total", healthy)', PROGRESS)
+        # 3.4.64: both probes report through the service, which posts the same
+        # line to the notification and the editor.
+        self.assertIn("postProgress(scannedBefore + p.probed, s.total, healthyBefore + p.healthy)", SERVICE_START)
+        self.assertIn("postProgress(scannedBefore + p.processed, s.total, healthyBefore + p.healthy)", SERVICE_START)
+        self.assertIn('Strings.tf("Scanning… %s · %s healthy", "$done / $total", healthy)', SCAN_SERVICE)
         self.assertNotIn('Strings.tf("Scanning… %s",', EDIT)
 
     def test_the_button_has_the_same_three_states_for_both(self):
@@ -403,8 +405,8 @@ class Item4SameForBoth(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 571", GRADLE)
-        self.assertIn('versionName = "3.4.63"', GRADLE)
+        self.assertIn("versionCode = 572", GRADLE)
+        self.assertIn('versionName = "3.4.64"', GRADLE)
 
 
 if __name__ == "__main__":

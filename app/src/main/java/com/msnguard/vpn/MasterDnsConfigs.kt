@@ -214,9 +214,14 @@ object MasterDnsConfigs {
                     // no "source". A filled box is their custom text (kept as
                     // it is); an empty one means they never chose a list, so
                     // they take the default built-in.
+                    // 3.4.64: a saved list is a source too, so the lists this
+                    // device saved are passed in — otherwise a config that
+                    // names one would read back as Custom the next time the
+                    // list is loaded.
                     resolverSource = MasterDnsResolvers.normalize(
                         o.optString("source").takeIf { it.isNotBlank() },
                         o.optString("resolvers"),
+                        SavedResolverLists.all(context),
                     ),
                     advanced = o.optString("advanced"),
                     // 3.4.37: the Fast switch is now real (the engine reads

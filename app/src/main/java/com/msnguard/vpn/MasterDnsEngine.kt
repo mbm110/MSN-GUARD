@@ -139,8 +139,10 @@ object MasterDnsEngine {
 
         // Config TOML: identity from the profile, advanced keys filtered of
         // everything the app owns (DOMAINS/KEY/METHOD/LISTEN/AUTH/LOCAL_DNS).
-        // 3.4.61: the builder is shared with the scan-only runs, so a probe can
-        // never run on a different TOML than the session it is predicting.
+        // 3.4.61: the builder is shared with the scan-only runs, so a connect and
+        // a scan can never drift apart in shape. 3.4.64: the editor's scan
+        // deliberately judges at easier limits than this connect (see
+        // buildConfigToml); a connect passes no overrides and keeps its own.
         val configFile = File(root, "client_config.toml").apply {
             writeText(
                 buildConfigToml(
@@ -248,23 +250,52 @@ object MasterDnsEngine {
         File(configRoot(context, config), "logs")
 
     /**
-     * The exact TOML a session is started with.
+     * The TOML the engine is started with — one builder for both of its runs.
      *
-     * Extracted in 3.4.61 because the resolver Scan button and the background
-     * cache refresh both run the engine in `--scan-only` mode, and a probe that
-     * ran on different tuning than the connect would be a different measurement
-     * wearing the same name. One builder, one behavior.
+     * A connect and the editor's resolver scan both get their TOML from here,
+     * so neither can drift from the other in shape: the same identity block,
+     * the same tuning base, the same Advance and Cotten overrides, each key
+     * defined exactly once.
+     *
+     * They no longer get the same *verdict limits*, and that is deliberate
+     * (3.4.64; until 3.4.63 this KDoc said "one builder, one behavior").
+     *
+     * The editor's scan is meant to find the resolvers the reference scanner
+     * finds, and that tool accepts a resolver at a 2.5 s probe timeout, an
+     * upload MTU of at least 40 and a download MTU of at least 300. The tuning
+     * base a connect runs with is stricter — 1.5 s, 120 and 320 — and a scan
+     * held to the connect's limits was rejecting resolvers the reference tool
+     * accepts, so the two disagreed on what "healthy" means and the scan found
+     * fewer resolvers for reasons that had nothing to do with the network.
+     * The scan therefore passes those three limits in [scanOverrides].
+     *
+     * A connect keeps the stricter limits, and so does the background cache
+     * refresh: its result is written into the live resolver cache, which a
+     * connect then ranks and dials, so a refresh judged at the easier limits
+     * would hand a connect resolvers it then measures too strictly to use.
+     * Only the editor's Scan button, whose result goes to the user and is
+     * never used by a connect until the user saves it, runs at the easier ones.
      *
      * [startupMode] is app-owned: "resolvers" for a full scan, "logs" for the
      * Fast start from a fresh cache. Scan-only ignores it (the engine skips the
      * startup prompt entirely under that flag), but it is written anyway so the
      * file stays the same shape everywhere.
+     *
+     * [scanOverrides] is empty for a connect and for the background refresh —
+     * their TOML is what it always was. For the editor's scan it holds the
+     * Workers value (under the engine's parallelism key) and the three limits
+     * above; see [ResolverScanTuning]. Its keys are appended as one last block
+     * and removed from everything before it — the base, the user's Advance
+     * lines and the Cotten block — so the scan judges at those values and no
+     * key is defined twice, which the engine's TOML parser rejects.
      */
+
     internal fun buildConfigToml(
         context: Context,
         config: MasterDnsConfigs.Config,
         key: String,
         startupMode: String,
+        scanOverrides: Map<String, String> = emptyMap(),
     ): String {
         // The Cotten block is app-owned: it is rendered from the profile's own
         // settings, so a stale Advance line naming one of its keys would be a
@@ -278,13 +309,15 @@ object MasterDnsEngine {
             .filter { it.isNotEmpty() && !it.startsWith("#") }
             .toSet()
         val advanced = filterReserved(config.advanced).let { text ->
-            if (cottenKeys.isEmpty()) text else text.lineSequence()
-                .filter { it.substringBefore('=').trim() !in cottenKeys }
-                .joinToString("\n")
+            dropKeys(text, cottenKeys)
+        }.let { text ->
+            // The scan's own values win over the profile's for the same key.
+            dropKeys(text, scanOverrides.keys)
         }
         val tuningBase = runCatching {
             context.assets.open("masterdns_tuning_base.toml").bufferedReader().use { it.readText() }
         }.getOrDefault("")
+        val scanBlock = if (scanOverrides.isEmpty()) "" else scanOverrides.entries.joinToString("\n") { "${it.key} = ${it.value}" }
         return buildString {
             appendLine("DOMAINS = [\"${config.domain}\"]")
             appendLine("ENCRYPTION_KEY = ${tomlString(key)}")
@@ -300,20 +333,38 @@ object MasterDnsEngine {
             appendLine("STARTUP_MODE = \"$startupMode\"")
             // The base is filtered against BOTH override sources, so neither a
             // user line nor a Cotten key can end up defined twice.
-            append(mergeTuningBase(tuningBase, advanced + "\n" + cottenBlock))
+            append(mergeTuningBase(tuningBase, advanced + "\n" + cottenBlock + "\n" + scanBlock))
             appendLine()
             append(advanced)
             if (cottenBlock.isNotEmpty()) {
                 appendLine()
                 append(cottenBlock)
             }
+            if (scanBlock.isNotEmpty()) {
+                // Last, so it reads as what it is: the values the scan adds.
+                appendLine()
+                append(scanBlock)
+            }
         }
+    }
+
+    /** [text] without its `KEY = ...` lines whose key is in [keys]. Comments and blank lines stay. */
+    private fun dropKeys(text: String, keys: Set<String>): String {
+        if (keys.isEmpty()) return text
+        return text.lineSequence().filter { line ->
+            val name = line.substringBefore('=').trim()
+            name.isEmpty() || line.trimStart().startsWith("#") || name !in keys
+        }.joinToString("\n")
     }
 
     /**
      * Writes a self-contained engine tree into [dir] and returns its config
      * path, for `--scan-only`. The resolver list is written verbatim: the scan
      * must see the same lines the session would.
+     *
+     * [scanOverrides] is passed straight to [buildConfigToml]: non-empty for
+     * the editor's scan button (the Workers value and the scan's verdict
+     * thresholds), empty for the background cache refresh.
      */
     internal fun writeScanTree(
         context: Context,
@@ -321,11 +372,12 @@ object MasterDnsEngine {
         config: MasterDnsConfigs.Config,
         key: String,
         resolversText: String,
+        scanOverrides: Map<String, String> = emptyMap(),
     ): File {
         dir.mkdirs()
         File(dir, "client_resolvers.txt").writeText(resolversText)
         return File(dir, "client_config.toml").apply {
-            writeText(buildConfigToml(context, config, key, startupMode = "resolvers"))
+            writeText(buildConfigToml(context, config, key, startupMode = "resolvers", scanOverrides = scanOverrides))
         }
     }
 

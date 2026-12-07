@@ -1111,7 +1111,9 @@ class SettingProfile(unittest.TestCase):
 
     def test_profile_never_reaches_the_engine(self):
         # The engine still receives only the advanced TOML.
-        self.assertIn("append(mergeTuningBase(tuningBase, advanced + \"\\n\" + cottenBlock))", ENGINE)  # 3.4.46
+        # 3.4.46, and 3.4.64: the scan-only block joins the same override
+        # set, so a scan's TOML never defines a key twice either.
+        self.assertIn('append(mergeTuningBase(tuningBase, advanced + "' + chr(92) + 'n" + cottenBlock + "' + chr(92) + 'n" + scanBlock))', ENGINE)
         self.assertIn("append(advanced)", ENGINE)
         self.assertIn("filterReserved(advanced)", UI)
         # The profile is derived, so it is never written into the saved config.
@@ -1183,8 +1185,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 571", GRADLE)
-        self.assertIn('versionName = "3.4.63"', GRADLE)
+        self.assertIn("versionCode = 572", GRADLE)
+        self.assertIn('versionName = "3.4.64"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

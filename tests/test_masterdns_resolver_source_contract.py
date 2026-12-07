@@ -82,12 +82,15 @@ class BuiltInLists(unittest.TestCase):
 class DropdownShape(unittest.TestCase):
     def test_order_default_and_component(self):
         self.assertIn(
-            "val sources: List<String> = listOf(SOURCE_7629, SOURCE_4785, SOURCE_CUSTOM)",
+            # 3.4.64: the three that need nothing stored are `builtInSources`;
+            # the saved lists follow them through sources(saved).
+            "val builtInSources: List<String> = listOf(SOURCE_7629, SOURCE_4785, SOURCE_CUSTOM)",
             RESOLVERS)
         basic = editor_basic()
         # Same helper as Method: the chevron rotation and open/close come with it.
         self.assertIn("masterDnsDropdown(", basic)
-        self.assertIn("MasterDnsResolvers.sources.map { Strings.t(MasterDnsResolvers.labelKey(it)) }", basic)
+        self.assertIn(
+            "MasterDnsResolvers.sources().map { Strings.t(MasterDnsResolvers.labelKey(it)) }", basic)
         # Above the resolver box in the view order.
         self.assertLess(basic.index('group(Strings.t("Resolver source")'),
                         basic.index('field("resolvers"'))
@@ -134,7 +137,7 @@ class OneSourceAtATime(unittest.TestCase):
         self.assertIn("masterDnsResolverSource = MasterDnsResolvers.SOURCE_CUSTOM", watcher)
         self.assertIn("syncResolverLabel()", watcher)
         # The label follows the state even when the state was moved by text.
-        self.assertIn("setText(resolverSourceLabels[index], false)", basic)
+        self.assertIn("setText(resolverSourceLabels.getOrElse(index) { \"\" }, false)", basic)
         # An import opens a Custom editor: its content must not be labelled
         # as one of the built-ins.
         self.assertIn(
@@ -179,10 +182,11 @@ class PerConfigAndMigration(unittest.TestCase):
         body = code_only(RESOLVERS[start:])
         # A known source wins; a filled box is Custom (content kept); an empty
         # box has nothing of its own and takes the default list.
-        self.assertIn("source in sources -> source", body)
+        # 3.4.64: a saved list is a known source while it still exists.
+        self.assertIn("!source.isNullOrBlank() && isKnown(source, saved) -> source", body)
         self.assertIn("!resolvers.isBlank() -> SOURCE_CUSTOM", body)
         self.assertIn("else -> DEFAULT_SOURCE", body)
-        self.assertLess(body.index("source in sources"), body.index("!resolvers.isBlank()"))
+        self.assertLess(body.index("isKnown(source, saved) -> source"), body.index("!resolvers.isBlank()"))
 
 
 class StringsPresent(unittest.TestCase):

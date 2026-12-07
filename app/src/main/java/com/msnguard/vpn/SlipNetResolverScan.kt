@@ -512,7 +512,7 @@ object SlipNetResolverScan {
         CANCELLED,
     }
 
-    /** Phase 1 (alive): parallelism, SlipNet's pool scanner. */
+    /** Phase 1 (alive): the parallelism used when the caller names none. */
     const val PHASE1_CONCURRENCY = 70
     /** Phase 2 (the six checks): parallelism. A DNS-tunnel session is never
      *  opened here, so this many six-check probes cost UDP sockets only. */
@@ -530,6 +530,13 @@ object SlipNetResolverScan {
      * does). Blocking: call from a background thread. [cancelled] is polled
      * between candidates and stops the scan promptly; a cancelled scan
      * returns `completed = false` and whatever it had found until then.
+     *
+     * [phase1Workers] (3.4.64) is how many candidates phase 1 tests at once —
+     * the editor's Workers setting, so both probes answer to the one value
+     * ([ResolverScanTuning.slipnetPhase1For]). Phase 2 keeps its own smaller
+     * figure: its six checks are the heavy half and are not what that setting
+     * is about. The default is the figure every scan used before the setting
+     * existed.
      */
     fun scan(
         resolvers: List<String>,
@@ -540,6 +547,7 @@ object SlipNetResolverScan {
         /** Seam for the unit tests: answer without a network. */
         transportOf: (Target) -> SlipNetProbe.DnsTransport = { udpTransport(it.addr, it.port, PROBE_TIMEOUT_MS) },
         logLabel: String = LOG_LABEL,
+        phase1Workers: Int = PHASE1_CONCURRENCY,
     ): Outcome {
         // Keep the caller's spelling (`ip` or `ip:port`) in the output.
         val targets = resolvers.mapNotNull { token ->
@@ -570,7 +578,8 @@ object SlipNetResolverScan {
         // ---- Phase 1: alive, every candidate, in parallel ----
         var completed = true
         var stopReason = StopReason.COMPLETE
-        runPool(PHASE1_CONCURRENCY) { pool ->
+        val phase1 = phase1Workers.coerceAtLeast(1)
+        runPool(phase1) { pool ->
             for (target in targets) {
                 pool.submit {
                     if (cancelled()) return@submit

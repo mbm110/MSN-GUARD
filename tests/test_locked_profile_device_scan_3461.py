@@ -14,6 +14,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP = ROOT / "app/src/main/java/com/msnguard/vpn"
 UI = (APP / "MainActivity.kt").read_text(encoding="utf-8")
 SVC = (APP / "MsnGuardVpnService.kt").read_text(encoding="utf-8")
+# 3.4.64: the resolver scan runs in its own foreground service.
+SCAN_SERVICE = (APP / "ResolverScanService.kt").read_text(encoding="utf-8")
 ENGINE = (APP / "MasterDnsEngine.kt").read_text(encoding="utf-8")
 SCANNER = (APP / "EngineScanner.kt").read_text(encoding="utf-8")
 LOCK = (APP / "SlipNetLock.kt").read_text(encoding="utf-8")
@@ -21,6 +23,13 @@ STRINGS = (APP / "Strings.kt").read_text(encoding="utf-8")
 RUSSIAN = (APP / "RussianStrings.kt").read_text(encoding="utf-8")
 GRADLE = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
 TUNING = (ROOT / "app/src/main/assets/masterdns_tuning_base.toml").read_text(encoding="utf-8")
+
+
+def code_only(text):
+    """Source without comments, so a pin reads CODE, not prose."""
+    import re
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return "\n".join(line for line in text.splitlines() if not line.strip().startswith("//"))
 
 
 def body_of(text, signature):
@@ -155,12 +164,14 @@ class Item3ScanButton(unittest.TestCase):
         self.assertEqual(EDIT.count("reparent(resolverHost, scanStatus)"), 2)
 
     def test_progress_and_result_are_reported(self):
-        # 3.4.63: both probes print the one progress line, with the healthy
+        # 3.4.64: both probes print the one progress line, with the healthy
         # count, and announce through the one ending.
+        # 3.4.64: the one progress line takes (done, total, healthy); the
+        # ending paints from the scan service's session.
         progress = body_of(UI, "fun progressLine(")
-        self.assertIn('Strings.tf("Scanning… %s · %s healthy", "$done / $scanTotal", healthy)', progress)
-        self.assertIn('Strings.tf("%d healthy resolvers found", scanHealthy.size)', body_of(UI, "fun scanFinished("))
-        self.assertIn("runOnUiThread", EDIT)
+        self.assertIn('Strings.tf("Scanning… %s · %s healthy", "$done / $total", healthy)', progress)
+        ended = body_of(UI, "fun renderScanEnd(")
+        self.assertIn('Strings.tf("%d healthy resolvers found", s.healthy.size)', ended)
 
     def test_healthy_resolvers_land_in_the_box_as_custom(self):
         writer = body_of(UI, "fun writeHealthyIntoBox(")
@@ -168,8 +179,12 @@ class Item3ScanButton(unittest.TestCase):
         self.assertIn("masterDnsResolverSource = MasterDnsResolvers.SOURCE_CUSTOM", writer)
 
     def test_off_the_ui_thread_and_cancellable(self):
-        self.assertIn('}, "resolver-scan").start()', EDIT)
-        self.assertIn("cancelled = { !scanRunning.get() || masterDnsEditorPage !== mp }", EDIT)
+        # 3.4.64: the scan runs on the scan service's own worker thread and
+        # is cancelled only through the session's stop flag — leaving the
+        # page no longer cancels it.
+        self.assertIn('}, "resolver-scan").start()', SCAN_SERVICE)
+        self.assertIn("cancelled = { s.stopFlag.get() }", SCAN_SERVICE)
+        self.assertNotIn("masterDnsEditorPage !== mp", SCAN_SERVICE)
 
     def test_one_prober_the_engines_own(self):
         # The probe is --scan-only, not a hand-rolled UDP query.
@@ -184,22 +199,22 @@ class Item3ScanButton(unittest.TestCase):
         self.assertIn("MTU_TEST_RETRIES_RESOLVERS = 3", TUNING)
 
     def test_slipnet_gets_slipnets_own_scan_never_the_mtu_probe(self):
-        # 3.4.63 reversed 3.4.61's hide: the button now works for the eight
+        # 3.4.64 reversed 3.4.61's hide: the button now works for the eight
         # SlipNet modes, with SlipNet's own two-phase scan. What must NEVER
         # happen is that path reaching the engine's --scan-only / MTU probe:
         # its verdict answers a different question than a DNS tunnel asks.
         self.assertNotIn(
             "if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) return@createSettingsButton", EDIT)
-        self.assertIn("MasterDnsConfigs.isSlipNet(masterDnsEngineValue)", body_of(UI, "fun startScan("))
-        slipnet_branch = body_of(UI, "private fun scanSlipNetResolvers(")
-        for engine_probe in ("EngineScanner", "--scan-only", "MasterDnsEngine", "writeScanTree", "tryAcquire"):
-            self.assertNotIn(engine_probe, slipnet_branch, engine_probe)
-        self.assertIn("SlipNetResolverScan.scan(", slipnet_branch)
-        # The SlipNet branch returns before the Storm/Cotten probe can run,
-        # and the engine lock is never taken for a SlipNet mode.
-        start = body_of(UI, "fun startScan(")
-        self.assertLess(start.index("scanSlipNetResolvers("), start.index("val keyText = "))
-        self.assertIn("if (!isSlipNet && !EngineScanner.tryAcquire())", start)
+        # 3.4.64: the engine probe lives in the scan service, behind the
+        # engine lock; the SlipNet branch is taken before it.
+        self.assertIn("val isSlipNet = MasterDnsConfigs.isSlipNet(config.engine)", SCAN_SERVICE)
+        self.assertIn("if (isSlipNet) {", SCAN_SERVICE)
+        service_scan = body_of(SCAN_SERVICE, "private fun startScan(intent: Intent)")
+        self.assertLess(service_scan.index("SlipNetResolverScan.scan("), service_scan.index("EngineScanner.tryAcquire()"))
+        self.assertIn("if (!EngineScanner.tryAcquire())", service_scan)
+        # The editor itself runs neither probe: it only starts the service.
+        self.assertNotIn("EngineScanner.scan(", code_only(UI))
+        self.assertNotIn("SlipNetResolverScan.scan(", code_only(UI))
 
 
 class Item4FirstConnect(unittest.TestCase):
@@ -255,8 +270,8 @@ class Item5FastRefresh(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 571", GRADLE)
-        self.assertIn('versionName = "3.4.63"', GRADLE)
+        self.assertIn("versionCode = 572", GRADLE)
+        self.assertIn('versionName = "3.4.64"', GRADLE)
 
 
 if __name__ == "__main__":
