@@ -3694,6 +3694,24 @@ class MainActivity : Activity() {
          * resolvers remain. A finished scan is also kept as the source
          * "Last scan".
          */
+        /** Rebuilds the Resolver source dropdown in place, so a freshly saved list is offered. */
+        fun rebuildSourceDropdown() {
+            val saved = SavedResolverLists.all(this)
+            resolverSourceOrder = MasterDnsResolvers.sources(saved)
+            val labels = resolverSourceOrder.map { source ->
+                when {
+                    MasterDnsResolvers.label(source, saved) == "Last scan" -> Strings.t("Last scan")
+                    source.startsWith(SavedResolverLists.SOURCE_PREFIX) -> MasterDnsResolvers.label(source, saved)
+                    else -> Strings.t(MasterDnsResolvers.labelKey(source))
+                }
+            }
+            resolverSourceLabels.clear()
+            resolverSourceLabels.addAll(labels)
+            (resolverBox?.getChildAt(0) as? android.widget.AutoCompleteTextView)
+                ?.setAdapter(FullListAdapter(this@MainActivity, labels))
+            syncResolverLabel()
+        }
+
         fun renderScanEnd() {
             val s = currentSession() ?: return
             val end = ResolverScanService.lastEnd ?: return
@@ -3713,23 +3731,6 @@ class MainActivity : Activity() {
             renderScanState()
         }
 
-        /** Rebuilds the Resolver source dropdown in place, so a freshly saved list is offered. */
-        fun rebuildSourceDropdown() {
-            val saved = SavedResolverLists.all(this)
-            resolverSourceOrder = MasterDnsResolvers.sources(saved)
-            val labels = resolverSourceOrder.map { source ->
-                when {
-                    MasterDnsResolvers.label(source, saved) == "Last scan" -> Strings.t("Last scan")
-                    source.startsWith(SavedResolverLists.SOURCE_PREFIX) -> MasterDnsResolvers.label(source, saved)
-                    else -> Strings.t(MasterDnsResolvers.labelKey(source))
-                }
-            }
-            resolverSourceLabels.clear()
-            resolverSourceLabels.addAll(labels)
-            (resolverBox?.getChildAt(0) as? android.widget.AutoCompleteTextView)
-                ?.setAdapter(FullListAdapter(this@MainActivity, labels))
-            syncResolverLabel()
-        }
         /**
          * The profile the scan service rebuilds its TOML from: the editor's
          * current Domain, Method, key, Advance values and engine.
@@ -3759,6 +3760,21 @@ class MainActivity : Activity() {
          * Resume continues the stopped scan from its first unscanned resolver
          * and needs no list from the page. The service owns the scan from here.
          */
+        fun scanWorkers(): Int = ResolverScanTuning.clampWorkers(scanWorkersSeek?.progress?.plus(1))
+
+        // 3.4.64: Workers — how many resolvers the scan tests at once, for both
+        // probes. It changes the scan only; a connect keeps its own
+        // "Parallel MTU tests" value. Kept across restarts.
+        val scanWorkersPrefs = getSharedPreferences(ResolverScanTuning.PREFS, Context.MODE_PRIVATE)
+        val scanWorkersValueLabel = label(
+            ResolverScanTuning.parseWorkers(scanWorkersPrefs.getString(ResolverScanTuning.WORKERS_KEY, null)).toString(),
+            14f, INK, TypefaceStyle.MEDIUM,
+        )
+        val scanWorkersRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+
         fun startScan(resume: Boolean) {
             val domain = masterDnsEditorFields["domain"]?.text?.toString()?.trim().orEmpty()
             if (domain.isBlank()) {
@@ -3799,20 +3815,6 @@ class MainActivity : Activity() {
 
         /** The Workers value the scan runs with, from the slider. */
         var scanWorkersSeek: android.widget.SeekBar? = null
-        fun scanWorkers(): Int = ResolverScanTuning.clampWorkers(scanWorkersSeek?.progress?.plus(1))
-
-        // 3.4.64: Workers — how many resolvers the scan tests at once, for both
-        // probes. It changes the scan only; a connect keeps its own
-        // "Parallel MTU tests" value. Kept across restarts.
-        val scanWorkersPrefs = getSharedPreferences(ResolverScanTuning.PREFS, Context.MODE_PRIVATE)
-        val scanWorkersValueLabel = label(
-            ResolverScanTuning.parseWorkers(scanWorkersPrefs.getString(ResolverScanTuning.WORKERS_KEY, null)).toString(),
-            14f, INK, TypefaceStyle.MEDIUM,
-        )
-        val scanWorkersRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(10), 0, 0)
-        }
         scanWorkersRow.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -3864,14 +3866,6 @@ class MainActivity : Activity() {
         // 3.4.64: "Save Scanned Resolver" — keeps the healthy resolvers under a
         // name, as a list any config can then pick from Resolver source. It is
         // NOT the page's Save: that one stores the config.
-        val saveScannedRow = createSettingsButton(Strings.t("Save Scanned Resolver")) {
-            promptSaveScannedList()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
-                .apply { topMargin = dp(6) }
-        }
-        saveScannedView = saveScannedRow
-
         /** Asks for a name and keeps the healthy resolvers under it. */
         fun promptSaveScannedList() {
             val healthy = healthyForSave()
@@ -3905,6 +3899,15 @@ class MainActivity : Activity() {
                 .setNegativeButton(Strings.t("Cancel"), null)
                 .show()
         }
+
+        val saveScannedRow = createSettingsButton(Strings.t("Save Scanned Resolver")) {
+            promptSaveScannedList()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+                .apply { topMargin = dp(6) }
+        }
+        saveScannedView = saveScannedRow
+
 
         // The service reports each run's end; the page re-reads the session then.
         val scanReceiver = object : BroadcastReceiver() {
