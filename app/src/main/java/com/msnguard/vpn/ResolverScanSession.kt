@@ -56,6 +56,24 @@ class ResolverScanSession {
         private set
 
     /**
+     * 3.4.66: whether this session's probe answers with an alive count. The
+     * SlipNet two-phase scan does; the engine's own probe has no such notion.
+     * Fixed when the session begins, so the page and the notification print
+     * the same shape for the same scan.
+     */
+    @Volatile var tracksAlive: Boolean = false
+        private set
+
+    /**
+     * The alive resolvers left to account for: in phase 1 the survivors found
+     * so far, in phase 2 those still waiting for their six checks, so it falls
+     * to zero as phase 2 finishes. Written on every probe report like [done].
+     * Only meaningful while [tracksAlive].
+     */
+    @Volatile var aliveCount: Int = 0
+        private set
+
+    /**
      * The smallest gap between two progress reports, in milliseconds. A
      * probe reports every resolver it finishes — thousands for the built-in
      * lists — and each report becomes a notification update and a message to
@@ -84,13 +102,15 @@ class ResolverScanSession {
     fun canResume(): Boolean = !running && remaining().isNotEmpty()
 
     /** A fresh start: forgets any earlier position and adopts [resolvers] as the whole list. */
-    fun begin(list: List<String>) {
+    fun begin(list: List<String>, tracksAlive: Boolean = false) {
         this.list = list
+        this.tracksAlive = tracksAlive
         scanned = emptyList()
         healthy = emptyList()
         running = true
         done = 0
         healthyCount = 0
+        aliveCount = 0
         lastReportAt = Long.MIN_VALUE
         stopFlag.set(false)
     }
@@ -125,11 +145,17 @@ class ResolverScanSession {
      * [PROGRESS_INTERVAL_MS]. The count is written on every call, so a reader
      * that comes by between two reports still sees the latest number.
      *
+     * 3.4.66: [aliveNow] is the SlipNet scan's alive figure — the one count
+     * that can FALL, because phase 2 takes the survivors out of it as it runs
+     * their checks. A negative value (the default) means this probe has no
+     * alive count at all, and leaves the stored one alone.
+     *
      * [nowMs] is injected so the rate limit is pinned by a unit test.
      */
-    fun progress(doneNow: Int, healthyNow: Int, nowMs: Long): Boolean {
+    fun progress(doneNow: Int, healthyNow: Int, nowMs: Long, aliveNow: Int = -1): Boolean {
         if (doneNow > done) done = doneNow
         if (healthyNow > healthyCount) healthyCount = healthyNow
+        if (aliveNow >= 0) aliveCount = aliveNow
         if (lastReportAt != Long.MIN_VALUE && nowMs - lastReportAt < PROGRESS_INTERVAL_MS) return false
         lastReportAt = nowMs
         return true
@@ -143,6 +169,8 @@ class ResolverScanSession {
         running = false
         done = 0
         healthyCount = 0
+        aliveCount = 0
+        tracksAlive = false
         lastReportAt = Long.MIN_VALUE
     }
 }

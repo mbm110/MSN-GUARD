@@ -161,6 +161,9 @@ class ResolverScanService : Service() {
         val key = intent.getStringExtra(EXTRA_KEY).orEmpty()
         val resolversText = intent.getStringExtra(EXTRA_RESOLVERS).orEmpty()
         val previous = session
+        // 3.4.66: which probe this is decides the status/notification shape —
+        // only the SlipNet two-phase scan counts alive resolvers.
+        val isSlipNet = MasterDnsConfigs.isSlipNet(config.engine)
         val s: ResolverScanSession
         val runList: List<String>
         if (resume && previous != null && previous.canResume()) {
@@ -170,14 +173,13 @@ class ResolverScanService : Service() {
         } else {
             s = ResolverScanSession()
             session = s
-            s.begin(tokensFor(config.engine, resolversText))
+            s.begin(tokensFor(config.engine, resolversText), tracksAlive = isSlipNet)
             runList = s.list
         }
         // Where this run's progress starts from: what earlier runs already did.
         val scannedBefore = s.scanned.size
         val healthyBefore = s.healthy.size
-        val isSlipNet = MasterDnsConfigs.isSlipNet(config.engine)
-        startForegroundWithProgress(scannedBefore, s.total, healthyBefore)
+        startForegroundWithProgress(scannedBefore, s.total, healthyBefore, 0, isSlipNet)
         Thread({
             var end: End
             try {
@@ -187,7 +189,11 @@ class ResolverScanService : Service() {
                         // The realism check is sized like a real query of this profile.
                         querySize = config.slipnet.dnsPayloadSize,
                         onProgress = { p ->
-                            postProgress(s, scannedBefore + p.probed, s.total, healthyBefore + p.healthy)
+                            // 3.4.66: `done` counts FINAL verdicts (SlipNet's
+                            // `settled`), not phase-1 probes — otherwise the
+                            // line reads total / total for the whole of phase
+                            // 2. `alive` rides along for the status line.
+                            postProgress(s, scannedBefore + p.settled, s.total, healthyBefore + p.healthy, p.alive)
                         },
                         cancelled = { s.stopFlag.get() },
                         phase1Workers = ResolverScanTuning.slipnetPhase1For(workers),
@@ -262,7 +268,18 @@ class ResolverScanService : Service() {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    private fun buildNotification(done: Int, total: Int, healthy: Int): Notification {
+    /**
+     * 3.4.66: [withAlive] prints the SlipNet line with all three numbers
+     * («done / total · alive · healthy», the 3.4.63 shape); the engine's probe
+     * has no alive count and keeps the two-number line.
+     */
+    private fun buildNotification(
+        done: Int,
+        total: Int,
+        healthy: Int,
+        alive: Int = 0,
+        withAlive: Boolean = false,
+    ): Notification {
         val open = PendingIntent.getActivity(
             this, 4103,
             Intent(this, MainActivity::class.java).apply {
@@ -270,9 +287,14 @@ class ResolverScanService : Service() {
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val progressText = if (withAlive) {
+            Strings.tf("Scanning… %s · %s alive · %s healthy", "$done / $total", alive, healthy)
+        } else {
+            Strings.tf("Scanning… %s · %s healthy", "$done / $total", healthy)
+        }
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(Strings.t("Resolver scan"))
-            .setContentText(Strings.tf("Scanning… %s · %s healthy", "$done / $total", healthy))
+            .setContentText(progressText)
             .setContentIntent(open)
             .addAction(
                 Notification.Action.Builder(
@@ -288,16 +310,22 @@ class ResolverScanService : Service() {
             .build()
     }
 
-    private fun startForegroundWithProgress(done: Int, total: Int, healthy: Int) {
+    private fun startForegroundWithProgress(
+        done: Int,
+        total: Int,
+        healthy: Int,
+        alive: Int,
+        withAlive: Boolean,
+    ) {
         val manager = getSystemService(NotificationManager::class.java)
         ensureChannel(manager)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
-                NOTIFICATION_ID, buildNotification(done, total, healthy),
+                NOTIFICATION_ID, buildNotification(done, total, healthy, alive, withAlive),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
             )
         } else {
-            startForeground(NOTIFICATION_ID, buildNotification(done, total, healthy))
+            startForeground(NOTIFICATION_ID, buildNotification(done, total, healthy, alive, withAlive))
         }
     }
 
@@ -310,14 +338,28 @@ class ResolverScanService : Service() {
      * 3.4.65: until this change the counts were only written when a run ended
      * and the editor was never told, so its status line sat on "0 / 0" for the
      * whole scan while the notification counted on.
+     *
+     * 3.4.66: [alive] rides beside them for the SlipNet scan — a negative value
+     * means the probe has no alive count (the engine's), and the session's own
+     * [ResolverScanSession.tracksAlive] decides which line is printed.
      */
-    private fun postProgress(s: ResolverScanSession, done: Int, total: Int, healthy: Int) {
-        if (!s.progress(done, healthy, android.os.SystemClock.elapsedRealtime())) return
+    private fun postProgress(
+        s: ResolverScanSession,
+        done: Int,
+        total: Int,
+        healthy: Int,
+        alive: Int = -1,
+    ) {
+        if (!s.progress(done, healthy, android.os.SystemClock.elapsedRealtime(), alive)) return
         val shownDone = s.done
         val shownHealthy = s.healthyCount
+        val shownAlive = s.aliveCount
         runCatching {
             getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, buildNotification(shownDone, total, shownHealthy))
+                .notify(
+                    NOTIFICATION_ID,
+                    buildNotification(shownDone, total, shownHealthy, shownAlive, s.tracksAlive),
+                )
         }
         runCatching {
             sendBroadcast(

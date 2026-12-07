@@ -16,6 +16,11 @@ One test per clause, pinned on the source that owns it:
 
 Structural checks only: they prove the code says this, not that a phone
 behaves this way.
+
+3.4.66 re-pinned four of these shapes where the signature/call grew (a SlipNet
+report now also carries its alive count, and `done` counts final verdicts):
+`progress(…, aliveNow = -1)`, `postProgress(…, alive = -1)`, the notification
+call and the status-line call. The rules they assert are unchanged.
 """
 
 import pathlib
@@ -105,7 +110,9 @@ class Item1LiveProgress(unittest.TestCase):
         self.assertIn("nowMs - lastReportAt < PROGRESS_INTERVAL_MS) return false", progress)
 
     def test_the_rate_limit_is_injected_so_a_unit_test_owns_it(self):
-        self.assertIn("fun progress(doneNow: Int, healthyNow: Int, nowMs: Long): Boolean", SESSION)
+        # 3.4.66: the signature grew the SlipNet alive figure, defaulted so the
+        # engine's report is unchanged.
+        self.assertIn("fun progress(doneNow: Int, healthyNow: Int, nowMs: Long, aliveNow: Int = -1): Boolean", SESSION)
         self.assertIn("fun a_probe_that_answers_faster_than_the_interval_still_reports_four_a_second()", KTEST)
 
     def test_a_new_run_and_a_cleared_session_start_from_zero(self):
@@ -121,11 +128,16 @@ class Item1LiveProgress(unittest.TestCase):
         self.assertNotIn("done = 0", resume)
 
     def test_every_probe_report_goes_through_the_session(self):
-        self.assertIn("private fun postProgress(s: ResolverScanSession, done: Int, total: Int, healthy: Int)", SERVICE)
-        self.assertIn("if (!s.progress(done, healthy, android.os.SystemClock.elapsedRealtime())) return", POST_PROGRESS)
+        # 3.4.66: the report carries the alive count as a fifth defaulted
+        # argument.
+        self.assertIn("private fun postProgress(", SERVICE)
+        self.assertIn("alive: Int = -1,", POST_PROGRESS)
+        self.assertIn(
+            "if (!s.progress(done, healthy, android.os.SystemClock.elapsedRealtime(), alive)) return",
+            POST_PROGRESS)
         # Both probes hand their session in.
         self.assertEqual(code_only(SERVICE_START).count("postProgress(s, "), 2)
-        for pinned in ("postProgress(s, scannedBefore + p.probed, s.total, healthyBefore + p.healthy)",
+        for pinned in ("postProgress(s, scannedBefore + p.settled, s.total, healthyBefore + p.healthy, p.alive)",
                        "postProgress(s, scannedBefore + p.processed, s.total, healthyBefore + p.healthy)"):
             self.assertIn(pinned, SERVICE_START, pinned)
 
@@ -133,11 +145,13 @@ class Item1LiveProgress(unittest.TestCase):
         # Both are told the session's own counts, never the raw probe values.
         self.assertIn("val shownDone = s.done", POST_PROGRESS)
         self.assertIn("val shownHealthy = s.healthyCount", POST_PROGRESS)
-        self.assertIn("buildNotification(shownDone, total, shownHealthy)", POST_PROGRESS)
+        self.assertIn("buildNotification(shownDone, total, shownHealthy, shownAlive, s.tracksAlive)", POST_PROGRESS)
         self.assertIn(".putExtra(EXTRA_PROGRESS, true)", POST_PROGRESS)
 
     def test_the_editor_paints_the_live_count_not_the_finished_lists(self):
-        self.assertIn("scanStatusLine(progressLine(s.done, s.total, s.healthyCount))", RENDER_STATE)
+        self.assertIn(
+            "scanStatusLine(progressLine(s.done, s.total, s.aliveCount, s.healthyCount, s.tracksAlive))",
+            RENDER_STATE)
         self.assertNotIn("progressLine(s.scanned.size, s.total, s.healthy.size)", UI)
 
     def test_a_progress_event_repaints_and_the_end_event_finishes(self):
@@ -151,7 +165,9 @@ class Item1LiveProgress(unittest.TestCase):
     def test_the_first_line_never_starts_at_zero_of_zero(self):
         self.assertNotIn('scanStatusLine(progressLine(0, 0,', UI)
         self.assertIn("val startedTotal = if (resume) {", START_SCAN)
-        self.assertIn("scanStatusLine(progressLine(0, startedTotal, 0))", START_SCAN)
+        self.assertIn(
+            "progressLine(0, startedTotal, 0, 0, MasterDnsConfigs.isSlipNet(masterDnsEngineValue))",
+            START_SCAN)
 
     def test_the_started_total_is_counted_the_way_the_service_counts_it(self):
         self.assertIn("SlipNetSettings.resolverTokens(listText).count { SlipNetEngine.resolverAddress(it) != null }",
@@ -269,8 +285,8 @@ class Item4Plural(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 573", GRADLE)
-        self.assertIn('versionName = "3.4.65"', GRADLE)
+        self.assertIn("versionCode = 574", GRADLE)
+        self.assertIn('versionName = "3.4.66"', GRADLE)
 
 
 if __name__ == "__main__":

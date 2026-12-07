@@ -134,6 +134,58 @@ class ResolverScanSessionProgressTest {
         assertEquals(0, s.done)
         assertEquals(0, s.healthyCount)
     }
+
+    // ---- 3.4.66: the alive count, which only a SlipNet scan has -----------
+
+    @Test
+    fun a_slipnet_scan_tracks_its_alive_count_and_that_count_may_fall() {
+        // Phase 1 finds survivors; phase 2 takes each one out of the alive set
+        // as it runs its checks, so this is the one count that goes down — and
+        // it is written on every report, held-back ones included.
+        val s = ResolverScanSession()
+        s.begin(list, tracksAlive = true)
+        assertTrue(s.tracksAlive)
+        assertTrue(s.progress(doneNow = 0, healthyNow = 0, nowMs = 0, aliveNow = 4))
+        assertEquals(4, s.aliveCount)
+        assertFalse(s.progress(doneNow = 1, healthyNow = 0, nowMs = 10, aliveNow = 3))
+        assertEquals(3, s.aliveCount)
+        assertTrue(s.progress(doneNow = 4, healthyNow = 1, nowMs = 300, aliveNow = 0))
+        assertEquals(0, s.aliveCount)
+    }
+
+    @Test
+    fun an_engine_scan_reports_no_alive_count_at_all() {
+        // The engine's probe has no such notion: a report without an alive
+        // figure leaves the stored one alone instead of pinning it at zero.
+        val s = ResolverScanSession()
+        s.begin(list)
+        assertFalse(s.tracksAlive)
+        assertEquals(0, s.aliveCount)
+        assertTrue(s.progress(3, 1, nowMs = 0))
+        assertEquals(0, s.aliveCount)
+        // A fresh session forgets a previous run's figure.
+        s.clear()
+        assertEquals(0, s.aliveCount)
+        assertFalse(s.tracksAlive)
+    }
+
+    @Test
+    fun the_save_list_is_the_runs_healthy_and_nothing_before_one() {
+        // 3.4.66: the save button reads the session's healthy list and nothing
+        // else. A session that has not finished a run holds none, so a box full
+        // of typed resolvers can never be stored as a list of "scanned" ones —
+        // and when a run does finish, the list is exactly what it called healthy.
+        val s = ResolverScanSession()
+        s.begin(list)
+        assertTrue(s.healthy.isEmpty())
+        // A report from mid-run does not make anything saveable either.
+        s.progress(doneNow = 2, healthyNow = 2, nowMs = 0)
+        assertTrue(s.healthy.isEmpty())
+        s.finish(listOf("9.9.9.9"), listOf("9.9.9.9", "1.1.1.1"))
+        assertEquals(listOf("9.9.9.9"), s.healthy)
+        // The scanned list is the run's record, not the save list.
+        assertEquals(2, s.scanned.size)
+    }
 }
 
 class DnsMethodNameTest {

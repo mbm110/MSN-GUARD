@@ -478,7 +478,20 @@ object SlipNetResolverScan {
         val probed: Int,
         /** Candidates the scan was started with. */
         val total: Int,
-        /** Phase-1 survivors so far. */
+        /**
+         * 3.4.66: the resolvers that hold a FINAL verdict so far — dead in
+         * phase 1, or run through phase 2. This is the "done" the status line
+         * and the notification count, so it climbs in BOTH phases and only
+         * reaches [total] when the scan has really finished. Counting phase-1
+         * probes instead made the number jump to the total at the start of
+         * phase 2 and sit there for the minutes phase 2 takes.
+         */
+        val settled: Int,
+        /**
+         * Phase 1: the survivors found so far. Phase 2: the alive resolvers
+         * still waiting for their six checks, so it falls from the phase-1
+         * total to zero as phase 2 finishes them.
+         */
         val alive: Int,
         /** Phase-2 successes so far. */
         val healthy: Int,
@@ -588,7 +601,7 @@ object SlipNetResolverScan {
                     val p = probed.incrementAndGet()
                     val a = if (live) aliveCount.incrementAndGet() else aliveCount.get()
                     if (live) alive.add(target)
-                    onProgress(Progress(p, total, a, healthyCount.get()))
+                    onProgress(Progress(p, total, scanned.size, a, healthyCount.get()))
                     if (p % PROGRESS_LOG_EVERY == 0) {
                         ConnectionLog.record(
                             "$logLabel: $p / $total probed, $a alive, ${healthyCount.get()} healthy so far"
@@ -604,6 +617,9 @@ object SlipNetResolverScan {
 
         // ---- Phase 2: the six checks, for the alive ones, in parallel ----
         val survivors = ArrayList<Target>(alive)
+        // 3.4.66: how many survivors have been run through the six checks, so
+        // the report can say how many alive resolvers are still waiting.
+        val phase2Finished = java.util.concurrent.atomic.AtomicInteger(0)
         runPool(PHASE2_CONCURRENCY) { pool ->
             for (target in survivors) {
                 pool.submit {
@@ -614,7 +630,19 @@ object SlipNetResolverScan {
                         healthy.add(target.token)
                         healthyCount.incrementAndGet()
                     }
-                    onProgress(Progress(total, total, aliveCount.get(), healthyCount.get()))
+                    // The final-verdict count keeps climbing here, and the
+                    // alive count falls by the same step: a resolver leaves
+                    // the alive set exactly when it takes its verdict.
+                    val finished = phase2Finished.incrementAndGet()
+                    onProgress(
+                        Progress(
+                            probed = total,
+                            total = total,
+                            settled = scanned.size,
+                            alive = (aliveCount.get() - finished).coerceAtLeast(0),
+                            healthy = healthyCount.get(),
+                        )
+                    )
                 }
             }
         }

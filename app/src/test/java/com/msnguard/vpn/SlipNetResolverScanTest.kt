@@ -206,6 +206,46 @@ class SlipNetResolverScanTest {
         assertTrue(seen.last().healthy == 2)
     }
 
+    /**
+     * 3.4.66. Phase 2 must not report "total / total" while it is still
+     * working: the number on screen counts FINAL verdicts, so it sits below
+     * the total until the last survivor has been checked — and the alive count
+     * falls by one for each verdict phase 2 takes.
+     *
+     * With 50 survivors over a 20-thread pool, the first survivor to finish
+     * its six checks cannot have seen the other 49 verdicts, so the assertions
+     * below are guaranteed by the pool's shape, not by timing.
+     */
+    @Test
+    fun phase_two_counts_final_verdicts_and_lets_the_alive_count_fall() {
+        val total = 50
+        val seen = java.util.Collections.synchronizedList(ArrayList<SlipNetResolverScan.Progress>())
+        val out = SlipNetResolverScan.scan(
+            (1..total).map { "192.0.2.$it" }, domain,
+            onProgress = { seen.add(it) },
+            transportOf = { FakeResolver() },
+        )
+        val reports = synchronized(seen) { ArrayList(seen) }
+        // Phase-2 reports are the ones that saw every phase-1 candidate.
+        val phaseTwo = reports.filter { it.probed == it.total }
+        assertTrue("no phase-2 report at all", phaseTwo.isNotEmpty())
+        // Mid phase 2 the count is below the total…
+        assertTrue(
+            "phase 2 never reported below the total: ${phaseTwo.map { it.settled }}",
+            phaseTwo.any { it.settled < it.total },
+        )
+        // … the alive count falls through values between the two ends…
+        assertTrue(
+            "alive never fell mid phase 2: ${phaseTwo.map { it.alive }}",
+            phaseTwo.any { it.alive in 1 until total },
+        )
+        // … and the total is reached, by the phase-2 verdicts.
+        assertEquals(total, reports.maxOf { it.settled })
+        assertEquals(total, out.scanned.size)
+        // The healthy count still ends on what the run found.
+        assertEquals(total, reports.maxOf { it.healthy })
+    }
+
     @Test
     fun a_cancelled_scan_stops_and_says_so() {
         var calls = 0

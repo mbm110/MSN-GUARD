@@ -296,7 +296,8 @@ class Item3Resume(unittest.TestCase):
         self.assertIn("runList = s.remaining()", SERVICE_START)
 
     def test_a_fresh_start_adopts_the_whole_list(self):
-        self.assertIn("s.begin(tokensFor(config.engine, resolversText))", SERVICE_START)
+        # 3.4.66: the session is also told whether this probe has an alive count.
+        self.assertIn("s.begin(tokensFor(config.engine, resolversText), tracksAlive = isSlipNet)", SERVICE_START)
         self.assertIn("runList = s.list", SERVICE_START)
 
     def test_the_engine_is_rerun_on_only_the_unscanned_subset(self):
@@ -372,7 +373,7 @@ class Item4SameForBoth(unittest.TestCase):
             'Strings.tf("Scanning… %s · %s healthy", "$done / $total", healthy)', PROGRESS)
         # 3.4.64: both probes report through the service, which posts the same
         # line to the notification and the editor.
-        self.assertIn("postProgress(s, scannedBefore + p.probed, s.total, healthyBefore + p.healthy)", SERVICE_START)
+        self.assertIn("postProgress(s, scannedBefore + p.settled, s.total, healthyBefore + p.healthy, p.alive)", SERVICE_START)
         self.assertIn("postProgress(s, scannedBefore + p.processed, s.total, healthyBefore + p.healthy)", SERVICE_START)
         self.assertIn('Strings.tf("Scanning… %s · %s healthy", "$done / $total", healthy)', SCAN_SERVICE)
         self.assertNotIn('Strings.tf("Scanning… %s",', EDIT)
@@ -405,8 +406,8 @@ class Item4SameForBoth(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 573", GRADLE)
-        self.assertIn('versionName = "3.4.65"', GRADLE)
+        self.assertIn("versionCode = 574", GRADLE)
+        self.assertIn('versionName = "3.4.66"', GRADLE)
 
 
 if __name__ == "__main__":

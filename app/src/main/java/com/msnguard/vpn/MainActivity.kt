@@ -3627,13 +3627,17 @@ class MainActivity : Activity() {
         fun currentSession(): ResolverScanSession? = ResolverScanService.session
 
         /**
-         * The healthy resolvers "Save Scanned Resolver" would keep: the scan's
-         * own list when it has one, otherwise whatever the box holds.
+         * The healthy resolvers "Save Scanned Resolvers" would keep: only the
+         * ones the scan itself called healthy.
+         *
+         * 3.4.66: until this build an empty scan list fell back to whatever the
+         * box held, so a Custom or saved list — never scanned, or scanned
+         * before any healthy resolver was found — turned the button on and its
+         * whole unscanned content could be stored as a "scanned" list. The box
+         * is not a scan result; "Last scan" is how an earlier result is
+         * re-used.
          */
-        fun healthyForSave(): List<String> {
-            currentSession()?.healthy?.takeIf { it.isNotEmpty() }?.let { return it }
-            return ResolverScanState.engineLines(resolverEdit?.text?.toString().orEmpty())
-        }
+        fun healthyForSave(): List<String> = currentSession()?.healthy.orEmpty()
 
         /**
          * Writes [healthy] into the box as Custom — the same three steps typing
@@ -3658,9 +3662,18 @@ class MainActivity : Activity() {
             else -> Strings.t("cancelled")
         }
 
-        /** The one progress line for both probes. */
-        fun progressLine(done: Int, total: Int, healthy: Int): String =
-            Strings.tf("Scanning… %s · %s healthy", "$done / $total", healthy)
+        /**
+         * The one progress line for both probes. 3.4.66: a SlipNet scan prints
+         * its alive count as 3.4.63 did — «done / total · alive · healthy» —
+         * while the engine's probe, which has no alive notion, keeps the two
+         * numbers.
+         */
+        fun progressLine(done: Int, total: Int, alive: Int, healthy: Int, withAlive: Boolean): String {
+            if (withAlive) {
+                return Strings.tf("Scanning… %s · %s alive · %s healthy", "$done / $total", alive, healthy)
+            }
+            return Strings.tf("Scanning… %s · %s healthy", "$done / $total", healthy)
+        }
 
         /** Enables the save button only when there is at least one healthy resolver to keep. */
         fun renderSaveButton() {
@@ -3683,7 +3696,8 @@ class MainActivity : Activity() {
                     // 3.4.65: the live counts, which the service updates while
                     // the scan runs — the lists themselves are only folded in
                     // when a run ends, so they read 0 / 0 mid-scan.
-                    scanStatusLine(progressLine(s.done, s.total, s.healthyCount))
+                    // 3.4.66: a SlipNet scan also shows its alive count.
+                    scanStatusLine(progressLine(s.done, s.total, s.aliveCount, s.healthyCount, s.tracksAlive))
                 }
                 s.canResume() -> setScanButton(Strings.t("Resume"))
                 else -> setScanButton(Strings.t("Scan resolvers"))
@@ -3821,7 +3835,9 @@ class MainActivity : Activity() {
             // The service's session is not built yet at this instant, so the
             // first line shows the list's size and zero done; the first
             // progress event replaces it with the live counts.
-            scanStatusLine(progressLine(0, startedTotal, 0))
+            scanStatusLine(
+                progressLine(0, startedTotal, 0, 0, MasterDnsConfigs.isSlipNet(masterDnsEngineValue))
+            )
             scanButtonView?.text = Strings.t("Stop")
             scanButtonView?.contentDescription = Strings.t("Stop")
         }
