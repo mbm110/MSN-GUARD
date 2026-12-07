@@ -61,6 +61,9 @@ class ResolverScanService : Service() {
         private const val EXTRA_WORKERS = "workers"
         private const val EXTRA_RESUME = "resume"
 
+        /** Present (true) on a progress event; absent on the end-of-run event. */
+        const val EXTRA_PROGRESS = "progress"
+
         /**
          * The one scan's state. Owned by the service for as long as the
          * process lives; read by the editor, which never writes it.
@@ -184,7 +187,7 @@ class ResolverScanService : Service() {
                         // The realism check is sized like a real query of this profile.
                         querySize = config.slipnet.dnsPayloadSize,
                         onProgress = { p ->
-                            postProgress(scannedBefore + p.probed, s.total, healthyBefore + p.healthy)
+                            postProgress(s, scannedBefore + p.probed, s.total, healthyBefore + p.healthy)
                         },
                         cancelled = { s.stopFlag.get() },
                         phase1Workers = ResolverScanTuning.slipnetPhase1For(workers),
@@ -203,7 +206,7 @@ class ResolverScanService : Service() {
                                 this, config, key, resolversText,
                                 File(cacheDir, "resolver-scan/editor"),
                                 onProgress = { p ->
-                                    postProgress(scannedBefore + p.processed, s.total, healthyBefore + p.healthy)
+                                    postProgress(s, scannedBefore + p.processed, s.total, healthyBefore + p.healthy)
                                 },
                                 cancelled = { s.stopFlag.get() },
                                 scanOverrides = overrides,
@@ -298,10 +301,30 @@ class ResolverScanService : Service() {
         }
     }
 
-    private fun postProgress(done: Int, total: Int, healthy: Int) {
+    /**
+     * One probe report. The session's live counts are written on every call;
+     * the notification and the open editor are updated only as often as the
+     * session's rate limit allows, and both from the session's own numbers —
+     * so the editor's status line and the notification can never disagree.
+     *
+     * 3.4.65: until this change the counts were only written when a run ended
+     * and the editor was never told, so its status line sat on "0 / 0" for the
+     * whole scan while the notification counted on.
+     */
+    private fun postProgress(s: ResolverScanSession, done: Int, total: Int, healthy: Int) {
+        if (!s.progress(done, healthy, android.os.SystemClock.elapsedRealtime())) return
+        val shownDone = s.done
+        val shownHealthy = s.healthyCount
         runCatching {
             getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, buildNotification(done, total, healthy))
+                .notify(NOTIFICATION_ID, buildNotification(shownDone, total, shownHealthy))
+        }
+        runCatching {
+            sendBroadcast(
+                Intent(ACTION_EVENT)
+                    .setPackage(packageName)
+                    .putExtra(EXTRA_PROGRESS, true)
+            )
         }
     }
 

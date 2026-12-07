@@ -3680,7 +3680,10 @@ class MainActivity : Activity() {
                 s == null -> setScanButton(Strings.t("Scan resolvers"))
                 s.running -> {
                     setScanButton(Strings.t("Stop"))
-                    scanStatusLine(progressLine(s.scanned.size, s.total, s.healthy.size))
+                    // 3.4.65: the live counts, which the service updates while
+                    // the scan runs — the lists themselves are only folded in
+                    // when a run ends, so they read 0 / 0 mid-scan.
+                    scanStatusLine(progressLine(s.done, s.total, s.healthyCount))
                 }
                 s.canResume() -> setScanButton(Strings.t("Resume"))
                 else -> setScanButton(Strings.t("Scan resolvers"))
@@ -3688,12 +3691,6 @@ class MainActivity : Activity() {
             renderSaveButton()
         }
 
-        /**
-         * Paints the end of a run from the service's session: the kept healthy
-         * resolvers into the box, the status line, and Resume while unscanned
-         * resolvers remain. A finished scan is also kept as the source
-         * "Last scan".
-         */
         /** Rebuilds the Resolver source dropdown in place, so a freshly saved list is offered. */
         fun rebuildSourceDropdown() {
             val saved = SavedResolverLists.all(this)
@@ -3712,6 +3709,12 @@ class MainActivity : Activity() {
             syncResolverLabel()
         }
 
+        /**
+         * Paints the end of a run from the service's session: the kept healthy
+         * resolvers into the box, the status line, and Resume while unscanned
+         * resolvers remain. A finished scan is also kept as the source
+         * "Last scan".
+         */
         fun renderScanEnd() {
             val s = currentSession() ?: return
             val end = ResolverScanService.lastEnd ?: return
@@ -3800,13 +3803,25 @@ class MainActivity : Activity() {
                 toastShort(Strings.t("No resolvers to scan"))
                 return
             }
+            val startedTotal = if (resume) {
+                currentSession()?.total ?: 0
+            } else if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) {
+                // The same count the service will scan: SlipNet's tokens,
+                // or the engine's lines.
+                SlipNetSettings.resolverTokens(listText).count { SlipNetEngine.resolverAddress(it) != null }
+            } else {
+                ResolverScanState.engineLines(listText).size
+            }
             val keyText = masterDnsEditorFields["key"]?.text?.toString()?.trim().orEmpty()
             ResolverScanService.start(
                 this, scanConfig(), keyText, listText, scanWorkers(), resume,
             )
             // The service's session appears on its own thread; the state is
             // painted again when the start lands and on every progress event.
-            scanStatusLine(progressLine(0, 0, s?.healthy?.size ?: 0))
+            // The service's session is not built yet at this instant, so the
+            // first line shows the list's size and zero done; the first
+            // progress event replaces it with the live counts.
+            scanStatusLine(progressLine(0, startedTotal, 0))
             scanButtonView?.text = Strings.t("Stop")
             scanButtonView?.contentDescription = Strings.t("Stop")
         }
@@ -3883,7 +3898,7 @@ class MainActivity : Activity() {
                 setHint(Strings.t("Name"))
             }
             android.app.AlertDialog.Builder(this)
-                .setTitle(Strings.t("Save Scanned Resolver"))
+                .setTitle(Strings.t("Save Scanned Resolvers"))
                 .setView(input)
                 .setPositiveButton(Strings.t("Save")) { _, _ ->
                     val name = input.text?.toString()?.trim().orEmpty()
@@ -3902,7 +3917,7 @@ class MainActivity : Activity() {
                 .show()
         }
 
-        val saveScannedRow = createSettingsButton(Strings.t("Save Scanned Resolver")) {
+        val saveScannedRow = createSettingsButton(Strings.t("Save Scanned Resolvers")) {
             promptSaveScannedList()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
@@ -3914,7 +3929,11 @@ class MainActivity : Activity() {
         // The service reports each run's end; the page re-reads the session then.
         val scanReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action == ResolverScanService.ACTION_EVENT) renderScanEnd()
+                if (intent?.action != ResolverScanService.ACTION_EVENT) return
+                // 3.4.65: the service sends the same action for progress and for
+                // the end of a run; the extra tells them apart.
+                if (intent?.getBooleanExtra(ResolverScanService.EXTRA_PROGRESS, false) == true) renderScanState()
+                else renderScanEnd()
             }
         }
         val scanFilter = IntentFilter(ResolverScanService.ACTION_EVENT)
@@ -5775,8 +5794,8 @@ class MainActivity : Activity() {
         ).apply { topMargin = dp(4) }
 
         return when (f.kind) {
-            // A settings row: title on the left, switch on the right, inside the
-            // same outline box the numeric fields use.
+            // A settings row, built like every other one: the key above the
+            // box, the switch alone at the end of it (3.4.65).
             MasterDnsTuning.Kind.BOOL -> {
                 masterDnsAdvanceValues[f.key] = shown
                 val sw = dnsSwitch(shown.equals("true", ignoreCase = true)).apply {
@@ -5785,19 +5804,33 @@ class MainActivity : Activity() {
                         masterDnsProfileRefresh?.invoke()
                     }
                 }
-                com.google.android.material.textfield.TextInputLayout(this).apply {
+                // 3.4.65: the same shape as every other row on either tab — the
+                // key as the caption OUTSIDE the box, the control inside the one
+                // bare outline box. This row used to carry the key at 14sp
+                // INSIDE the box with a setPadding(16, 0, 8, 0) of its own, so
+                // its text began at a different x than the numeric fields beside
+                // it and the 0.8-scaled toggle stopped short of the box's right
+                // edge. No padding override: the box's own geometry is what every
+                // other row uses, and the switch sits at the end of it.
+                val box = com.google.android.material.textfield.TextInputLayout(this).apply {
                     isHintEnabled = false
                     boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                     setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
                     boxStrokeColor = DIVIDER
-                    setPadding(dp(16), 0, dp(8), 0)
-                    addView(LinearLayout(this@MainActivity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        addView(label(title, 14f, INK, TypefaceStyle.REGULAR),
-                            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                        addView(sw)
-                    })
+                }
+                // The switch alone: dnsSwitch() scales the whole view around its
+                // centre, so a label carried beside it inside the row is what
+                // dragged the toggle away from the end (measured in the export
+                // dialog, 3.4.56). The label is the caption above the box now.
+                box.addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.END
+                    addView(sw)
+                })
+                LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(caption)
+                    addView(box, belowCaption())
                 }
             }
             MasterDnsTuning.Kind.BALANCING, MasterDnsTuning.Kind.COMPRESSION -> {

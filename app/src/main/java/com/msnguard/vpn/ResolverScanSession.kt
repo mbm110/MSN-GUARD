@@ -42,6 +42,32 @@ class ResolverScanSession {
     @Volatile var running: Boolean = false
         private set
 
+    /**
+     * How many resolvers the scan has passed a verdict on so far — across
+     * every run, so on a Resume it starts from what the earlier run reached.
+     * This is the number the notification and the editor's status line show
+     * while the scan runs; [scanned] itself is only folded in when a run ends.
+     */
+    @Volatile var done: Int = 0
+        private set
+
+    /** How many resolvers the scan has called healthy so far, kept + fresh. */
+    @Volatile var healthyCount: Int = 0
+        private set
+
+    /**
+     * The smallest gap between two progress reports, in milliseconds. A
+     * probe reports every resolver it finishes — thousands for the built-in
+     * lists — and each report becomes a notification update and a message to
+     * the editor; at that rate the system would throttle the notifications
+     * and the editor would be repainted thousands of times for no visible
+     * change. Four a second is what a person can read.
+     */
+    const val PROGRESS_INTERVAL_MS = 250L
+
+    /** When the last progress report was let through (elapsed-realtime clock). */
+    @Volatile private var lastReportAt = Long.MIN_VALUE
+
     /** The scan's total, as the status line and the notification print it. */
     val total: Int get() = list.size
 
@@ -57,6 +83,9 @@ class ResolverScanSession {
         scanned = emptyList()
         healthy = emptyList()
         running = true
+        done = 0
+        healthyCount = 0
+        lastReportAt = Long.MIN_VALUE
         stopFlag.set(false)
     }
 
@@ -64,6 +93,9 @@ class ResolverScanSession {
     fun resume() {
         running = true
         stopFlag.set(false)
+        // The counts already hold what the earlier run reached; only the rate
+        // limiter starts over, so the resumed run's first report goes out.
+        lastReportAt = Long.MIN_VALUE
     }
 
     /**
@@ -74,7 +106,27 @@ class ResolverScanSession {
     fun finish(healthyFound: List<String>, scannedNow: List<String>) {
         healthy = ResolverScanState.mergeHealthy(healthy, healthyFound, list)
         scanned = ResolverScanState.mergeReached(scanned, scannedNow)
+        // The counts settle on what the lists hold once the run is folded in.
+        done = scanned.size
+        healthyCount = healthy.size
         running = false
+    }
+
+    /**
+     * Records that the scan has reached [doneNow] resolvers and found
+     * [healthyNow] healthy so far, and says whether this call should be
+     * reported on: the first one always, then at most one per
+     * [PROGRESS_INTERVAL_MS]. The count is written on every call, so a reader
+     * that comes by between two reports still sees the latest number.
+     *
+     * [nowMs] is injected so the rate limit is pinned by a unit test.
+     */
+    fun progress(doneNow: Int, healthyNow: Int, nowMs: Long): Boolean {
+        if (doneNow > done) done = doneNow
+        if (healthyNow > healthyCount) healthyCount = healthyNow
+        if (lastReportAt != Long.MIN_VALUE && nowMs - lastReportAt < PROGRESS_INTERVAL_MS) return false
+        lastReportAt = nowMs
+        return true
     }
 
     /** Nothing is left to continue: the position is dropped for good. */
@@ -83,5 +135,8 @@ class ResolverScanSession {
         scanned = emptyList()
         healthy = emptyList()
         running = false
+        done = 0
+        healthyCount = 0
+        lastReportAt = Long.MIN_VALUE
     }
 }

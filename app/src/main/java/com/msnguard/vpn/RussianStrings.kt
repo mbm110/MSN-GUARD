@@ -919,7 +919,7 @@ internal object RussianStrings {
         "Copied to clipboard" to "Скопировано в буфер обмена",
         "Scan resolvers" to "Сканировать резолверы",
         "Workers" to "Воркеры",
-        "Save Scanned Resolver" to "Сохранить проверенные резолверы",
+        "Save Scanned Resolvers" to "Сохранить проверенные резолверы",
         "Resolver scan" to "Сканирование резолверов",
         "Last scan" to "Последний скан",
         "Saved %d resolvers as %s" to "Сохранено резолверов: %d под именем %s",

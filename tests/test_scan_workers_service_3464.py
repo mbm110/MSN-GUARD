@@ -90,7 +90,7 @@ REBUILD_MENU = body_of(UI, "fun rebuildSourceDropdown(")
 TOML_BUILDER_CALL = body_of(ENGINE, "internal fun start(") if "internal fun start(" in ENGINE else ""
 
 
-NEW_KEYS = ("Workers", "Save Scanned Resolver", "Resolver scan", "Last scan", "Saved %d resolvers as %s")
+NEW_KEYS = ("Workers", "Save Scanned Resolvers", "Resolver scan", "Last scan", "Saved %d resolvers as %s")
 
 
 # ---- item 1: Workers ------------------------------------------------------
@@ -219,7 +219,7 @@ class Item2VerdictLimits(unittest.TestCase):
 
 class Item3SavedLists(unittest.TestCase):
     def test_the_button_is_not_the_pages_save(self):
-        self.assertIn('createSettingsButton(Strings.t("Save Scanned Resolver"))', EDIT)
+        self.assertIn('createSettingsButton(Strings.t("Save Scanned Resolvers"))', EDIT)
         self.assertEqual(EDIT.count("reparent(resolverHost, saveScannedRow)"), 2)
         # It never stores the config.
         self.assertNotIn("MasterDnsConfigs.upsert(", SAVE_PROMPT)
@@ -379,8 +379,8 @@ class Item6StringsAndVersion(unittest.TestCase):
         self.assertEqual(len(russian_rows), 1150)
 
     def test_version(self):
-        self.assertIn("versionCode = 572", GRADLE)
-        self.assertIn('versionName = "3.4.64"', GRADLE)
+        self.assertIn("versionCode = 573", GRADLE)
+        self.assertIn('versionName = "3.4.65"', GRADLE)
 
 
 if __name__ == "__main__":

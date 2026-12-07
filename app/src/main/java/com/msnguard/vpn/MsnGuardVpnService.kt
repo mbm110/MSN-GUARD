@@ -8208,6 +8208,10 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
      * Tor over WARP has no marker in [currentProtocol] — the chain is decided from
      * the preference, not the config string — so [chainMode] is what distinguishes
      * it here.
+     *
+     * 3.4.65: a DNS connection is named after its own method — StormDNS,
+     * CottenDNS, DNSTT, Soar and the rest — read from the active config, not
+     * after the marker all of them share ([DnsMethodName]).
      */
     private fun prettyProtocol(): String = when {
         currentProtocol.contains(CHAIN_PROTOCOL_MARKER) -> Strings.t("Psiphon over WARP")
@@ -8232,6 +8236,16 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         currentProtocol.contains("GOOL") && CoreConfig.wgOverMasque(this) -> Strings.t("WireGuard")
         currentProtocol.contains("GOOL") -> Strings.t("WARP-on-WARP")
         currentProtocol.isBlank() -> Strings.t("Tunnel")
+        // 3.4.65: every DNS method shares the one marker MASTERDNS, so
+        // title-casing it told the user "MasterDns" whichever method was
+        // carrying the tunnel. The name comes from the active config's engine
+        // instead; engineLabel already returns the translated name.
+        DnsMethodName.isDns(currentProtocol) -> {
+            val configId = runCatching { profiled().getString(MASTERDNS_ACTIVE_CONFIG, "") }
+                .getOrNull().orEmpty()
+            val engine = MasterDnsConfigs.byId(this, configId)?.engine
+            DnsMethodName.displayName(engine, Strings.t("MasterDNS"))
+        }
         else -> currentProtocol.lowercase().replaceFirstChar { it.uppercase() }
     }
 

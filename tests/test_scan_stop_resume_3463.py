@@ -311,7 +311,7 @@ class Item3Resume(unittest.TestCase):
 
     def test_a_resumed_progress_line_counts_from_where_it_stopped(self):
         self.assertIn("val scannedBefore = s.scanned.size", SERVICE_START)
-        self.assertIn("postProgress(scannedBefore + p.processed, s.total, healthyBefore + p.healthy)", SERVICE_START)
+        self.assertIn("postProgress(s, scannedBefore + p.processed, s.total, healthyBefore + p.healthy)", SERVICE_START)
 
     def test_a_finished_resume_reports_the_total_of_kept_and_fresh(self):
         self.assertIn('Strings.tf("%d healthy resolvers found", s.healthy.size)', RENDER_END)
@@ -372,8 +372,8 @@ class Item4SameForBoth(unittest.TestCase):
             'Strings.tf("Scanning… %s · %s healthy", "$done / $total", healthy)', PROGRESS)
         # 3.4.64: both probes report through the service, which posts the same
         # line to the notification and the editor.
-        self.assertIn("postProgress(scannedBefore + p.probed, s.total, healthyBefore + p.healthy)", SERVICE_START)
-        self.assertIn("postProgress(scannedBefore + p.processed, s.total, healthyBefore + p.healthy)", SERVICE_START)
+        self.assertIn("postProgress(s, scannedBefore + p.probed, s.total, healthyBefore + p.healthy)", SERVICE_START)
+        self.assertIn("postProgress(s, scannedBefore + p.processed, s.total, healthyBefore + p.healthy)", SERVICE_START)
         self.assertIn('Strings.tf("Scanning… %s · %s healthy", "$done / $total", healthy)', SCAN_SERVICE)
         self.assertNotIn('Strings.tf("Scanning… %s",', EDIT)
 
@@ -405,8 +405,8 @@ class Item4SameForBoth(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 572", GRADLE)
-        self.assertIn('versionName = "3.4.64"', GRADLE)
+        self.assertIn("versionCode = 573", GRADLE)
+        self.assertIn('versionName = "3.4.65"', GRADLE)
 
 
 if __name__ == "__main__":

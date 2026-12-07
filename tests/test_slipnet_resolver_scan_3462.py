@@ -227,7 +227,7 @@ class Item3ResultLikeStormCotten(unittest.TestCase):
     def test_progress_is_shown_with_probed_alive_and_healthy(self):
         # SlipNet's progress (probed / healthy) reaches the page when the
         # service reports the run's end.
-        self.assertIn("postProgress(scannedBefore + p.probed, s.total, healthyBefore + p.healthy)", SERVICE_START)
+        self.assertIn("postProgress(s, scannedBefore + p.probed, s.total, healthyBefore + p.healthy)", SERVICE_START)
         receiver = body_of(UI, "val scanReceiver = object : BroadcastReceiver()")
         self.assertIn("renderScanEnd()", receiver)
 
@@ -353,8 +353,8 @@ class UnitTestsExist(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 572", GRADLE)
-        self.assertIn('versionName = "3.4.64"', GRADLE)
+        self.assertIn("versionCode = 573", GRADLE)
+        self.assertIn('versionName = "3.4.65"', GRADLE)
 
 
 if __name__ == "__main__":
