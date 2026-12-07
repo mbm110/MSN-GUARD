@@ -62,8 +62,14 @@ class ResolverScanSession {
      * the editor; at that rate the system would throttle the notifications
      * and the editor would be repainted thousands of times for no visible
      * change. Four a second is what a person can read.
+     *
+     * In a companion object because `const val` is not allowed in a plain
+     * class; the name is unchanged, so callers still say
+     * `ResolverScanSession.PROGRESS_INTERVAL_MS`.
      */
-    const val PROGRESS_INTERVAL_MS = 250L
+    companion object {
+        const val PROGRESS_INTERVAL_MS = 250L
+    }
 
     /** When the last progress report was let through (elapsed-realtime clock). */
     @Volatile private var lastReportAt = Long.MIN_VALUE
