@@ -183,7 +183,8 @@ class ResolverScanStateTest {
         // A CIDR is not a resolver; the engine rejects it and reports it. Without
         // a key for it a Resume would hand it to the engine forever.
         val odd = listOf("10.0.0.0/8", "8.8.8.8")
-        assertTrue(ResolverScanState.remaining(odd, listOf("10.0.0.0/8")).isEmpty())
+        assertEquals(listOf("8.8.8.8"), ResolverScanState.remaining(odd, listOf("10.0.0.0/8")))
+        assertTrue(ResolverScanState.remaining(odd, listOf("10.0.0.0/8", "8.8.8.8:53")).isEmpty())
     }
 
     @Test
