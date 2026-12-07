@@ -209,8 +209,8 @@ class LivenessAndTeardown(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 569", GRADLE)
-        self.assertIn('versionName = "3.4.61"', GRADLE)
+        self.assertIn("versionCode = 570", GRADLE)
+        self.assertIn('versionName = "3.4.62"', GRADLE)
 
 
 if __name__ == "__main__":

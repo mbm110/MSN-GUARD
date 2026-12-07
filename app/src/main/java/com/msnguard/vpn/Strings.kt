@@ -53,6 +53,12 @@ object Strings {
         "Device ID" to Triple("Device ID", "شناسهٔ دستگاه", "设备 ID"),
         "Copied to clipboard" to Triple("Copied to clipboard", "در کلیپ‌بورد کپی شد", "已复制到剪贴板"),
         "Scan resolvers" to Triple("Scan resolvers", "اسکن ریزالورها", "扫描解析器"),
+        "No resolvers to scan" to Triple("No resolvers to scan", "ریزالوری برای اسکن نیست", "没有可扫描的解析器"),
+        "Scanning… %s · %s alive · %s healthy" to Triple(
+            "Scanning… %s · %s alive · %s healthy",
+            "اسکن… %s · %s زنده · %s سالم",
+            "正在扫描… %s · %s 个可用 · %s 个健康",
+        ),
         "%d healthy resolvers found" to Triple("%d healthy resolvers found", "%d ریزالور سالم پیدا شد", "找到 %d 个可用解析器"),
         "Enter the domain first" to Triple("Enter the domain first", "اول دامنه را وارد کنید", "请先输入域名"),
         "A scan is already running" to Triple("A scan is already running", "یک اسکن در حال اجراست", "已有一个扫描正在运行"),

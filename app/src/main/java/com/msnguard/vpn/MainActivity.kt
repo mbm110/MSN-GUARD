@@ -2297,6 +2297,70 @@ class MainActivity : Activity() {
     }
 
     /**
+     * 3.4.62: the editor's Scan button for the eight SlipNet modes.
+     *
+     * SlipNet's own two-phase scan, on the list the dropdown stands for:
+     * phase 1 asks every candidate one query (alive?), phase 2 runs the six
+     * tunnel checks on the survivors, and only a 6 of 6 resolver is written
+     * into the box — as Custom, exactly what typing into it does. Save is
+     * still the user's; this only fills the box.
+     *
+     * Off the UI thread, and cancellable: pressing the button again while a
+     * scan runs stops it and keeps whatever it had found until then.
+     */
+    private fun scanSlipNetResolvers(
+        domain: String,
+        listText: String,
+        status: TextView,
+        running: java.util.concurrent.atomic.AtomicBoolean,
+        setRunning: (Boolean) -> Unit,
+        page: View?,
+        onHealthy: (String) -> Unit,
+    ) {
+        // Hostnames are resolved in Kotlin first: the scan's sockets are
+        // Kotlin's, and the engine resolves them the same way before a connect.
+        val resolvers = SlipNetSettings.resolverTokens(listText).mapNotNull { token ->
+            SlipNetEngine.resolverAddress(token)
+        }
+        if (resolvers.isEmpty()) {
+            toastShort(Strings.t("No resolvers to scan"))
+            return
+        }
+        val querySize = masterDnsSlipnet.dnsPayloadSize
+        running.set(true)
+        setRunning(true)
+        status.visibility = View.VISIBLE
+        status.text = Strings.tf("Scanning… %s", "0 / ${resolvers.size}")
+        Thread({
+            val outcome = SlipNetResolverScan.scan(
+                resolvers, domain, querySize,
+                onProgress = { p ->
+                    runOnUiThread {
+                        if (page !== masterDnsEditorPage) return@runOnUiThread
+                        status.text = Strings.tf(
+                            "Scanning… %s · %s alive · %s healthy",
+                            "${p.probed} / ${p.total}", p.alive, p.healthy,
+                        )
+                    }
+                },
+                cancelled = { !running.get() || page !== masterDnsEditorPage },
+            )
+            runOnUiThread {
+                setRunning(false)
+                if (page !== masterDnsEditorPage) return@runOnUiThread
+                if (!outcome.completed) {
+                    status.text = Strings.t("Scan stopped before finishing")
+                    toastShort(Strings.t("Scan stopped before finishing"))
+                    return@runOnUiThread
+                }
+                val healthyText = outcome.healthy.joinToString("\n")
+                if (healthyText.isNotBlank()) onHealthy(healthyText)
+                status.text = Strings.tf("%d healthy resolvers found", outcome.healthy.size)
+            }
+        }, "slipnet-resolver-scan").start()
+    }
+
+    /**
      * 3.4.61: Save on a locked page writes everything that page shows — the
      * resolver pair, Fast mode, Parallel MTU and the whole Advance block — and
      * nothing else.
@@ -3557,18 +3621,28 @@ class MainActivity : Activity() {
                 .apply { topMargin = dp(10) }
         }
 
-        // 3.4.61: Scan — the engine's own probe over the list the dropdown
-        // currently stands for. Hidden for the eight SlipNet modes: their
-        // service binary carries no scan mode, and a different probe under this
-        // button would report a different verdict than a connect.
+        // 3.4.62: Scan — for the eight SlipNet modes this is SlipNet's own
+        // two-phase scan (alive, then six tunnel checks; only 6 of 6 is
+        // healthy), built on the app's existing UDP probe. Storm/Cotten keep
+        // the engine's own probe. Same button, same place in the resolver
+        // group; only the verdict behind it depends on the engine.
         val scanStatus = label("", 12f, MUTED).apply {
             visibility = View.GONE
             setPadding(0, dp(6), 0, 0)
         }
         var scanRunning = false
+        // The SlipNet scan's own stop flag, read from its worker thread: an
+        // AtomicBoolean, so a press on the UI thread is always seen there.
+        val slipnetScanRunning = java.util.concurrent.atomic.AtomicBoolean(false)
         val scanResolversRow = createSettingsButton(Strings.t("Scan resolvers")) {
-            if (scanRunning) return@createSettingsButton
-            if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) return@createSettingsButton
+            if (scanRunning) {
+                // Only the SlipNet scan is stopped from the button: its worker
+                // polls this flag and keeps what it found until then. The
+                // Storm/Cotten scan keeps its 3.4.61 behaviour (a second press
+                // does nothing).
+                if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) slipnetScanRunning.set(false)
+                return@createSettingsButton
+            }
             val domain = masterDnsEditorFields["domain"]?.text?.toString()?.trim().orEmpty()
             if (domain.isBlank()) {
                 toastShort(Strings.t("Enter the domain first"))
@@ -3578,6 +3652,24 @@ class MainActivity : Activity() {
                 resolverEdit?.text?.toString()?.trim().orEmpty()
             } else {
                 MasterDnsResolvers.read(this, masterDnsResolverSource)
+            }
+            if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) {
+                // SlipNet's own two-phase scan. It opens no engine process and
+                // takes no lock from EngineScanner.
+                scanSlipNetResolvers(
+                    domain = domain, listText = listText, status = scanStatus,
+                    running = slipnetScanRunning, setRunning = { scanRunning = it },
+                    page = masterDnsEditorPage, onHealthy = { healthyText ->
+                        resolverGuard = true
+                        resolverEdit?.setText(healthyText)
+                        resolverGuard = false
+                        masterDnsResolverSource = MasterDnsResolvers.SOURCE_CUSTOM
+                        syncResolverLabel()
+                        applyResolverHint()
+                        basicBody.post { rebuildCottenSection?.invoke() }
+                    },
+                )
+                return@createSettingsButton
             }
             if (!EngineScanner.tryAcquire()) {
                 toastShort(Strings.t("A scan is already running"))

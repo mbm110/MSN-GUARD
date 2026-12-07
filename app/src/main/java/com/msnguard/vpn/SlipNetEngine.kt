@@ -298,6 +298,13 @@ object SlipNetEngine {
         SlipNetSettings.resolverTokens(resolverText(context, config))
             .mapNotNull { token -> tokenToAddress(token) }
 
+    /**
+     * A resolver token as the engine dials it: `ip` or `ip:port`, with a
+     * hostname resolved here first (the Go side has no resolver on Android).
+     * Null for a token that is neither an address nor a resolvable name.
+     */
+    fun resolverAddress(token: String): String? = tokenToAddress(token)
+
     private fun tokenToAddress(token: String): String? {
         val (host, port) = splitHostPort(token)
         val ip = literalOrResolve(host) ?: return null

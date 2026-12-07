@@ -109,33 +109,13 @@ object SlipNetProbe {
 
     private const val ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 
-    // ---- one query ----
+    // ---- shared query builders (3.4.62) ----
 
-    private fun ask(addr: InetAddress, port: Int, name: String, random: SecureRandom): Boolean {
-        val id = random.nextInt(0xFFFF)
-        val query = buildQuery(id, name) ?: return false
-        val sock = DatagramSocket()
-        return try {
-            sock.soTimeout = TIMEOUT_MS
-            sock.send(DatagramPacket(query, query.size, InetSocketAddress(addr, port)))
-            val buf = ByteArray(1500)
-            val resp = DatagramPacket(buf, buf.size)
-            sock.receive(resp)
-            if (resp.length < 12) return false
-            val rid = ((buf[0].toInt() and 0xFF) shl 8) or (buf[1].toInt() and 0xFF)
-            val flags = ((buf[2].toInt() and 0xFF) shl 8) or (buf[3].toInt() and 0xFF)
-            val isResponse = (flags and 0x8000) != 0
-            val rcode = flags and 0x000F
-            // 2 = SERVFAIL, 5 = REFUSED: the path failed, keep looking smaller.
-            rid == id && isResponse && rcode != 2 && rcode != 5
-        } catch (_: Exception) {
-            false
-        } finally {
-            try { sock.close() } catch (_: Exception) {}
-        }
-    }
-
-    private fun buildQuery(id: Int, name: String): ByteArray? {
+    /**
+     * A standard query: RD set, one question, [qtype] for [name]. The same
+     * bytes for every caller — auto-tune builds TXT through here too.
+     */
+    internal fun buildTypedQuery(id: Int, name: String, qtype: Int, ednsPayload: Int = 0): ByteArray? {
         val out = java.io.ByteArrayOutputStream()
         out.write((id ushr 8) and 0xFF)
         out.write(id and 0xFF)
@@ -144,7 +124,7 @@ object SlipNetProbe {
         out.write(0x00); out.write(0x01) // QDCOUNT = 1
         out.write(0x00); out.write(0x00)
         out.write(0x00); out.write(0x00)
-        out.write(0x00); out.write(0x00)
+        out.write(0x00); out.write(if (ednsPayload > 0) 0x01 else 0x00) // ARCOUNT
         var total = 12
         for (label in name.trim('.').split('.')) {
             val b = label.toByteArray(Charsets.US_ASCII)
@@ -155,12 +135,82 @@ object SlipNetProbe {
             if (total > 250) return null
         }
         out.write(0x00) // root
-        out.write(0x00); out.write(0x10) // QTYPE TXT
+        out.write((qtype ushr 8) and 0xFF); out.write(qtype and 0xFF)
         out.write(0x00); out.write(0x01) // QCLASS IN
+        if (ednsPayload > 0) {
+            // OPT pseudo-RR (RFC 6891): root name, TYPE=41, CLASS=payload size,
+            // then extended-rcode, version, flags (2) and RDATA length (2).
+            out.write(0x00)
+            out.write(0x00); out.write(0x29)
+            out.write((ednsPayload ushr 8) and 0xFF); out.write(ednsPayload and 0xFF)
+            out.write(0x00); out.write(0x00)
+            out.write(0x00); out.write(0x00)
+            out.write(0x00); out.write(0x00)
+        }
         return out.toByteArray()
     }
 
-    private fun parseTarget(token: String): Pair<InetAddress, Int>? {
+    /** A plain query for [name] with no EDNS record. */
+    internal fun buildQuery(id: Int, name: String, qtype: Int): ByteArray? =
+        buildTypedQuery(id, name, qtype, 0)
+
+    // ---- one query ----
+
+    /**
+     * One UDP DNS query and its raw reply, or null when nothing usable came
+     * back. The single socket primitive every probe in this file goes through.
+     *
+     * With [requireHealthy] a reply of ANY rcode counts except SERVFAIL and
+     * REFUSED — the auto-tune meaning, kept exactly: there the path failed.
+     * Without it, any reply at all counts (the scan's phase-1 meaning).
+     */
+    internal fun exchange(
+        addr: InetAddress,
+        port: Int,
+        query: ByteArray,
+        id: Int,
+        timeoutMs: Int,
+        requireHealthy: Boolean,
+        bufferSize: Int = 1500,
+    ): ByteArray? {
+        val sock = DatagramSocket()
+        return try {
+            sock.soTimeout = timeoutMs
+            sock.send(DatagramPacket(query, query.size, InetSocketAddress(addr, port)))
+            val buf = ByteArray(bufferSize)
+            val resp = DatagramPacket(buf, buf.size)
+            sock.receive(resp)
+            if (resp.length < 12) return null
+            val rid = ((buf[0].toInt() and 0xFF) shl 8) or (buf[1].toInt() and 0xFF)
+            val flags = ((buf[2].toInt() and 0xFF) shl 8) or (buf[3].toInt() and 0xFF)
+            val isResponse = (flags and 0x8000) != 0
+            val rcode = flags and 0x000F
+            if (rid != id || !isResponse) return null
+            // 2 = SERVFAIL, 5 = REFUSED: the path failed, keep looking smaller.
+            if (requireHealthy && (rcode == 2 || rcode == 5)) return null
+            buf.copyOf(resp.length)
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { sock.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun ask(addr: InetAddress, port: Int, name: String, random: SecureRandom): Boolean {
+        val id = random.nextInt(0xFFFF)
+        val query = buildTypedQuery(id, name, QTYPE_TXT) ?: return false
+        return exchange(addr, port, query, id, TIMEOUT_MS, requireHealthy = true) != null
+    }
+
+    private const val QTYPE_TXT = 16
+
+    /** One query handed to a resolver; the raw reply, or null when none came. */
+    fun interface DnsTransport {
+        fun query(query: ByteArray): ByteArray?
+    }
+
+    /** `ip`, `ip:port` and `[v6]:port` to a socket target; port defaults to 53. */
+    internal fun parseTarget(token: String): Pair<InetAddress, Int>? {
         val (host, port) = if (token.startsWith("[")) {
             val close = token.indexOf(']')
             if (close < 0) return null

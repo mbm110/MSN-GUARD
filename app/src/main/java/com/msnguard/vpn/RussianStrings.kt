@@ -918,6 +918,8 @@ internal object RussianStrings {
         "Device ID" to "ID устройства",
         "Copied to clipboard" to "Скопировано в буфер обмена",
         "Scan resolvers" to "Сканировать резолверы",
+        "No resolvers to scan" to "Нет резолверов для сканирования",
+        "Scanning… %s · %s alive · %s healthy" to "Сканирование… %s · %s отвечают · %s рабочих",
         "%d healthy resolvers found" to "Найдено рабочих резолверов: %d",
         "Enter the domain first" to "Сначала введите домен",
         "A scan is already running" to "Сканирование уже выполняется",

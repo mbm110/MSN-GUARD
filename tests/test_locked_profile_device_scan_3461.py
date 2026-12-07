@@ -179,8 +179,22 @@ class Item3ScanButton(unittest.TestCase):
         self.assertIn("MTU_TEST_TIMEOUT_RESOLVERS = 1.5", TUNING)
         self.assertIn("MTU_TEST_RETRIES_RESOLVERS = 3", TUNING)
 
-    def test_slipnet_is_not_offered_a_probe_its_binary_lacks(self):
-        self.assertIn("if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) return@createSettingsButton", EDIT)
+    def test_slipnet_gets_slipnets_own_scan_never_the_mtu_probe(self):
+        # 3.4.62 reversed 3.4.61's hide: the button now works for the eight
+        # SlipNet modes, with SlipNet's own two-phase scan. What must NEVER
+        # happen is that path reaching the engine's --scan-only / MTU probe:
+        # its verdict answers a different question than a DNS tunnel asks.
+        self.assertNotIn(
+            "if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) return@createSettingsButton", EDIT)
+        self.assertIn("if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) {", EDIT)
+        slipnet_branch = body_of(UI, "private fun scanSlipNetResolvers(")
+        for engine_probe in ("EngineScanner", "--scan-only", "MasterDnsEngine", "writeScanTree", "tryAcquire"):
+            self.assertNotIn(engine_probe, slipnet_branch, engine_probe)
+        self.assertIn("SlipNetResolverScan.scan(", slipnet_branch)
+        # The branch returns before the Storm/Cotten probe can run.
+        click = EDIT[EDIT.index('createSettingsButton(Strings.t("Scan resolvers"))'):]
+        self.assertLess(click.index("scanSlipNetResolvers("), click.index("if (!EngineScanner.tryAcquire())"))
+        self.assertIn("return@createSettingsButton", click[click.index("scanSlipNetResolvers("):click.index("if (!EngineScanner.tryAcquire())")])
         self.assertIn("libslipnetsvc", "libslipnetsvc")  # documented in EngineScanner's KDoc
 
 
@@ -236,8 +250,8 @@ class Item5FastRefresh(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 569", GRADLE)
-        self.assertIn('versionName = "3.4.61"', GRADLE)
+        self.assertIn("versionCode = 570", GRADLE)
+        self.assertIn('versionName = "3.4.62"', GRADLE)
 
 
 if __name__ == "__main__":
