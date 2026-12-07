@@ -3753,19 +3753,15 @@ class MainActivity : Activity() {
             )
         }
 
-        /**
-         * Starts one run of the right probe, in the scan service.
-         *
-         * A fresh start scans the list the page stands for from the top; a
-         * Resume continues the stopped scan from its first unscanned resolver
-         * and needs no list from the page. The service owns the scan from here.
-         */
-        fun scanWorkers(): Int = ResolverScanTuning.clampWorkers(scanWorkersSeek?.progress?.plus(1))
-
         // 3.4.64: Workers — how many resolvers the scan tests at once, for both
         // probes. It changes the scan only; a connect keeps its own
         // "Parallel MTU tests" value. Kept across restarts.
         val scanWorkersPrefs = getSharedPreferences(ResolverScanTuning.PREFS, Context.MODE_PRIVATE)
+        var scanWorkersSeek: android.widget.SeekBar? = null
+
+        /** The Workers value the scan runs with, from the slider. */
+        fun scanWorkers(): Int = ResolverScanTuning.clampWorkers(scanWorkersSeek?.progress?.plus(1))
+
         val scanWorkersValueLabel = label(
             ResolverScanTuning.parseWorkers(scanWorkersPrefs.getString(ResolverScanTuning.WORKERS_KEY, null)).toString(),
             14f, INK, TypefaceStyle.MEDIUM,
@@ -3775,6 +3771,13 @@ class MainActivity : Activity() {
             setPadding(0, dp(10), 0, 0)
         }
 
+        /**
+         * Starts one run of the right probe, in the scan service.
+         *
+         * A fresh start scans the list the page stands for from the top; a
+         * Resume continues the stopped scan from its first unscanned resolver
+         * and needs no list from the page. The service owns the scan from here.
+         */
         fun startScan(resume: Boolean) {
             val domain = masterDnsEditorFields["domain"]?.text?.toString()?.trim().orEmpty()
             if (domain.isBlank()) {
@@ -3814,7 +3817,6 @@ class MainActivity : Activity() {
         }
 
         /** The Workers value the scan runs with, from the slider. */
-        var scanWorkersSeek: android.widget.SeekBar? = null
         scanWorkersRow.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
