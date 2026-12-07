@@ -52,15 +52,55 @@ object EngineScanner {
     data class Progress(val processed: Int, val total: Int, val healthy: Int)
 
     data class Outcome(
+        /** Resolvers the engine called valid, in the order the engine named them. */
         val healthy: List<String>,
         val total: Int,
+        /**
+         * True only when the engine reached its own `complete` line and the
+         * scan was not cancelled. False for every other ending; [healthy] then
+         * still holds what the scan had found until that moment.
+         */
         val completed: Boolean,
         /** The engine's own cache file from this run, if it wrote one. */
         val cacheLog: File?,
+        /** Why the scan ended. [StopReason.COMPLETE] when [completed] is true. */
+        val stopReason: StopReason,
+        /**
+         * Resolvers the engine has passed a verdict on (valid or rejected), in
+         * its own spelling (`ip:port`). Everything in the scanned list that is
+         * not here was never reached, which is what a Resume continues from.
+         */
+        val scanned: List<String>,
     )
+
+    /** The default name a scan logs under; the refresh passes its own. */
+    const val DEFAULT_LOG_LABEL = "Resolver scan"
+
+    /** The refresh logs under this name, so its lines are told from the button's. */
+    const val REFRESH_LOG_LABEL = "Resolver cache refresh"
+
+    /** A scan logs its progress once per this many verdicts, never per line. */
+    internal const val PROGRESS_LOG_EVERY = 500
 
     /** How long the engine may go silent before the scan is treated as stuck. */
     private const val STALL_TIMEOUT_MS = 90_000L
+
+    /**
+     * Why a scan ended the way it did. The log and the status line both name
+     * it, so a scan that stopped is never a mystery in a forwarded log.
+     */
+    enum class StopReason {
+        /** Ran to the engine's own `complete` line. */
+        COMPLETE,
+        /** The engine said nothing for [STALL_TIMEOUT_MS] after its last line. */
+        STALLED,
+        /** The caller's [scan] `cancelled` flag went up: Stop, or the page closed. */
+        CANCELLED,
+        /** The engine exited without the `complete` line. */
+        ENGINE_EXITED,
+        /** No engine binary, or the scan tree could not be written. */
+        NOT_STARTED,
+    }
 
     /** Strips the colour markup the engine wraps around human lines. */
     private val ANSI = Regex("\\u001B\\[[;\\d]*m")
@@ -104,9 +144,23 @@ object EngineScanner {
      * found. Blocking: call from a background thread. [cancelled] is polled
      * between lines and kills the child promptly.
      *
-     * A run that stalls for [STALL_TIMEOUT_MS] without a single scan line, or
-     * that ends without the complete line, returns `completed = false` — the
-     * caller must then keep whatever cache it already had.
+     * The stall budget is [STALL_TIMEOUT_MS] of *silence*, measured from the
+     * engine's last line — any line, not only a `WD_SCAN` one. A scan that
+     * keeps producing output may therefore run for as long as it takes; a
+     * 7,629-resolver list legitimately runs for many minutes. (Before 3.4.63
+     * the deadline was computed once, before the loop, so every scan longer
+     * than 90 s was killed at the first quiet poll past that mark, with the
+     * engine still working. The stall guard itself is unchanged: an engine
+     * that goes silent is still killed 90 s after its last line.)
+     *
+     * Every scan writes its start, its progress every [PROGRESS_LOG_EVERY]
+     * verdicts, and the exact reason it ended to [ConnectionLog], under
+     * [logLabel] — so a forwarded log says which scan spoke and why it stopped.
+     *
+     * A run that stalls, is cancelled, or ends without the complete line
+     * returns `completed = false`; the caller must then keep whatever cache it
+     * already had. [Outcome.healthy] and [Outcome.scanned] still hold what the
+     * scan had found and reached until that moment.
      */
     fun scan(
         context: Context,
@@ -116,28 +170,38 @@ object EngineScanner {
         workDir: File,
         onProgress: (Progress) -> Unit = {},
         cancelled: () -> Boolean = { false },
+        logLabel: String = DEFAULT_LOG_LABEL,
     ): Outcome {
         val total = resolverCount(resolversText)
         val healthy = LinkedHashSet<String>()
+        val scanned = LinkedHashSet<String>()
         val binary = MasterDnsEngine.binaryFor(context, config.engine)
+        fun notStarted(reason: String): Outcome {
+            ConnectionLog.record("$logLabel: not started — $reason")
+            return Outcome(emptyList(), total, completed = false, cacheLog = null, StopReason.NOT_STARTED, emptyList())
+        }
         if (!binary.isFile || !binary.canExecute()) {
-            return Outcome(emptyList(), total, completed = false, cacheLog = null)
+            return notStarted("the engine binary is missing or not executable")
         }
         val configFile = try {
             MasterDnsEngine.writeScanTree(context, workDir, config, key, resolversText)
-        } catch (_: Exception) {
-            return Outcome(emptyList(), total, completed = false, cacheLog = null)
+        } catch (e: Exception) {
+            return notStarted("the scan config could not be written (${e.message})")
         }
 
         var completed = false
-        var failed = false
+        var stopReason = StopReason.ENGINE_EXITED
+        var processed = 0
         val process = try {
             ProcessBuilder(binary.absolutePath, "--config", configFile.absolutePath, "--scan-only")
                 .redirectErrorStream(true)
                 .start()
-        } catch (_: Exception) {
-            return Outcome(emptyList(), total, completed = false, cacheLog = null)
+        } catch (e: Exception) {
+            return notStarted("the engine could not be started (${e.message})")
         }
+        ConnectionLog.record(
+            "$logLabel: started — engine ${config.engine}, domain ${config.domain}, $total resolvers"
+        )
 
         try {
             val queue = ArrayBlockingQueue<String>(4096)
@@ -160,41 +224,55 @@ object EngineScanner {
                 }
             }, "resolver-scan-reader").apply { isDaemon = true; start() }
 
-            var processed = 0
-            val deadline = System.currentTimeMillis() + STALL_TIMEOUT_MS
+            // Silence is measured from the engine's LAST LINE, so the budget is
+            // renewed by every line that arrives — see the KDoc and StallWatch.
+            val stall = StallWatch(STALL_TIMEOUT_MS).apply { start(System.currentTimeMillis()) }
             while (true) {
                 if (cancelled()) {
-                    failed = true
+                    stopReason = StopReason.CANCELLED
                     break
                 }
                 val line = queue.poll(500, TimeUnit.MILLISECONDS)
                 if (line == null) {
                     if (!reader.isAlive && !process.isAlive) break
-                    if (System.currentTimeMillis() > deadline) {
-                        failed = true
+                    if (stall.isStalled(System.currentTimeMillis())) {
+                        stopReason = StopReason.STALLED
                         break
                     }
                     continue
                 }
+                // Any output proves the engine is alive, so the silence budget
+                // starts over here — whatever kind of line this is.
+                stall.lineArrived(System.currentTimeMillis())
                 val parsed = parseLine(line)
                 when (parsed.kind) {
                     ScanLine.Kind.VALID -> {
-                        if (parsed.resolver.isNotBlank()) healthy.add(parsed.resolver)
+                        if (parsed.resolver.isNotBlank()) {
+                            healthy.add(parsed.resolver)
+                            scanned.add(parsed.resolver)
+                        }
                         processed++
                         onProgress(Progress(processed, total, healthy.size))
                     }
                     ScanLine.Kind.REJECTED -> {
+                        if (parsed.resolver.isNotBlank()) scanned.add(parsed.resolver)
                         processed++
                         onProgress(Progress(processed, total, healthy.size))
                     }
                     ScanLine.Kind.COMPLETE -> {
                         completed = true
+                        stopReason = StopReason.COMPLETE
                         if (parsed.total > 0) {
                             onProgress(Progress(parsed.total, parsed.total, healthy.size))
                         }
                         break
                     }
                     ScanLine.Kind.OTHER -> Unit
+                }
+                if (processed > 0 && processed % PROGRESS_LOG_EVERY == 0) {
+                    ConnectionLog.record(
+                        "$logLabel: $processed / $total scanned, ${healthy.size} healthy so far"
+                    )
                 }
             }
         } finally {
@@ -203,14 +281,35 @@ object EngineScanner {
                 if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
             }
         }
-        if (cancelled()) failed = true
-
-        val cache = newestCacheLog(File(workDir, "logs"))
+        // Cancellation after the loop only re-labels an ending that was not
+        // already a verdict of its own: a stall is still a stall if Stop is
+        // pressed a moment later, and a finished scan stays finished.
+        if (cancelled() && stopReason == StopReason.ENGINE_EXITED) stopReason = StopReason.CANCELLED
+        val scannedList = scanned.toList()
+        when (stopReason) {
+            StopReason.COMPLETE -> ConnectionLog.record(
+                "$logLabel: complete — $total scanned, ${healthy.size} healthy"
+            )
+            StopReason.STALLED -> ConnectionLog.record(
+                "$logLabel: stopped — stalled, no engine output for ${STALL_TIMEOUT_MS / 1000} s " +
+                    "($processed / $total scanned, ${healthy.size} healthy)"
+            )
+            StopReason.CANCELLED -> ConnectionLog.record(
+                "$logLabel: stopped — cancelled ($processed / $total scanned, ${healthy.size} healthy)"
+            )
+            StopReason.ENGINE_EXITED -> ConnectionLog.record(
+                "$logLabel: stopped — the engine exited without its complete line " +
+                    "($processed / $total scanned, ${healthy.size} healthy)"
+            )
+            StopReason.NOT_STARTED -> Unit
+        }
         return Outcome(
             healthy = healthy.toList(),
             total = total,
-            completed = completed && !failed,
-            cacheLog = cache,
+            completed = completed,
+            cacheLog = newestCacheLog(File(workDir, "logs")),
+            stopReason = stopReason,
+            scanned = scannedList,
         )
     }
 
@@ -238,7 +337,12 @@ object EngineScanner {
         // A previous interrupted run leaves a tree behind; the engine truncates
         // its own cache file on open, so starting clean is the honest default.
         runCatching { scratch.deleteRecursively() }
-        val outcome = scan(context, config, key, resolversText, scratch, onProgress, cancelled)
+        // The refresh's own log label, so a forwarded log tells its scan from
+        // the editor button's. Its behaviour is otherwise the one scan().
+        val outcome = scan(
+            context, config, key, resolversText, scratch, onProgress, cancelled,
+            logLabel = REFRESH_LOG_LABEL,
+        )
         val fresh = outcome.cacheLog
         if (!outcome.completed || fresh == null || fresh.length() == 0L) {
             runCatching { scratch.deleteRecursively() }

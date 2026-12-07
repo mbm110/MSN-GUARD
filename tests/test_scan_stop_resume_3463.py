@@ -1,0 +1,411 @@
+"""3.4.63: the scan no longer dies at 90 s, and Stop / keep / Resume are the
+same for both probes.
+
+One test per clause of the change, pinned on the source that owns it:
+
+  item 0  — the stall budget is renewed by every engine line (silence, not
+            elapsed time), the scan logs start / progress / the exact reason
+            it stopped, and the background refresh gets the same fix;
+  item 1  — Stop on the engine's probe; a stopped scan keeps what it found,
+            for both probes; Resume continues from the first unscanned
+            resolver and merges without a duplicate; a change to the source or
+            the list drops Resume; the progress line carries the healthy count
+            for both probes; both probes log.
+
+Structural checks only: they prove the code says this, not that a phone
+behaves this way.
+"""
+
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+APP = ROOT / "app/src/main/java/com/msnguard/vpn"
+TEST = ROOT / "app/src/test/java/com/msnguard/vpn"
+UI = (APP / "MainActivity.kt").read_text(encoding="utf-8")
+SCANNER = (APP / "EngineScanner.kt").read_text(encoding="utf-8")
+WATCH = (APP / "StallWatch.kt").read_text(encoding="utf-8")
+STATE = (APP / "ResolverScanState.kt").read_text(encoding="utf-8")
+SLIPNET = (APP / "SlipNetResolverScan.kt").read_text(encoding="utf-8")
+SVC = (APP / "MsnGuardVpnService.kt").read_text(encoding="utf-8")
+STRINGS = (APP / "Strings.kt").read_text(encoding="utf-8")
+RUSSIAN = (APP / "RussianStrings.kt").read_text(encoding="utf-8")
+KTEST_STATE = (TEST / "ResolverScanStateTest.kt").read_text(encoding="utf-8")
+KTEST_SLIPNET = (TEST / "SlipNetResolverScanTest.kt").read_text(encoding="utf-8")
+GRADLE = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
+
+
+def body_of(text, signature):
+    """Brace-balanced body of the function starting at [signature]."""
+    at = text.index(signature)
+    cursor, depth = text.index("(", at), 0
+    while True:
+        char = text[cursor]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        cursor += 1
+    opened = text.index("{", cursor)
+    depth, cursor = 0, opened
+    while cursor < len(text):
+        if text[cursor] == "{":
+            depth += 1
+        elif text[cursor] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[at:cursor + 1]
+        cursor += 1
+    raise AssertionError(f"{signature} has no closing brace")
+
+
+def code_only(text):
+    """Source without comments, so a pin reads CODE, not prose."""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return "\n".join(line for line in text.splitlines() if not line.strip().startswith("//"))
+
+
+EDIT = body_of(UI, "private fun editMasterDnsConfig(")
+SCAN_FUN = body_of(SCANNER, "fun scan(")
+REFRESH_FUN = body_of(SCANNER, "fun refreshCache(")
+START_SCAN = body_of(UI, "fun startScan(")
+SCAN_FINISHED = body_of(UI, "fun scanFinished(")
+WRITE_BOX = body_of(UI, "fun writeHealthyIntoBox(")
+PROGRESS = body_of(UI, "fun progressLine(")
+SLIPNET_SCAN = body_of(SLIPNET, "fun scan(")
+SLIPNET_UI = body_of(UI, "private fun scanSlipNetResolvers(")
+CLICK = EDIT[EDIT.index('createSettingsButton(Strings.t("Scan resolvers"))'):]
+CLEAR_HOOK = body_of(UI, "fun clearResume(")
+
+NEW_KEYS = (
+    "Stop",
+    "Scan stopped — %d healthy resolvers kept",
+    "stalled",
+    "cancelled",
+    "engine exited early",
+    "Scanning… %s · %s healthy",
+)
+
+
+# ---- item 0: the stall budget ------------------------------------------
+
+class Item0StallBudget(unittest.TestCase):
+    def test_the_budget_is_renewed_by_every_engine_line(self):
+        # Not computed once before the loop: every line that arrives starts
+        # the silence budget over, whatever kind of line it is.
+        self.assertIn("StallWatch(STALL_TIMEOUT_MS)", code_only(SCAN_FUN))
+        self.assertIn("stall.lineArrived(System.currentTimeMillis())", code_only(SCAN_FUN))
+        self.assertNotIn("val deadline = System.currentTimeMillis() + STALL_TIMEOUT_MS", code_only(SCANNER))
+
+    def test_the_renewal_happens_before_the_line_is_parsed(self):
+        # So chatter renews the budget exactly as a WD_SCAN line does.
+        loop = code_only(SCAN_FUN)
+        self.assertLess(loop.index("stall.lineArrived("), loop.index("val parsed = parseLine(line)"))
+
+    def test_the_stall_guard_itself_is_kept(self):
+        self.assertIn("private const val STALL_TIMEOUT_MS = 90_000L", SCANNER)
+        self.assertIn("stall.isStalled(System.currentTimeMillis())", code_only(SCAN_FUN))
+        self.assertIn("StopReason.STALLED", code_only(SCAN_FUN))
+
+    def test_the_watch_is_silence_not_elapsed_time(self):
+        self.assertIn("fun lineArrived(nowMs: Long)", WATCH)
+        self.assertIn("deadline = nowMs + budgetMs", WATCH)
+        self.assertIn("fun isStalled(nowMs: Long): Boolean = running && nowMs > deadline", WATCH)
+
+    def test_a_stalled_scan_reports_it(self):
+        self.assertIn("stalled, no engine output for", SCAN_FUN)
+        self.assertIn("StopReason.STALLED -> ConnectionLog.record(", SCAN_FUN)
+
+    def test_the_scan_logs_its_start_with_engine_domain_and_total(self):
+        self.assertIn(
+            '"$logLabel: started — engine ${config.engine}, domain ${config.domain}, $total resolvers"',
+            SCAN_FUN,
+        )
+
+    def test_the_scan_logs_its_progress_periodically(self):
+        self.assertIn("internal const val PROGRESS_LOG_EVERY = 500", SCANNER)
+        self.assertIn("processed % PROGRESS_LOG_EVERY == 0", code_only(SCAN_FUN))
+        self.assertIn(
+            '"$logLabel: $processed / $total scanned, ${healthy.size} healthy so far"',
+            SCAN_FUN,
+        )
+
+    def test_every_ending_names_its_reason(self):
+        for reason in ("StopReason.COMPLETE", "StopReason.STALLED", "StopReason.CANCELLED", "StopReason.ENGINE_EXITED"):
+            self.assertIn(f"{reason} -> ConnectionLog.record(", SCAN_FUN)
+        # An engine that exits early is not misreported as a stall or a cancel.
+        self.assertIn("the engine exited without its complete line", SCAN_FUN)
+
+    def test_a_cancelled_scan_is_still_killed_promptly(self):
+        self.assertIn("if (cancelled()) {\n                    stopReason = StopReason.CANCELLED\n                    break\n                }", SCAN_FUN)
+        self.assertIn("process.destroy()", SCAN_FUN)
+        self.assertIn("process.destroyForcibly()", SCAN_FUN)
+
+    def test_the_outcome_says_why_it_stopped_and_what_it_reached(self):
+        outcome = body_of(SCANNER, "data class Outcome(")
+        self.assertIn("val stopReason: StopReason", outcome)
+        self.assertIn("val scanned: List<String>", outcome)
+
+    def test_the_background_refresh_gets_the_same_fix(self):
+        # Same scan(): the refresh cannot drift from the button's behaviour.
+        self.assertIn("val outcome = scan(", REFRESH_FUN)
+        self.assertIn("logLabel = REFRESH_LOG_LABEL", REFRESH_FUN)
+        self.assertNotIn("STALL_TIMEOUT_MS", REFRESH_FUN)
+
+    def test_the_refresh_does_not_double_the_progress_lines(self):
+        # The scan logs progress itself now, under its own label; the refresh
+        # must not add a second line for the same 500 verdicts.
+        refresh = body_of(SVC, "private fun startResolverCacheRefresh(")
+        self.assertNotIn("p.processed % 500 == 0", code_only(refresh))
+        self.assertIn("logLabel = REFRESH_LOG_LABEL", REFRESH_FUN)
+
+
+class Item0UnitTests(unittest.TestCase):
+    def test_the_budget_is_pinned_by_a_unit_test(self):
+        for case in (
+            "a_scan_longer_than_the_budget_completes_while_the_engine_keeps_talking",
+            "the_budget_is_renewed_by_every_line_whatever_its_kind",
+            "an_engine_silent_for_the_whole_budget_is_stalled",
+            "a_scan_that_never_hears_anything_is_stalled_after_one_budget",
+        ):
+            self.assertIn(f"fun {case}()", KTEST_STATE, case)
+
+
+# ---- item 1.1: Stop -----------------------------------------------------
+
+class Item1Stop(unittest.TestCase):
+    def test_the_button_says_stop_while_a_scan_runs(self):
+        self.assertIn('setScanButton(Strings.t("Stop"))', START_SCAN)
+        # Back to Scan resolvers when the scan ends, however it ended.
+        self.assertEqual(START_SCAN.count('Strings.t("Stop")'), 1)
+        for ending in (SCAN_FINISHED,):
+            self.assertIn('setScanButton(Strings.t("Scan resolvers"))', ending)
+
+    def test_a_press_on_stop_flips_the_flag_for_either_probe(self):
+        click = code_only(CLICK)
+        self.assertIn("if (scanRunning.get()) {", click)
+        self.assertIn("scanRunning.set(false)", click)
+        self.assertIn("return@createSettingsButton", click)
+        # No probe-specific condition guards the stop any more.
+        self.assertNotIn("isSlipNet", click[:click.index("startScan(")])
+
+    def test_the_running_flag_is_atomic(self):
+        # Written on the UI thread, read on the worker.
+        self.assertIn(
+            "val scanRunning = java.util.concurrent.atomic.AtomicBoolean(false)", EDIT)
+
+    def test_the_engine_worker_polls_the_flag_and_kills_the_process(self):
+        self.assertIn("cancelled = { !scanRunning.get() || masterDnsEditorPage !== mp }", START_SCAN)
+        self.assertIn("if (cancelled()) {", SCAN_FUN)
+
+    def test_the_slipnet_worker_polls_the_same_flag(self):
+        self.assertIn("cancelled = { !running.get() || page !== masterDnsEditorPage }", SLIPNET_UI)
+        self.assertIn("scanSlipNetResolvers(\n                    slipnetResolvers, domain, scanRunning, mp,", START_SCAN)
+
+    def test_the_stop_string_exists_in_every_locale(self):
+        self.assertIn('"Stop" to Triple("Stop", "توقف", "停止")', STRINGS)
+        self.assertIn('"Stop" to "Стоп"', RUSSIAN)
+
+
+# ---- item 1.2: keeping a partial result --------------------------------
+
+class Item2KeepPartial(unittest.TestCase):
+    def test_both_probes_end_in_the_one_handler(self):
+        # The engine's worker and the SlipNet worker both hand their outcome
+        # to scanFinished; neither writes the box or the status itself.
+        self.assertIn("scanFinished(outcome.healthy, outcome.scanned, outcome.completed, outcome.stopReason)", START_SCAN)
+        self.assertIn(") { outcome ->", START_SCAN)
+        self.assertIn("scanFinished(\n                        outcome.healthy, outcome.scanned, outcome.completed,", START_SCAN)
+        self.assertIn("runOnUiThread { onDone(outcome) }", SLIPNET_UI)
+        self.assertNotIn("resolverEdit?.setText", SLIPNET_UI)
+
+    def test_a_stopped_scan_keeps_its_healthy_resolvers(self):
+        stopped = SCAN_FINISHED[SCAN_FINISHED.index("if (completed) {"):]
+        stopped = stopped[stopped.index("}\n            ") + 1:]
+        self.assertIn("writeHealthyIntoBox(scanHealthy)", stopped)
+
+    def test_kept_resolvers_are_merged_never_replaced(self):
+        self.assertIn(
+            "scanHealthy = ResolverScanState.mergeHealthy(scanHealthy, healthy, scanList)", SCAN_FINISHED)
+
+    def test_zero_healthy_leaves_the_box_alone(self):
+        self.assertIn("if (healthy.isEmpty()) return", WRITE_BOX)
+        self.assertIn("resolverGuard = true", WRITE_BOX)
+
+    def test_the_box_becomes_custom_exactly_as_typing_does(self):
+        for step in ("resolverEdit?.setText(", "masterDnsResolverSource = MasterDnsResolvers.SOURCE_CUSTOM",
+                     "syncResolverLabel()", "applyResolverHint()", "rebuildCottenSection?.invoke()"):
+            self.assertIn(step, WRITE_BOX, step)
+
+    def test_the_status_says_how_many_were_kept(self):
+        self.assertIn('Strings.tf("Scan stopped — %d healthy resolvers kept", scanHealthy.size)', SCAN_FINISHED)
+
+    def test_the_status_separates_stalled_from_cancelled(self):
+        words = body_of(UI, "fun stopWord(")
+        self.assertIn('EngineScanner.StopReason.STALLED -> Strings.t("stalled")', words)
+        self.assertIn('else -> Strings.t("cancelled")', words)
+        self.assertIn('" · " + stopWord(stoppedReason)', SCAN_FINISHED)
+
+    def test_save_is_still_the_users(self):
+        # Nothing in the scan path writes a config.
+        for forbidden in ("MasterDnsConfigs.upsert(", "saveMasterDnsConfig(", "saveLockedProfileEdits("):
+            self.assertNotIn(forbidden, START_SCAN + SCAN_FINISHED + WRITE_BOX + SLIPNET_UI, forbidden)
+
+    def test_the_kept_string_exists_in_every_locale(self):
+        self.assertIn('"Scan stopped — %d healthy resolvers kept" to Triple(', STRINGS)
+        self.assertIn('"Scan stopped — %d healthy resolvers kept" to "', RUSSIAN)
+
+    def test_the_old_stopped_message_is_gone(self):
+        self.assertNotIn('Strings.t("Scan stopped before finishing")', UI)
+        self.assertNotIn("Scan stopped before finishing", START_SCAN + SCAN_FINISHED + SLIPNET_UI)
+
+
+# ---- item 1.3: Resume ---------------------------------------------------
+
+class Item3Resume(unittest.TestCase):
+    def test_the_button_offers_resume_while_something_is_left(self):
+        self.assertIn('if (remaining.isNotEmpty()) setScanButton(Strings.t("Resume"))', SCAN_FINISHED)
+
+    def test_a_finished_or_exhausted_scan_offers_scan_resolvers_again(self):
+        self.assertEqual(SCAN_FINISHED.count('setScanButton(Strings.t("Scan resolvers"))'), 2)
+
+    def test_resume_continues_from_the_first_unscanned_resolver(self):
+        click = code_only(CLICK)
+        self.assertIn("ResolverScanState.remaining(scanList, scanScanned)", click)
+        self.assertIn(r'startScan(remaining.joinToString("\n"), resumed = true)', click)
+
+    def test_the_engine_is_rerun_on_only_the_unscanned_subset(self):
+        # The same client_resolvers.txt write, fed the remaining text.
+        self.assertIn("EngineScanner.scan(", START_SCAN)
+        self.assertIn("this, scanConfig, keyText, resolversText,", START_SCAN)
+        self.assertIn("MasterDnsEngine.writeScanTree(", body_of(SCANNER, "fun scan("))
+
+    def test_slipnet_is_rerun_on_only_the_unscanned_subset(self):
+        self.assertIn("SlipNetSettings.resolverTokens(resolversText)", START_SCAN)
+        self.assertIn("slipnetResolvers, domain, scanRunning, mp,", START_SCAN)
+
+    def test_a_fresh_start_forgets_the_stopped_run(self):
+        start = code_only(START_SCAN)
+        fresh = start[start.index("if (!resumed) {"):]
+        self.assertIn("scanScanned = emptyList()", fresh[:fresh.index("val scannedBefore")])
+        self.assertIn("scanHealthy = emptyList()", fresh[:fresh.index("val scannedBefore")])
+
+    def test_a_resumed_progress_line_counts_from_where_it_stopped(self):
+        self.assertIn("val scannedBefore = scanScanned.size", START_SCAN)
+        self.assertIn("progressLine(scannedBefore + p.processed, scanHealthy.size + p.healthy)", START_SCAN)
+
+    def test_a_finished_resume_reports_the_total_of_kept_and_fresh(self):
+        self.assertIn('Strings.tf("%d healthy resolvers found", scanHealthy.size)', SCAN_FINISHED)
+
+    def test_changing_the_source_drops_resume(self):
+        dropdown = body_of(UI, "val resolverSourceDropdown = masterDnsDropdown(")
+        self.assertIn("clearResumeHook()", code_only(dropdown))
+        self.assertIn("clearResumeHook = { clearResume() }", EDIT)
+
+    def test_typing_in_the_list_drops_resume(self):
+        watcher = EDIT[EDIT.index("resolverField.addTextChangedListener("):]
+        watcher = watcher[:watcher.index("resolverField.setOnFocusChangeListener")]
+        self.assertIn("clearResumeHook()", code_only(watcher))
+        # But the scan's own write into the box is guarded and does not.
+        self.assertLess(watcher.index("if (resolverGuard) return"), watcher.index("clearResumeHook()"))
+
+    def test_clearing_drops_the_position_for_good(self):
+        for line in ("scanList = emptyList()", "scanScanned = emptyList()", "scanHealthy = emptyList()", "scanTotal = 0"):
+            self.assertIn(line, CLEAR_HOOK)
+
+    def test_leaving_the_page_drops_resume_with_it(self):
+        # The state lives in the page's own scope; a closed page takes it away.
+        for name in ("scanList", "scanScanned", "scanHealthy"):
+            self.assertEqual(len(re.findall(rf"\bvar {name}: List<String> = emptyList\(\)", EDIT)), 1)
+        self.assertIn("if (masterDnsEditorPage !== mp) return@runOnUiThread", START_SCAN)
+        self.assertIn("if (masterDnsEditorPage !== mp) return@scanSlipNetResolvers", START_SCAN)
+
+    def test_the_resume_string_exists_in_every_locale(self):
+        self.assertIn('"Resume" to Triple("Resume", "ادامه", "继续")', STRINGS)
+        self.assertIn('"Resume" to "', RUSSIAN)
+
+
+class Item3StateLogic(unittest.TestCase):
+    def test_remaining_is_the_list_minus_what_was_scanned(self):
+        self.assertIn("fun remaining(list: List<String>, scanned: List<String>): List<String>", STATE)
+        self.assertIn("list.filter { it.isNotBlank() && key(it) !in done }", STATE)
+
+    def test_a_resolver_is_matched_by_identity_not_spelling(self):
+        # The engine answers `8.8.8.8:53` for the list's `8.8.8.8`.
+        self.assertIn("fun identity(token: String): String?", STATE)
+        self.assertIn("private fun key(token: String): String = identity(token) ?: token.trim().lowercase(Locale.ROOT)", STATE)
+
+    def test_merging_has_no_duplicate_and_keeps_the_lists_order(self):
+        self.assertIn("if (seen.add(key(token))) all.add(token)", STATE)
+        self.assertIn("known.sortedBy { order.getValue(key(it)) } + unknown", STATE)
+
+    def test_the_engine_list_is_read_line_by_line_like_the_scan_counts_it(self):
+        self.assertIn("fun engineLines(listText: String): List<String>", STATE)
+        self.assertIn('listText.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }', STATE)
+
+    def test_the_logic_is_pinned_by_a_unit_test(self):
+        for case in (
+            "a_scan_longer_than_the_budget_completes_while_the_engine_keeps_talking",
+            "the_engine_scanning_ip_port_marks_the_bare_ip_in_the_list_as_scanned",
+            "a_rejected_resolver_is_scanned_too_so_a_resume_does_not_retry_it",
+            "a_resolver_healthy_in_both_runs_appears_once",
+            "the_merged_list_follows_the_scanned_lists_order_not_the_order_runs_finished_in",
+            "a_line_the_engine_rejects_as_malformed_is_still_scanned",
+            "the_resume_text_hands_the_engine_only_what_it_never_reached",
+        ):
+            self.assertIn(f"fun {case}()", KTEST_STATE, case)
+        self.assertIn("fun a_stopped_scan_reports_only_what_got_a_final_verdict()", KTEST_SLIPNET)
+
+
+# ---- item 1.4: one look for both probes ---------------------------------
+
+class Item4SameForBoth(unittest.TestCase):
+    def test_the_progress_line_carries_the_healthy_count_for_both(self):
+        self.assertIn(
+            'Strings.tf("Scanning… %s · %s healthy", "$done / $scanTotal", healthy)', PROGRESS)
+        # The engine's progress is printed through it.
+        self.assertIn("scanStatusLine(progressLine(scannedBefore + p.processed, scanHealthy.size + p.healthy))", START_SCAN)
+        # SlipNet adds its alive count, the one allowed difference.
+        self.assertIn(
+            '"Scanning… %s · %s alive · %s healthy",\n                                "${p.probed} / ${p.total}", p.alive, p.healthy,',
+            SLIPNET_UI,
+        )
+        self.assertNotIn('Strings.tf("Scanning… %s",', EDIT)
+
+    def test_the_button_has_the_same_three_states_for_both(self):
+        for label in ("Scan resolvers", "Stop", "Resume"):
+            self.assertIn(f"setScanButton(Strings.t(\"{label}\"))", EDIT, label)
+
+    def test_the_new_strings_exist_in_every_locale(self):
+        for key in NEW_KEYS:
+            self.assertIn(f'"{key}" to Triple(', STRINGS, key)
+            self.assertIn(f'"{key}" to "', RUSSIAN, key)
+
+    def test_slipnet_logs_start_progress_and_reason(self):
+        self.assertIn('"$logLabel: started — SlipNet two-phase scan, domain $domain, $total resolvers"', SLIPNET_SCAN)
+        self.assertIn("p % PROGRESS_LOG_EVERY == 0", code_only(SLIPNET_SCAN))
+        self.assertIn('const val LOG_LABEL = "SlipNet resolver scan"', SLIPNET)
+        self.assertIn('"$logLabel: complete — $total probed, ${aliveCount.get()} alive, ${healthy.size} healthy"', SLIPNET_SCAN)
+        self.assertIn('"$logLabel: stopped — cancelled (', SLIPNET_SCAN)
+
+    def test_both_probes_report_scanned_resolvers(self):
+        self.assertIn("val scanned: List<String>", body_of(SCANNER, "data class Outcome("))
+        self.assertIn("val scanned: List<String>", body_of(SLIPNET, "data class Outcome("))
+
+    def test_the_slipnet_scan_marks_a_candidate_scanned_only_with_a_final_verdict(self):
+        # Dead in phase 1, or run through phase 2 — never merely alive.
+        self.assertIn("if (!live) scanned.add(target.token)", code_only(SLIPNET_SCAN))
+        self.assertIn("scanned.add(target.token)\n                    if (checks.isCompatible) {", code_only(SLIPNET_SCAN))
+
+
+class Version(unittest.TestCase):
+    def test_version(self):
+        self.assertIn("versionCode = 571", GRADLE)
+        self.assertIn('versionName = "3.4.63"', GRADLE)
+
+
+if __name__ == "__main__":
+    unittest.main()

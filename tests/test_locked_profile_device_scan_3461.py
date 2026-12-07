@@ -155,17 +155,21 @@ class Item3ScanButton(unittest.TestCase):
         self.assertEqual(EDIT.count("reparent(resolverHost, scanStatus)"), 2)
 
     def test_progress_and_result_are_reported(self):
-        self.assertIn('Strings.tf("Scanning… %s"', EDIT)
-        self.assertIn('Strings.tf("%d healthy resolvers found", outcome.healthy.size)', EDIT)
+        # 3.4.63: both probes print the one progress line, with the healthy
+        # count, and announce through the one ending.
+        progress = body_of(UI, "fun progressLine(")
+        self.assertIn('Strings.tf("Scanning… %s · %s healthy", "$done / $scanTotal", healthy)', progress)
+        self.assertIn('Strings.tf("%d healthy resolvers found", scanHealthy.size)', body_of(UI, "fun scanFinished("))
         self.assertIn("runOnUiThread", EDIT)
 
     def test_healthy_resolvers_land_in_the_box_as_custom(self):
-        self.assertIn("resolverEdit?.setText(healthyText)", EDIT)
-        self.assertIn("masterDnsResolverSource = MasterDnsResolvers.SOURCE_CUSTOM", EDIT)
+        writer = body_of(UI, "fun writeHealthyIntoBox(")
+        self.assertIn('resolverEdit?.setText(healthy.joinToString("\\n"))', writer)
+        self.assertIn("masterDnsResolverSource = MasterDnsResolvers.SOURCE_CUSTOM", writer)
 
     def test_off_the_ui_thread_and_cancellable(self):
         self.assertIn('}, "resolver-scan").start()', EDIT)
-        self.assertIn("cancelled = { !scanRunning || masterDnsEditorPage !== mp }", EDIT)
+        self.assertIn("cancelled = { !scanRunning.get() || masterDnsEditorPage !== mp }", EDIT)
 
     def test_one_prober_the_engines_own(self):
         # The probe is --scan-only, not a hand-rolled UDP query.
@@ -180,22 +184,22 @@ class Item3ScanButton(unittest.TestCase):
         self.assertIn("MTU_TEST_RETRIES_RESOLVERS = 3", TUNING)
 
     def test_slipnet_gets_slipnets_own_scan_never_the_mtu_probe(self):
-        # 3.4.62 reversed 3.4.61's hide: the button now works for the eight
+        # 3.4.63 reversed 3.4.61's hide: the button now works for the eight
         # SlipNet modes, with SlipNet's own two-phase scan. What must NEVER
         # happen is that path reaching the engine's --scan-only / MTU probe:
         # its verdict answers a different question than a DNS tunnel asks.
         self.assertNotIn(
             "if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) return@createSettingsButton", EDIT)
-        self.assertIn("if (MasterDnsConfigs.isSlipNet(masterDnsEngineValue)) {", EDIT)
+        self.assertIn("MasterDnsConfigs.isSlipNet(masterDnsEngineValue)", body_of(UI, "fun startScan("))
         slipnet_branch = body_of(UI, "private fun scanSlipNetResolvers(")
         for engine_probe in ("EngineScanner", "--scan-only", "MasterDnsEngine", "writeScanTree", "tryAcquire"):
             self.assertNotIn(engine_probe, slipnet_branch, engine_probe)
         self.assertIn("SlipNetResolverScan.scan(", slipnet_branch)
-        # The branch returns before the Storm/Cotten probe can run.
-        click = EDIT[EDIT.index('createSettingsButton(Strings.t("Scan resolvers"))'):]
-        self.assertLess(click.index("scanSlipNetResolvers("), click.index("if (!EngineScanner.tryAcquire())"))
-        self.assertIn("return@createSettingsButton", click[click.index("scanSlipNetResolvers("):click.index("if (!EngineScanner.tryAcquire())")])
-        self.assertIn("libslipnetsvc", "libslipnetsvc")  # documented in EngineScanner's KDoc
+        # The SlipNet branch returns before the Storm/Cotten probe can run,
+        # and the engine lock is never taken for a SlipNet mode.
+        start = body_of(UI, "fun startScan(")
+        self.assertLess(start.index("scanSlipNetResolvers("), start.index("val keyText = "))
+        self.assertIn("if (!isSlipNet && !EngineScanner.tryAcquire())", start)
 
 
 class Item4FirstConnect(unittest.TestCase):
@@ -243,15 +247,16 @@ class Item5FastRefresh(unittest.TestCase):
         self.assertIn("resolverRefreshAllowed = false", SVC)
 
     def test_refresh_is_not_a_second_prober(self):
-        # Same scan() entry point as the button.
+        # Same scan() entry point as the button; only the log label differs.
         fn = body_of(SCANNER, "fun refreshCache(")
-        self.assertIn("val outcome = scan(context, config, key, resolversText, scratch, onProgress, cancelled)", fn)
+        self.assertIn("logLabel = REFRESH_LOG_LABEL", fn)
+        self.assertLess(fn.index("val outcome = scan("), fn.index("logLabel = REFRESH_LOG_LABEL"))
 
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 570", GRADLE)
-        self.assertIn('versionName = "3.4.62"', GRADLE)
+        self.assertIn("versionCode = 571", GRADLE)
+        self.assertIn('versionName = "3.4.63"', GRADLE)
 
 
 if __name__ == "__main__":

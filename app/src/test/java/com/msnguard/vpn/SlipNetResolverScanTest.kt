@@ -235,4 +235,61 @@ class SlipNetResolverScanTest {
         assertEquals("A." + "A".repeat(57) + "." + "A".repeat(57), SlipNetResolverScan.dotify("A".repeat(115)))
         assertTrue(SlipNetResolverScan.dotify("A".repeat(300)).split(".").all { it.length <= 57 })
     }
+
+    // ---- 3.4.63: what a Resume continues from -----------------------------
+
+    @Test
+    fun a_finished_scan_has_passed_a_verdict_on_every_candidate() {
+        val out = SlipNetResolverScan.scan(
+            listOf("192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"), domain,
+            transportOf = { FakeResolver() },
+        )
+        assertEquals(SlipNetResolverScan.StopReason.COMPLETE, out.stopReason)
+        assertEquals(4, out.scanned.size)
+        assertEquals(
+            ResolverScanState.remaining(listOf("192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"), out.scanned),
+            emptyList<String>(),
+        )
+    }
+
+    @Test
+    fun a_stopped_scan_reports_only_what_got_a_final_verdict() {
+        // Cancel after the first poll: at most the candidates whose probe was
+        // already under way get a verdict, and only those are `scanned`.
+        var calls = 0
+        val list = listOf("192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "192.0.2.6")
+        val out = SlipNetResolverScan.scan(
+            list, domain,
+            cancelled = { ++calls > 1 },
+            transportOf = { FakeResolver() },
+        )
+        assertFalse(out.completed)
+        assertEquals(SlipNetResolverScan.StopReason.CANCELLED, out.stopReason)
+        // Whatever is reported as scanned was in the list, and what was not
+        // reached is exactly what a Resume would continue with.
+        for (token in out.scanned) assertTrue(token, token in list)
+        val remaining = ResolverScanState.remaining(list, out.scanned)
+        assertEquals(list.size, remaining.size + out.scanned.size)
+        for (token in remaining) assertTrue(token, token !in out.scanned)
+    }
+
+    @Test
+    fun a_resolver_alive_in_phase_one_but_never_checked_is_left_for_a_resume() {
+        // Stop the moment phase 1 has probed its last candidate: the alive ones
+        // have no final verdict yet, so none of them counts as scanned and the
+        // whole list is what a Resume continues with.
+        val list = listOf("192.0.2.1", "192.0.2.4")
+        var phase1Done = false
+        val out = SlipNetResolverScan.scan(
+            list, domain,
+            onProgress = { if (it.probed == it.total) phase1Done = true },
+            cancelled = { phase1Done },
+            transportOf = { FakeResolver() },
+        )
+        assertFalse(out.completed)
+        assertEquals(SlipNetResolverScan.StopReason.CANCELLED, out.stopReason)
+        assertTrue(out.alive > 0)
+        assertEquals(0, out.scanned.size)
+        assertEquals(list, ResolverScanState.remaining(list, out.scanned))
+    }
 }

@@ -4017,15 +4017,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 )
                 val replaced = EngineScanner.refreshCache(
                     this, config, key, list,
-                    onProgress = { p ->
-                        // Every 500 is a line, not a flood: the log ring is small
-                        // and a 7,629-resolver scan would otherwise own it.
-                        if (p.processed % 500 == 0) {
-                            ConnectionLog.record(
-                                "Resolver cache refresh: ${p.processed}/$total scanned, ${p.healthy} healthy so far"
-                            )
-                        }
-                    },
+                    onProgress = { /* The scan logs its own progress under
+                        EngineScanner.REFRESH_LOG_LABEL; a second line here
+                        would double every entry in the log ring. */ },
                     cancelled = { !resolverRefreshAllowed },
                 )
                 when {

@@ -491,7 +491,26 @@ object SlipNetResolverScan {
         val alive: Int,
         /** False when the scan was cancelled before both phases ran out. */
         val completed: Boolean,
+        /**
+         * Why the scan ended: [StopReason.COMPLETE] when [completed] is true,
+         * [StopReason.CANCELLED] otherwise.
+         */
+        val stopReason: StopReason,
+        /**
+         * Every resolver phase 1 passed a verdict on, in the caller's own
+         * spelling — whether it answered or not. What is not here was never
+         * reached, which is what a Resume continues from.
+         */
+        val scanned: List<String>,
     )
+
+    /** How one scan ended, for the log and the status line. */
+    enum class StopReason {
+        /** Both phases ran over every candidate. */
+        COMPLETE,
+        /** Stopped by the caller's cancel flag: Stop, or the page closed. */
+        CANCELLED,
+    }
 
     /** Phase 1 (alive): parallelism, SlipNet's pool scanner. */
     const val PHASE1_CONCURRENCY = 70
@@ -520,13 +539,17 @@ object SlipNetResolverScan {
         cancelled: () -> Boolean = { false },
         /** Seam for the unit tests: answer without a network. */
         transportOf: (Target) -> SlipNetProbe.DnsTransport = { udpTransport(it.addr, it.port, PROBE_TIMEOUT_MS) },
+        logLabel: String = LOG_LABEL,
     ): Outcome {
         // Keep the caller's spelling (`ip` or `ip:port`) in the output.
         val targets = resolvers.mapNotNull { token ->
             SlipNetProbe.parseTarget(token)?.let { (addr, port) -> Target(token, addr, port) }
         }
         val total = targets.size
-        if (total == 0 || domain.isBlank()) return Outcome(emptyList(), total, 0, completed = true)
+        if (total == 0 || domain.isBlank()) {
+            ConnectionLog.record("$logLabel: not started — no resolvers or no domain")
+            return Outcome(emptyList(), total, 0, completed = true, StopReason.COMPLETE, emptyList())
+        }
 
         val random = SecureRandom()
         val probed = java.util.concurrent.atomic.AtomicInteger(0)
@@ -535,22 +558,40 @@ object SlipNetResolverScan {
         // Insertion-ordered under one lock, so the output keeps probe order.
         val alive = java.util.Collections.synchronizedList(ArrayList<Target>())
         val healthy = java.util.Collections.synchronizedList(ArrayList<String>())
+        // Every resolver that got its FINAL verdict: dead in phase 1, or run
+        // through phase 2. A resolver that was alive but never reached phase 2
+        // is not here, so a Resume tests it again from phase 1.
+        val scanned = java.util.Collections.synchronizedList(ArrayList<String>())
+
+        ConnectionLog.record(
+            "$logLabel: started — SlipNet two-phase scan, domain $domain, $total resolvers"
+        )
 
         // ---- Phase 1: alive, every candidate, in parallel ----
         var completed = true
+        var stopReason = StopReason.COMPLETE
         runPool(PHASE1_CONCURRENCY) { pool ->
             for (target in targets) {
                 pool.submit {
                     if (cancelled()) return@submit
                     val live = isAlive(transportOf(target), domain, random)
+                    if (!live) scanned.add(target.token)
                     val p = probed.incrementAndGet()
                     val a = if (live) aliveCount.incrementAndGet() else aliveCount.get()
                     if (live) alive.add(target)
                     onProgress(Progress(p, total, a, healthyCount.get()))
+                    if (p % PROGRESS_LOG_EVERY == 0) {
+                        ConnectionLog.record(
+                            "$logLabel: $p / $total probed, $a alive, ${healthyCount.get()} healthy so far"
+                        )
+                    }
                 }
             }
         }
-        if (cancelled()) completed = false
+        if (cancelled()) {
+            completed = false
+            stopReason = StopReason.CANCELLED
+        }
 
         // ---- Phase 2: the six checks, for the alive ones, in parallel ----
         val survivors = ArrayList<Target>(alive)
@@ -559,6 +600,7 @@ object SlipNetResolverScan {
                 pool.submit {
                     if (cancelled()) return@submit
                     val checks = tunnelChecks(transportOf(target), domain, querySize, random)
+                    scanned.add(target.token)
                     if (checks.isCompatible) {
                         healthy.add(target.token)
                         healthyCount.incrementAndGet()
@@ -567,13 +609,40 @@ object SlipNetResolverScan {
                 }
             }
         }
-        if (cancelled()) completed = false
+        if (cancelled()) {
+            completed = false
+            stopReason = StopReason.CANCELLED
+        }
         // The threads finish in network order; the list the user gets keeps
         // the order the resolvers were probed in (and so the order of the list
         // they were scanned from).
         val probeOrder = targets.map { it.token }
-        return Outcome(healthy.sortedBy { probeOrder.indexOf(it) }, total, aliveCount.get(), completed)
+        val scannedList = ArrayList<String>(scanned)
+        if (completed) {
+            ConnectionLog.record(
+                "$logLabel: complete — $total probed, ${aliveCount.get()} alive, ${healthy.size} healthy"
+            )
+        } else {
+            ConnectionLog.record(
+                "$logLabel: stopped — cancelled ($scannedList.size / $total scanned, " +
+                    "${healthy.size} healthy, ${aliveCount.get()} alive)"
+            )
+        }
+        return Outcome(
+            healthy = healthy.sortedBy { probeOrder.indexOf(it) },
+            total,
+            aliveCount.get(),
+            completed,
+            stopReason,
+            scannedList,
+        )
     }
+
+    /** A scan logs its progress once per this many probes, never per probe. */
+    internal const val PROGRESS_LOG_EVERY = 500
+
+    /** The name every SlipNet scan logs under. */
+    const val LOG_LABEL = "SlipNet resolver scan"
 
     /** Runs [block] with a fixed pool of [size] threads and waits for every task. */
     private inline fun runPool(size: Int, block: (java.util.concurrent.ExecutorService) -> Unit) {

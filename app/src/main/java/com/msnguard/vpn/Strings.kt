@@ -53,6 +53,20 @@ object Strings {
         "Device ID" to Triple("Device ID", "شناسهٔ دستگاه", "设备 ID"),
         "Copied to clipboard" to Triple("Copied to clipboard", "در کلیپ‌بورد کپی شد", "已复制到剪贴板"),
         "Scan resolvers" to Triple("Scan resolvers", "اسکن ریزالورها", "扫描解析器"),
+        "Stop" to Triple("Stop", "توقف", "停止"),
+        "Scan stopped — %d healthy resolvers kept" to Triple(
+            "Scan stopped — %d healthy resolvers kept",
+            "اسکن متوقف شد — %d ریزالور سالم نگه داشته شد",
+            "扫描已停止 — 已保留 %d 个可用解析器",
+        ),
+        "stalled" to Triple("stalled", "مکث طولانی", "卡住"),
+        "cancelled" to Triple("cancelled", "لغو شد", "已取消"),
+        "engine exited early" to Triple("engine exited early", "موتور زودتر خارج شد", "引擎提前退出"),
+        "Scanning… %s · %s healthy" to Triple(
+            "Scanning… %s · %s healthy",
+            "اسکن… %s · %s سالم",
+            "正在扫描… %s · %s 个健康",
+        ),
         "No resolvers to scan" to Triple("No resolvers to scan", "ریزالوری برای اسکن نیست", "没有可扫描的解析器"),
         "Scanning… %s · %s alive · %s healthy" to Triple(
             "Scanning… %s · %s alive · %s healthy",
