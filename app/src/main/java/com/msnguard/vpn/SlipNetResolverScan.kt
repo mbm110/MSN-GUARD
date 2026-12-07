@@ -95,9 +95,10 @@ object SlipNetResolverScan {
      * REFUSED are a reply, but not a live resolver.
      */
     internal fun isAlive(transport: SlipNetProbe.DnsTransport, domain: String, random: SecureRandom): Boolean {
-        val reply = transport.query(
-            SlipNetProbe.buildQuery(random.nextInt(0xFFFF), "${randomLabel(random)}.${parentDomain(domain)}", QTYPE_A),
+        val query = SlipNetProbe.buildQuery(
+            random.nextInt(0xFFFF), "${randomLabel(random)}.${parentDomain(domain)}", QTYPE_A,
         ) ?: return false
+        val reply = transport.query(query) ?: return false
         return isAliveReply(reply, QTYPE_A)
     }
 
