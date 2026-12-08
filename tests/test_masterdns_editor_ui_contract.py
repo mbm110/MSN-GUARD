@@ -195,8 +195,8 @@ class Scope(unittest.TestCase):
         self.assertNotIn("startService", region)
 
     def test_socks_port_and_no_http_proxy(self):
-        self.assertIn("const val PORT = 18000", ENGINE)
-        for banned in ("10886", "10887", "HTTP Proxy", "http_proxy"):
+        self.assertIn("const val PORT = 10886", ENGINE)
+        for banned in ("10887", "HTTP Proxy", "http_proxy"):
             self.assertNotIn(banned, editor_region(), f"the editor must not invent {banned}")
         self.assertNotIn("10887", UI)
 

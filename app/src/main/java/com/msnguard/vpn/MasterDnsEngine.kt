@@ -249,11 +249,16 @@ object MasterDnsEngine {
             writeText(
                 buildConfigToml(
                     context, config, key,
-                    // 3.4.75 (work 5): always the resolver list. Fast mode stays
-                    // on and still writes its cache, but nothing boots from the
-                    // proven-resolver log any more — a cached roster that has
-                    // rotted since is precisely the failure this release fixes.
-                    startupMode = "resolvers",
+                    // 3.4.76: boot from the log again. 3.4.75 pinned this to
+                    // "resolvers" for every start, so a Fast connect waited on a
+                    // full 7629-resolver MTU scan (~30 min at ~4/s) before the
+                    // listener ever opened; the app sat on CONNECTING until the
+                    // user gave up. A fresh cache is a roster this carrier has
+                    // already proved, and the engine tests at most
+                    // LOG_SCAN_MAX_RESOLVERS (128) of them, so the port opens in
+                    // seconds. Fast off, or a stale/empty cache, still asks for
+                    // the full scan — the mode is a choice, not a default.
+                    startupMode = if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers",
                     listenHost = listenHost,
                     listenPort = listenPort,
                     logDir = File(root, "logs").absolutePath,
@@ -428,6 +433,36 @@ object MasterDnsEngine {
     /** A config's logs directory — where the engine writes `resolver_cache_*.log`. */
     internal fun logsDir(context: Context, config: MasterDnsConfigs.Config): File =
         File(configRoot(context, config), "logs")
+
+    /**
+     * True when this config's resolver cache holds a recent, non-empty log —
+     * i.e. a previous session proved resolvers here and the engine may boot
+     * from that roster instead of scanning the full list.
+     *
+     * The cache layout mirrors the engine's own: LOG_TO_FILE writes
+     * resolver_cache_*.log under <configDir>/logs (LOG_DIR, pinned by
+     * [buildConfigToml] so the file outlives the per-start runtime directory).
+     * Each line: `<RFC3339> <ip:port> <domain> UP=<n> DOWN=<n>`, accepted
+     * resolvers only.
+     *
+     * 7 days, not the engine's own 14-day window: past that age a roster is
+     * unproven rather than stale, and the honest answer is the full scan. When
+     * this returns false the TOML pins STARTUP_MODE "resolvers".
+     *
+     * 3.4.76: restored. 3.4.75 deleted the check together with the mode
+     * selection, which is what turned every Fast connect into a full scan.
+     */
+    internal fun hasFreshResolverCache(configRoot: File): Boolean {
+        val logs = File(configRoot, "logs")
+        val files = logs.listFiles { _, name ->
+            name.startsWith("resolver_cache_") && name.endsWith(".log")
+        } ?: return false
+        val cutoff = System.currentTimeMillis() - RESOLVER_CACHE_FRESH_MS
+        return files.any { it.lastModified() >= cutoff && it.length() > 0 }
+    }
+
+    /** Seven days — see [hasFreshResolverCache]. */
+    internal const val RESOLVER_CACHE_FRESH_MS = 7L * 24 * 60 * 60 * 1000
 
     /**
      * The TOML the engine is started with — one builder for both of its runs.

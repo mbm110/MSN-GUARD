@@ -82,7 +82,9 @@ WRITE_TREE = body_of(ENGINE, "internal fun writeScanTree(")
 SLIPNET_SCAN = body_of(SLIPNET, "fun scan(")
 ENGINE_SCAN = body_of(SCANNER, "fun scan(")
 REFRESH = body_of(SCANNER, "fun refreshCache(")
-REFRESH_UI = body_of(SVC, "private fun startResolverCacheRefresh(")
+# 3.4.75 removed the service's automatic refresh wrapper; the scanner's
+# refreshCache is the only refresh code left, and nothing calls it on connect.
+NO_REFRESH_WRAPPER = "startResolverCacheRefresh" not in SVC
 START_SCAN = body_of(UI, "fun startScan(resume: Boolean)")
 SAVE_PROMPT = body_of(UI, "fun promptSaveScannedList(")
 RENDER_END = body_of(UI, "fun renderScanEnd(")
@@ -170,7 +172,8 @@ class Item2VerdictLimits(unittest.TestCase):
 
     def test_the_overrides_are_written_once_and_last_in_the_scan_toml(self):
         self.assertIn("dropKeys(text, scanOverrides.keys)", BUILD)
-        self.assertIn('+ "\\n" + scanBlock))', BUILD)
+        # 3.4.75: one merged pass strips the base of every key the app writes.
+        self.assertIn("listOf(advanced, cottenBlock, scanBlock, logOverride).joinToString(", BUILD)
         self.assertIn("if (scanBlock.isNotEmpty()) {", BUILD)
         build = BUILD
         self.assertLess(build.index("append(advanced)"), build.index("append(scanBlock)"))
@@ -183,14 +186,16 @@ class Item2VerdictLimits(unittest.TestCase):
 
     def test_only_the_editors_scan_passes_overrides(self):
         self.assertIn("scanOverrides = overrides,", SERVICE_RUN)
-        # The background refresh passes none.
+        # The refresh (still callable, never wired automatically since 3.4.75)
+        # passes none.
+        self.assertTrue(NO_REFRESH_WRAPPER, "the service grew an automatic refresh wrapper again")
         refresh_call = REFRESH[REFRESH.index("val outcome = scan("):REFRESH.index("val fresh = outcome.cacheLog")]
         self.assertNotIn("scanOverrides", refresh_call)
         # The connect's own call — the first one, in the function that starts
         # the engine — passes none.
-        start_at = ENGINE.index('val configFile = File(root, "client_config.toml")')
-        connect_call = ENGINE[start_at:start_at + 600]
-        connect_call = connect_call[:connect_call.index(")\n            )\n        }") + 1]
+        start_at = ENGINE.index('val configFile = File(runDir, "client_config.toml")')
+        connect_call = ENGINE[start_at:start_at + 1200]
+        connect_call = connect_call[:connect_call.index("logDir = ")]
         self.assertIn("startupMode = if (config.fastMode", connect_call)
         self.assertNotIn("scanOverrides", connect_call, "a connect passes scanOverrides")
 
@@ -265,10 +270,14 @@ class Item3SavedLists(unittest.TestCase):
         self.assertIn("resolverEdit?.setText(MasterDnsResolvers.read(this, masterDnsResolverSource))", EDIT)
 
     def test_every_reader_on_the_connect_path_gets_a_saved_list(self):
-        # All three connect readers call MasterDnsResolvers.read, which now
-        # answers a saved list from what the user stored.
+        # Two readers: the engine (every DNS connect) and SlipNet's own start.
+        # 3.4.75 removed the service's cache-refresh wrapper, and it was the
+        # third caller — the service now hands the config to the engine and
+        # reads no list of its own.
         self.assertIn("SavedResolverLists.resolversOf(context, source) ?: readBuiltIn(context, source)", RESOLVERS)
-        self.assertEqual((SVC + ENGINE + (APP / "SlipNetEngine.kt").read_text(encoding="utf-8")).count("MasterDnsResolvers.read("), 3)
+        readers = SVC + ENGINE + (APP / "SlipNetEngine.kt").read_text(encoding="utf-8")
+        self.assertEqual(readers.count("MasterDnsResolvers.read("), 2)
+        self.assertNotIn("MasterDnsResolvers.read(", SVC)
 
     def test_a_config_keeps_naming_its_saved_list_when_it_is_loaded_again(self):
         self.assertIn("SavedResolverLists.all(context),", body_of(CONFIGS, "fun list(context: Context)"))
@@ -381,8 +390,8 @@ class Item6StringsAndVersion(unittest.TestCase):
         self.assertEqual(len(russian_rows), 1160)
 
     def test_version(self):
-        self.assertIn("versionCode = 583", GRADLE)
-        self.assertIn('versionName = "3.4.75"', GRADLE)
+        self.assertIn("versionCode = 584", GRADLE)
+        self.assertIn('versionName = "3.4.76"', GRADLE)
 
 
 if __name__ == "__main__":

@@ -42,10 +42,13 @@ def identity_block():
     out = []
     for m in re.finditer(r'appendLine\("((?:[^"\\]|\\.)*)"\)', body):
         line = m.group(1).replace('\\"', '"').replace("\\\\", "\\")
-        # The two Kotlin templates a session fills: the pinned port and the
-        # startup mode the app passes ("resolvers" unless a fresh cache says
-        # "logs"; both are valid and neither is part of this table).
-        line = line.replace("$PORT", "18000").replace("$startupMode", "resolvers")
+        # The Kotlin templates a session fills: the listen pair (3.4.75 made
+        # both parameters, so the proxy path can bind the user's own address)
+        # and the startup mode the app passes ("resolvers" unless a fresh cache
+        # says "logs"; both are valid and neither is part of this table).
+        line = (line.replace("${tomlString(listenHost)}", '"127.0.0.1"')
+                    .replace("$listenPort", "10886")
+                    .replace("$startupMode", "resolvers"))
         out.append(line)
     return out
 
@@ -94,7 +97,7 @@ def norm(value):
 EXPECTED = {
     # identity
     "LISTEN_IP": "127.0.0.1",
-    "LISTEN_PORT": "18000",
+    "LISTEN_PORT": "10886",
     "PROTOCOL_TYPE": "SOCKS5",
     "SOCKS5_AUTH": "false",
     "SOCKS5_USER": "master_dns_vpn",
@@ -198,9 +201,10 @@ class TheTable(unittest.TestCase):
             self.assertIn(f'"{key}"', fn, f"{key} must be reserved")
 
     def test_the_port_and_the_engine_path_did_not_move(self):
-        self.assertEqual("18000", norm(value_of(session_toml(), "LISTEN_PORT")))
-        self.assertIn('LISTEN_PORT = $PORT', ENGINE)
-        self.assertIn("const val PORT = 18000", ENGINE)
+        # 3.4.75: WhiteDNS's 10886, and the builder takes it as a parameter.
+        self.assertEqual("10886", norm(value_of(session_toml(), "LISTEN_PORT")))
+        self.assertIn('LISTEN_PORT = $listenPort', ENGINE)
+        self.assertIn("const val PORT = 10886", ENGINE)
 
     def test_the_scan_keeps_its_own_numbers(self):
         # NORMAL_OVERRIDES belongs to the editor's scan, not the session.
@@ -211,8 +215,8 @@ class TheTable(unittest.TestCase):
         self.assertIn('"300"', profiles)
 
     def test_the_version_is_3_4_73(self):
-        self.assertIn("versionCode = 583", GRADLE)
-        self.assertIn('versionName = "3.4.75"', GRADLE)
+        self.assertIn("versionCode = 584", GRADLE)
+        self.assertIn('versionName = "3.4.76"', GRADLE)
 
 
 class TheEngineSide(unittest.TestCase):

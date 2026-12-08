@@ -48,13 +48,15 @@ class Binaries(unittest.TestCase):
                 self.assertFalse((ROOT / f"app/src/main/jniLibs/{abi}/libanytls.so").exists())
 
     def test_every_other_native_library_survived(self):
+        # 3.4.75: libtun2proxy.so joins both device ABIs — the TUN side of the
+        # DNS path is tun2proxy dialing the engine's SOCKS port.
         pinned = {
             "arm64-v8a": {"libcottendns_client.so", "libhev-socks5-tunnel.so", "libobfs4proxy.so",
-                          "libslipnetsvc.so", "libstormdns.so", "libtor.so", "libxray.so",
-                          "libzeptun-jni.so", "libzeptun.so"},
+                          "libslipnetsvc.so", "libstormdns.so", "libtor.so", "libtun2proxy.so",
+                          "libxray.so", "libzeptun-jni.so", "libzeptun.so"},
             "armeabi-v7a": {"libcottendns_client.so", "libhev-socks5-tunnel.so", "libobfs4proxy.so",
-                            "libslipnetsvc.so", "libstormdns.so", "libtor.so", "libxray.so",
-                            "libzeptun-jni.so", "libzeptun.so"},
+                            "libslipnetsvc.so", "libstormdns.so", "libtor.so", "libtun2proxy.so",
+                            "libxray.so", "libzeptun-jni.so", "libzeptun.so"},
             # The emulator ABI never shipped the two DNS sidecars.
             "x86_64": {"libhev-socks5-tunnel.so", "libobfs4proxy.so", "libslipnetsvc.so",
                        "libtor.so", "libxray.so", "libzeptun-jni.so", "libzeptun.so"},

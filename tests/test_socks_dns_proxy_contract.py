@@ -72,7 +72,13 @@ class ProxyBranch(unittest.TestCase):
 
     def test_it_starts_the_engine_the_vpn_branch_starts(self):
         self.assertIn("SlipNetEngine.start(this, config)", self.body)
-        self.assertIn("MasterDnsEngine.start(this, config, key)", self.body)
+        # 3.4.75: same engine, same arguments plus the listener — the engine
+        # itself binds the user's host and port, so there is no front for the
+        # MasterDNS family. SlipNet keeps the front (its listener is not SOCKS).
+        self.assertIn("MasterDnsEngine.start(this, config, key, listenHost = host, listenPort = port)",
+                      self.body)
+        vpn = function_body(SERVICE, "startMasterDnsTunnel")
+        self.assertIn("MasterDnsEngine.start(this, config, key)", vpn)
 
     def test_it_publishes_a_real_socks_listener(self):
         self.assertIn("ShardSocksFront.start(upstream, host, port)", self.body)
@@ -103,9 +109,12 @@ class ProxyBranch(unittest.TestCase):
 
     def test_the_upstream_is_the_engines_own_listener(self):
         self.assertIn("DnsProxyPlan.upstreamPort(slipnet)", self.body)
-        self.assertIn("const val PORT = 18000", MASTER)
+        self.assertIn("const val PORT = 10886", MASTER)
         self.assertIn("const val BRIDGE_PORT = 10886", SLIPNET)
         self.assertIn("if (slipnet) SlipNetEngine.BRIDGE_PORT else MasterDnsEngine.PORT", PLAN)
+        # SlipNet alone is republished; the MasterDNS engines bind the user's
+        # port themselves (3.4.75), so the front starts only on that branch.
+        self.assertIn("if (slipnet && !ShardSocksFront.start(upstream, host, port)) {", self.body)
 
     def test_the_published_port_is_the_one_the_watchdog_and_ip_check_use(self):
         self.assertIn("activeSocksPort = port", self.body)
@@ -114,12 +123,18 @@ class ProxyBranch(unittest.TestCase):
         self.assertLess(at, self.body.index("STATUS_CONNECTED"))
 
     def test_a_bare_tcp_accept_is_not_connected(self):
-        handshake = self.body.index("awaitSocksHandshake(host, port)")
+        # 3.4.75: one accept proves the published listener is up. On the
+        # MasterDNS family that listener IS the engine, and the engine opens it
+        # only after its MTU tests, its handshake and its bind — so the accept is
+        # the strong signal, and no greeting round-trip is added on top.
+        handshake = self.body.index("awaitTcpListener(host, port)")
         self.assertLess(handshake, self.body.index("STATUS_CONNECTED"))
-        probe = function_body(SERVICE, "awaitSocksHandshake")
-        self.assertIn("DnsProxyPlan.greeting()", probe)
-        self.assertIn("DnsProxyPlan.accepted(reply, read)", probe)
-        self.assertIn("SOCKS_READY_PROBE_MS", probe)
+        self.assertNotIn("awaitSocksHandshake", self.body)
+        probe = function_body(SERVICE, "awaitTcpListener")
+        self.assertIn("TCP_READY_PROBE_MS", probe)
+        self.assertIn("connect(java.net.InetSocketAddress(probeHost, port), TCP_READY_PROBE_MS)", probe)
+        self.assertIn("if (accepted) return true", probe)
+        self.assertIn('if (host == "0.0.0.0"', probe)
 
     def test_the_proxy_branch_runs_before_any_tun_work(self):
         body = function_body(SERVICE, "startMasterDnsTunnel")
@@ -154,18 +169,20 @@ class FrontPublishing(unittest.TestCase):
         self.assertGreaterEqual(len(plain), 1, calls)
 
     def test_a_udp_flow_is_refused_out_loud(self):
-        # The prompt forbids a silent TCP-only proxy. The front still cannot carry
-        # UDP on this transport, so the refusal must be logged and the start must
-        # say so up front — both, so neither can regress to silence.
+        # 3.4.75: on the MasterDNS family the engine's own listener answers UDP
+        # ASSOCIATE for DNS/53, so the front — and its refusal — left that path.
+        # SlipNet still publishes through the front, and the front still says so
+        # out loud: a silent TCP-only proxy stays forbidden.
         self.assertTrue("reportUdpRefusal(host, port)" in FRONT, "UDP refusal is silent again")
         self.assertTrue("no UDP path to the exit" in FRONT, "the refusal does not explain itself")
         body = function_body(SERVICE, "startMasterDnsProxy")
-        self.assertIn("UDP ASSOCIATE is refused", body)
-        self.assertLess(
-            body.index("UDP ASSOCIATE is refused"),
-            body.index("STATUS_CONNECTED"),
-            "the TCP-only notice must precede the Connected report",
-        )
+        self.assertNotIn("ShardSocksFront.start", body.split("val upstream =")[0],
+                         "the front came back in front of the engine's own listener")
+        self.assertIn("if (slipnet && !ShardSocksFront.start(upstream, host, port)) {", body)
+        # The log line the user reads names the shape, so a silent change to a
+        # front would show up in any field log.
+        self.assertIn("(no front)", body)
+        self.assertLess(body.index("(no front)"), body.index("STATUS_CONNECTED"))
 
     def test_the_udp_translation_is_unchanged(self):
         # The front's UDP ASSOCIATE handling already exists for the SHARD path;
@@ -181,10 +198,12 @@ class LivenessAndTeardown(unittest.TestCase):
 
     def test_the_watchdog_does_not_require_a_core_on_this_path(self):
         at = self.dead.index('proxyMode && currentProtocol.contains("MASTERDNS")')
-        branch = self.dead[at:at + 400]
+        branch = self.dead[at:at + 900]
         self.assertIn("MasterDnsEngine.isRunning", branch)
         self.assertIn("SlipNetEngine.isRunning", branch)
-        self.assertIn("ShardSocksFront.isRunning", branch)
+        # 3.4.75: the front is only part of the data path while SlipNet is the
+        # running engine — the MasterDNS engines publish themselves.
+        self.assertIn("if (SlipNetEngine.isRunning && !ShardSocksFront.isRunning)", branch)
         self.assertIn("return null", branch)
 
     def test_that_branch_precedes_the_generic_core_check(self):
@@ -209,8 +228,8 @@ class LivenessAndTeardown(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 583", GRADLE)
-        self.assertIn('versionName = "3.4.75"', GRADLE)
+        self.assertIn("versionCode = 584", GRADLE)
+        self.assertIn('versionName = "3.4.76"', GRADLE)
 
 
 if __name__ == "__main__":

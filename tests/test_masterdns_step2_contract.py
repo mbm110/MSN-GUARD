@@ -61,7 +61,12 @@ class MasterDnsStep2Contract(unittest.TestCase):
         self.assertIn("ProcessBuilder", ENGINE)
         self.assertIn('"--config", configFile.absolutePath', ENGINE)
         self.assertIn('"--resolvers", resolversFile.absolutePath', ENGINE)
-        self.assertIn("Session Initialized Successfully", ENGINE)
+        # 3.4.75: readiness is the listener, not a log marker. The engine only
+        # opens SOCKS after its MTU tests and its handshake, and a printed
+        # verdict is a failure — so the wait is portOpen() plus START_FAILURES.
+        self.assertIn("if (portOpen(probeHost, listenPort)) {", ENGINE)
+        self.assertIn("private val START_FAILURES = listOf(", ENGINE)
+        self.assertIn('"MTU tests failed"', ENGINE)
         self.assertIn("destroyForcibly", ENGINE)
         self.assertIn("LOCAL_DNS_ENABLED = false", ENGINE)
         # Reserved-key filtering: user TOML can never override identity.

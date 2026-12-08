@@ -146,8 +146,8 @@ CURRENT = dict(pairs(BASE))
 
 class Version(unittest.TestCase):
     def test_the_build_is_3_4_74(self):
-        self.assertIn("versionCode = 583", GRADLE)
-        self.assertIn('versionName = "3.4.75"', GRADLE)
+        self.assertIn("versionCode = 584", GRADLE)
+        self.assertIn('versionName = "3.4.76"', GRADLE)
 
 
 class Item2TheFourValues(unittest.TestCase):
@@ -155,9 +155,15 @@ class Item2TheFourValues(unittest.TestCase):
         for key, want in THE_FOUR.items():
             self.assertEqual(want, CURRENT.get(key), key)
 
-    def test_nothing_else_moved_since_3_4_73(self):
+    def test_only_the_four_changed_since_3_4_73(self):
         changed = {k: (BASE_3473.get(k), CURRENT.get(k)) for k in BASE_3473 if BASE_3473[k] != CURRENT.get(k)}
-        self.assertEqual(set(THE_FOUR), set(changed), f"unexpected base changes: {changed}")
+        # 3.4.75 dropped the five ARQ keys: their only consumer was the old
+        # tunnel engine, and tun2proxy's own retransmission replaced it.
+        dropped = {"ARQ_INITIAL_RTO_SECONDS", "ARQ_MAX_CONTROL_RETRIES",
+                   "ARQ_MAX_DATA_RETRIES", "ARQ_DATA_NACK_MAX_GAP",
+                   "ARQ_DATA_NACK_INITIAL_DELAY_SECONDS"}
+        self.assertEqual(set(THE_FOUR) | dropped, set(changed), f"unexpected base changes: {changed}")
+        self.assertEqual(set(), dropped & set(CURRENT), "the ARQ keys came back")
         added = set(CURRENT) - set(BASE_3473)
         self.assertEqual(set(), added, f"keys added since 3.4.73: {added}")
 
@@ -168,16 +174,24 @@ class Item2TheFourValues(unittest.TestCase):
 
 
 class Item1TheKeepalive(unittest.TestCase):
-    def test_it_starts_twice_both_after_connected_in_a_dns_path(self):
+    def test_it_starts_once_on_the_published_listener(self):
+        # 3.4.75: only the proxy path keeps a keepalive — it is the one path
+        # whose listener a client (and the user) talks to directly, and on the
+        # VPN path tun2proxy's own traffic is the liveness signal.
         starts = [m.start() for m in re.finditer(r"DnsKeepalive\.start\(", SERVICE)]
-        self.assertEqual(2, len(starts), "VPN path and proxy path, nothing else")
-        for at in starts:
-            window = SERVICE[max(0, at - 900):at]
-            self.assertIn('sendStatus(STATUS_CONNECTED, Strings.tf("MasterDNS connected via %s"', window)
-            self.assertIn("MasterDnsEngine.start(this, config, key)", SERVICE[max(0, at - 3000):at])
-        # Port: the engine's own listener, not the published one.
-        self.assertIn("DnsKeepalive.start(dnsSocksPort)", SERVICE)
-        self.assertIn("DnsKeepalive.start(upstream)", SERVICE)
+        self.assertEqual(1, len(starts), "the proxy path only")
+        at = starts[0]
+        window = SERVICE[max(0, at - 900):at]
+        self.assertIn('sendStatus(STATUS_CONNECTED, Strings.tf("MasterDNS connected via %s"', window)
+        self.assertIn("connected.set(true)", window)
+        self.assertIn("DnsKeepalive.start(port)", SERVICE)
+        # It sits in the proxy path, after that path's own engine start — the
+        # VPN path (which starts the engine with the defaults) has none.
+        proxy = SERVICE.index("private fun startMasterDnsProxy(")
+        vpn = SERVICE.index("private fun startMasterDnsTunnel(")
+        self.assertGreater(at, proxy)
+        self.assertLess(vpn, proxy)
+        self.assertNotIn("DnsKeepalive.start(", SERVICE[vpn:proxy])
 
     def test_it_is_stopped_on_every_teardown_path(self):
         stops = len(re.findall(r"DnsKeepalive\.stop\(\)", SERVICE))

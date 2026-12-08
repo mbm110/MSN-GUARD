@@ -162,10 +162,11 @@ class Item0StallBudget(unittest.TestCase):
         self.assertNotIn("STALL_TIMEOUT_MS", REFRESH_FUN)
 
     def test_the_refresh_does_not_double_the_progress_lines(self):
-        # The scan logs progress itself now, under its own label; the refresh
-        # must not add a second line for the same 500 verdicts.
-        refresh = body_of(SVC, "private fun startResolverCacheRefresh(")
-        self.assertNotIn("p.processed % 500 == 0", code_only(refresh))
+        # The scan logs progress itself under its own label; the refresh must
+        # not add a second line for the same 500 verdicts. 3.4.75 removed the
+        # service's refresh wrapper entirely, so the check runs on what is left.
+        self.assertNotIn("startResolverCacheRefresh", SVC)
+        self.assertNotIn("p.processed % 500 == 0", code_only(REFRESH_FUN))
         self.assertIn("logLabel = REFRESH_LOG_LABEL", REFRESH_FUN)
 
 
@@ -406,8 +407,8 @@ class Item4SameForBoth(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 583", GRADLE)
-        self.assertIn('versionName = "3.4.75"', GRADLE)
+        self.assertIn("versionCode = 584", GRADLE)
+        self.assertIn('versionName = "3.4.76"', GRADLE)
 
 
 if __name__ == "__main__":

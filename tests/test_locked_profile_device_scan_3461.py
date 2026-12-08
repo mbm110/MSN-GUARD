@@ -220,14 +220,16 @@ class Item3ScanButton(unittest.TestCase):
 
 class Item4FirstConnect(unittest.TestCase):
     def test_the_whole_list_reaches_the_engine(self):
-        self.assertIn('val resolversFile = File(root, "client_resolvers.txt").apply { writeText(resolvers) }', ENGINE)
+        self.assertIn('val resolversFile = File(runDir, "client_resolvers.txt").apply { writeText(resolvers) }', ENGINE)
         self.assertIn('"--resolvers", resolversFile.absolutePath', ENGINE)
         self.assertIn("config.resolvers.takeIf { it.isNotBlank() }", ENGINE)
 
     def test_the_app_never_stops_the_session_to_scan(self):
-        # The refresh is a second process; nothing in it may touch the live one.
-        self.assertNotIn("MasterDnsEngine.stop()", body_of(SVC, "private fun startResolverCacheRefresh("))
-        self.assertIn("scan-refresh", SCANNER)
+        # 3.4.75 removed the automatic cache refresh, so nothing can stop a live
+        # session to scan: the only scan left is the editor's button, and that
+        # one runs in its own process under its own runtime tree.
+        self.assertNotIn("startResolverCacheRefresh", SVC)
+        self.assertIn('scratch = File(root, "scan-refresh")', SCANNER)
 
     def test_scan_completion_is_read_from_the_engine_not_assumed(self):
         self.assertIn('"complete" -> ScanLine(', SCANNER)
@@ -237,16 +239,21 @@ class Item4FirstConnect(unittest.TestCase):
         self.assertIn("forEachLine { line ->\n                    record(line)", ENGINE)
 
 
-class Item5FastRefresh(unittest.TestCase):
-    def setUp(self):
-        self.refresh = body_of(SVC, "private fun startResolverCacheRefresh(")
+class Item5FastBoot(unittest.TestCase):
+    """3.4.76: the boot mode is chosen from the cache again (3.4.75 pinned it to
+    a full scan). There is no background refresh any more; [EngineScanner.refreshCache]
+    survives as callable code and must still replace the cache, not append to it."""
 
-    def test_only_after_a_fast_connect_with_a_fresh_cache(self):
-        self.assertIn("if (!config.fastMode) return", self.refresh)
-        self.assertIn("if (!MasterDnsEngine.hasFreshResolverCache(", self.refresh)
+    def test_no_automatic_refresh_is_wired(self):
+        self.assertNotIn("startResolverCacheRefresh", SVC)
 
-    def test_it_runs_on_both_connect_paths(self):
-        self.assertEqual(SVC.count("startResolverCacheRefresh(config, key)"), 2)
+    def test_the_boot_mode_reads_the_cache_freshness(self):
+        self.assertIn(
+            'startupMode = if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"',
+            ENGINE,
+        )
+        self.assertIn("internal fun hasFreshResolverCache(configRoot: File): Boolean", ENGINE)
+        self.assertIn("RESOLVER_CACHE_FRESH_MS", ENGINE)
 
     def test_it_replaces_the_cache_with_the_scans_own_file(self):
         fn = body_of(SCANNER, "fun refreshCache(")
@@ -258,9 +265,9 @@ class Item5FastRefresh(unittest.TestCase):
 
     def test_a_failed_or_cancelled_scan_keeps_the_old_cache(self):
         fn = body_of(SCANNER, "fun refreshCache(")
+        # The bail-out comes before anything touches the logs directory.
         self.assertLess(fn.index("if (!outcome.completed"), fn.index("val logs = MasterDnsEngine.logsDir"))
-        self.assertIn("the cache was left as it was", SVC)
-        self.assertIn("resolverRefreshAllowed = false", SVC)
+        self.assertIn("return false", fn)
 
     def test_refresh_is_not_a_second_prober(self):
         # Same scan() entry point as the button; only the log label differs.
@@ -271,8 +278,8 @@ class Item5FastRefresh(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 583", GRADLE)
-        self.assertIn('versionName = "3.4.75"', GRADLE)
+        self.assertIn("versionCode = 584", GRADLE)
+        self.assertIn('versionName = "3.4.76"', GRADLE)
 
 
 if __name__ == "__main__":

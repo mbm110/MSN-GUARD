@@ -93,12 +93,14 @@ assert "LOG_TO_FILE = true" in BASE, \
 BS = chr(92)  # the TOML line is written with escaped quotes
 identity = ENGINE.index('appendLine("STARTUP_MODE = ' + BS + '"$startupMode' + BS + '"")')
 # 3.4.46: Cotten keys join the override set. 3.4.64: the scan-only block joins
-# it too, so no key is ever defined twice in the scan's TOML.
-tuned = ENGINE.index('append(mergeTuningBase(tuningBase, advanced + "' + BS + 'n" + cottenBlock + "' + BS + 'n" + scanBlock))')
+# it too, so no key is ever defined twice in the scan's TOML. 3.4.75: the four
+# override sources are joined and filtered in ONE pass — the base is stripped of
+# every key the app writes, and the override text is emitted afterwards.
+tuned = ENGINE.index('append(mergeTuningBase(tuningBase, listOf(advanced, cottenBlock, scanBlock, logOverride).joinToString("' + BS + 'n")))')
 adv = ENGINE.index("append(advanced)", tuned)
 scan_last = ENGINE.index("append(scanBlock)", adv)
 assert "fun mergeTuningBase(" in ENGINE, "duplicate-key guard (mergeTuningBase) is gone"
-assert identity < tuned < adv < scan_last, "TOML section order broke: identity, tuning, advanced, scan block"
+assert identity < tuned < adv < scan_last, "TOML section order broke: identity, merged base, advanced, scan block"
 
 # 7) provenance names the StormDNS fork and the pinned commit
 assert "iampedii/StormDNS" in PROV, "provenance does not name the StormDNS fork"

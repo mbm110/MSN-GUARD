@@ -42,9 +42,13 @@ class CottenEngine(unittest.TestCase):
         eng = read("app/src/main/java/com/msnguard/vpn/MasterDnsEngine.kt")
         self.assertIn('"masterdns/${config.id}"', eng)
 
-    def test_stop_grace_is_longer_for_cotten_only(self):
+    def test_stop_grace_is_the_same_for_every_engine(self):
+        # 3.4.75: one grace for every engine — Storm's 700 ms was too short for
+        # the tun2proxy teardown the DNS path now runs, so 1500 ms is the rule
+        # and the Storm/Cotten split is gone.
         eng = read("app/src/main/java/com/msnguard/vpn/MasterDnsEngine.kt")
-        self.assertIn("1500L else 700L", eng)
+        self.assertIn("private const val STOP_GRACE_MS = 1_500L", eng)
+        self.assertNotIn("700L", eng)
 
     def test_editor_engine_dropdown_is_the_first_basic_field(self):
         ui = read("app/src/main/java/com/msnguard/vpn/MainActivity.kt")
@@ -90,8 +94,8 @@ class CottenEngine(unittest.TestCase):
 
     def test_version_is_3_4_46_everywhere(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 583", gradle)
-        self.assertIn('versionName = "3.4.75"', gradle)
+        self.assertIn("versionCode = 584", gradle)
+        self.assertIn('versionName = "3.4.76"', gradle)
 
 
 if __name__ == "__main__":

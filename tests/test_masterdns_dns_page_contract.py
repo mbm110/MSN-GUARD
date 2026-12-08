@@ -229,8 +229,11 @@ class EveryFieldReachesTheEngine(unittest.TestCase):
         self.assertIn('DATA_ENCRYPTION_METHOD = ${config.method}', ENGINE)
         self.assertIn('DOMAINS = [\\"${config.domain}\\"]', ENGINE)
         self.assertIn('ENCRYPTION_KEY = ${tomlString(key)}', ENGINE)
-        self.assertIn('LISTEN_PORT = $PORT', ENGINE)
-        self.assertIn('const val PORT = 18000', ENGINE)
+        self.assertIn('LISTEN_PORT = $listenPort', ENGINE)
+        # 3.4.75: the shared SOCKS port is WhiteDNS's 10886 (was 18000), and the
+        # builder takes it as a parameter so the proxy path can bind the user's
+        # own port while the VPN path keeps the constant.
+        self.assertIn('const val PORT = 10886', ENGINE)
 
     def test_method_reaches_the_toml_and_is_range_checked(self):
         self.assertIn("require(config.method in 0..5)", ENGINE)
@@ -278,7 +281,7 @@ class EveryFieldReachesTheEngine(unittest.TestCase):
         self.assertIn(r'appendLine("STARTUP_MODE = \"$startupMode\"")', ENGINE)
 
     def test_resolvers_land_in_the_file_the_engine_reads(self):
-        self.assertIn('File(root, "client_resolvers.txt")', ENGINE)
+        self.assertIn('File(runDir, "client_resolvers.txt")', ENGINE)
         self.assertIn('"--resolvers", resolversFile.absolutePath', ENGINE)
         self.assertIn('masterDnsEditorFields["resolvers"]', UI)
 
@@ -1113,7 +1116,8 @@ class SettingProfile(unittest.TestCase):
         # The engine still receives only the advanced TOML.
         # 3.4.46, and 3.4.64: the scan-only block joins the same override
         # set, so a scan's TOML never defines a key twice either.
-        self.assertIn('append(mergeTuningBase(tuningBase, advanced + "' + chr(92) + 'n" + cottenBlock + "' + chr(92) + 'n" + scanBlock))', ENGINE)
+        # 3.4.75: one merged pass — the base loses every key the app writes.
+        self.assertIn('append(mergeTuningBase(tuningBase, listOf(advanced, cottenBlock, scanBlock, logOverride).joinToString("' + chr(92) + 'n")))', ENGINE)
         self.assertIn("append(advanced)", ENGINE)
         self.assertIn("filterReserved(advanced)", UI)
         # The profile is derived, so it is never written into the saved config.
@@ -1157,8 +1161,11 @@ class Scope(unittest.TestCase):
         self.assertNotIn("startService", page)
 
     def test_socks_port_and_no_http_proxy(self):
-        self.assertIn("const val PORT = 18000", ENGINE)
-        self.assertNotIn("10886", UI)
+        self.assertIn("const val PORT = 10886", ENGINE)
+        # The UI never invents the port — it reads MasterDnsEngine.PORT — and
+        # never writes it into the TOML itself.
+        self.assertIn("MasterDnsEngine.PORT", UI)
+        self.assertNotIn("LISTEN_PORT = ", UI)
         self.assertNotIn("10887", UI)
         self.assertNotIn("HTTP Proxy", UI)
 
@@ -1185,8 +1192,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 583", GRADLE)
-        self.assertIn('versionName = "3.4.75"', GRADLE)
+        self.assertIn("versionCode = 584", GRADLE)
+        self.assertIn('versionName = "3.4.76"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

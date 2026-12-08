@@ -67,8 +67,12 @@ class BuiltInLists(unittest.TestCase):
         # back into the code.
         literal = re.compile(r'"\d{1,3}(?:\.\d{1,3}){3}"')
         self.assertEqual(literal.findall(code_only(RESOLVERS)), [])
+        # Two loopback/wildcard constants, no resolvers: 127.0.0.1 is the bind
+        # address, and 0.0.0.0 is the wildcard probeHost() compares against
+        # (3.4.75 made the listen address a parameter, so the wildcard test had
+        # to exist). Neither is a roster entry.
         self.assertEqual(
-            sorted(set(literal.findall(code_only(ENGINE)))), ['"127.0.0.1"'])
+            sorted(set(literal.findall(code_only(ENGINE)))), ['"0.0.0.0"', '"127.0.0.1"'])
 
     def test_source_to_asset_mapping(self):
         self.assertIn('SOURCE_7629 -> "resolvers_7629.txt"', RESOLVERS)
