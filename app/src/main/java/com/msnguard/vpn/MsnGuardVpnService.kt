@@ -3839,6 +3839,10 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 startMasterDnsTrafficPolling()
                 startWatchdog()
                 startResolverCacheRefresh(config, key)
+                // 3.4.74: WhiteDNS's app-side keepalive. Started only here —
+                // engine up, tun2socks up, Connected sent — so it can never
+                // delay the connect, and a failed probe only ever logs.
+                DnsKeepalive.start(dnsSocksPort)
             } catch (e: Exception) {
                 // 3.4.36 (field log 11): the second connect failed and its
                 // engine output had already scrolled out of the exported
@@ -3857,6 +3861,8 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 MasterDnsEngine.stop()
                 SlipNetEngine.stop()
                 DnsDisplayScan.cancel()
+                // 3.4.74: nothing may keep probing a session that never came up.
+                DnsKeepalive.stop()
                 failAndStop(e.message ?: "MasterDNS start failed")
             }
         }
@@ -3943,6 +3949,10 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         startMasterDnsTrafficPolling()
         startWatchdog()
         startResolverCacheRefresh(config, key)
+        // 3.4.74: WhiteDNS's app-side keepalive, on the engine's own listener
+        // (the front republishes to it). After Connected, never delaying it, and
+        // a failed probe is only ever a log line.
+        DnsKeepalive.start(upstream)
     }
 
     /**
@@ -6411,6 +6421,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             stopWatchdog()
         }
         stopTorProgressPolling()
+        // 3.4.74: the DNS keepalive belongs to the session being torn down;
+        // every stop path (user disconnect, watchdog, onDestroy) lands here.
+        DnsKeepalive.stop()
         // Clear the session stamp here, not in sendStatus: the reconnect path and
         // onDestroy both call stopTunnel(notify = false), so relying on the
         // DISCONNECTED broadcast left connectedSince set and the next session's
@@ -6569,6 +6582,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             // 3.4.72: the display scan reads the same list, so it ends with
             // the session it was describing.
             DnsDisplayScan.cancel()
+            // 3.4.74: and so does the keepalive — a job outliving its session
+            // would probe a port that belongs to the next connect.
+            DnsKeepalive.stop()
             // 3.4.51: the SlipNet engines are a child process, so their
             // listeners, bridge and SSH session all have to come down here —
             // and stop() is what sends the sidecar its SIGTERM.
