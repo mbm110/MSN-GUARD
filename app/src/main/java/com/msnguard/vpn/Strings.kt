@@ -418,7 +418,7 @@ object Strings {
         "Fastest — Psiphon picks whichever server answers first" to Triple("Fastest — Psiphon picks whichever server answers first", "سریع‌ترین — Psiphon سروری را که زودتر پاسخ دهد انتخاب می‌کند", "极速 — 自动连接响应最快的服务器"),
         "Fastest — Tor picks from every exit relay" to Triple("Fastest — Tor picks from every exit relay", "سریع‌ترین — انتخاب از میان تمامی رله‌های خروجی Tor", "极速 — 在所有出口中优选最佳节点"),
         "Finding a fast node…" to Triple("Finding a fast node…", "در حال یافتن گره سریع…", "正在寻找快速节点…"),
-        "Finding the best MASQUE gateway" to Triple("Finding the best MASQUE gateway", "یافتن بهترین گره‌گاه MASQUE", "正在寻找最佳 MASQUE 网关"),
+        "Finding the best MASQUE gateway" to Triple("Finding the best MASQUE gateway", "یافتن بهترین درگاه MASQUE", "正在寻找最佳 MASQUE 网关"),
         "Finland" to Triple("Finland", "فنلاند", "芬兰"),
         "Follow system" to Triple("Follow system", "از سیستم پیروی کن", "跟随系统"),
         "Forget every setting" to Triple("Forget every setting", "پاکسازی تمام تنظیمات", "重置所有参数"),
@@ -1290,7 +1290,10 @@ object Strings {
         "Invalid domain name" to Triple("Invalid domain name", "نام دامنه نامعتبر است", "域名无效"),
         // 3.4.70: the third verdict. It is not a block — nothing was learned
         // about the name — so it gets its own words.
-        "Gateway did not answer" to Triple("Gateway did not answer", "گیت‌وی جواب نداد", "网关无响应"),
+        "Gateway did not answer" to Triple("Gateway did not answer", "درگاه جواب نداد", "网关无响应"),
+        // 3.4.72: the DNS engine died while the connect gate was waiting for
+        // its listener — the session fails instead of sitting on "Connecting…".
+        "The DNS engine stopped before its listener answered — tap the dial to retry" to Triple("The DNS engine stopped before its listener answered — tap the dial to retry", "موتور DNS پیش از پاسخ شنونده‌اش متوقف شد — برای تلاش دوباره روی دایره بزن", "DNS 引擎在监听器响应之前已停止——点击圆盘重试"),
     )
 
     /** Translate [key] into the active language, falling back to English. */

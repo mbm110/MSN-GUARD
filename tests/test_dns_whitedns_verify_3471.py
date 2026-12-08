@@ -63,8 +63,8 @@ def body(name, text=None):
 
 class VersionPins(unittest.TestCase):
     def test_the_build_is_3_4_71(self):
-        self.assertIn("versionCode = 579", GRADLE)
-        self.assertIn('versionName = "3.4.71"', GRADLE)
+        self.assertIn("versionCode = 580", GRADLE)
+        self.assertIn('versionName = "3.4.72"', GRADLE)
 
 
 class Item1TheGateDoesNotKillDns(unittest.TestCase):
@@ -82,11 +82,12 @@ class Item1TheGateDoesNotKillDns(unittest.TestCase):
         self.assertIn("while (request == verifyRequest)", fn)
         self.assertIn("dnsListenerAnswers(port)", fn)
         self.assertIn("DNS_LISTENER_POLL_MS", fn)
-        # No give-up budget and no teardown of any kind from this path.
-        for forbidden in ("verifyTimeoutMs", "failFakeConnection", "MasterDnsEngine.stop", "SlipNetEngine.stop", "TunEngineManager.stop"):
+        # No give-up budget, and no HTTP-probe teardown from this path. (3.4.72
+        # added the engine-death exit — see test_dns_verify_slipnet_lang_3472;
+        # it disconnects on a dead engine, never on a failed probe, and adds no
+        # deadline of its own.)
+        for forbidden in ("verifyTimeoutMs", "failFakeConnection", "MasterDnsEngine.stop", "SlipNetEngine.stop", "TunEngineManager.stop", "deadline >", "deadline <"):
             self.assertNotIn(forbidden, fn, f"the DNS gate must not call {forbidden}")
-        # The only exit is the request moving (user disconnect / teardown).
-        self.assertNotIn("deadline", fn)
 
     def test_the_gate_waits_on_the_engines_own_port(self):
         fn = body("private fun dnsSocksPort()")

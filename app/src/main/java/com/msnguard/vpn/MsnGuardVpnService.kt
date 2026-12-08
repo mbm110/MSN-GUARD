@@ -3804,6 +3804,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     if (!SlipNetEngine.start(this, config)) {
                         error(SlipNetEngine.lastError().ifBlank { "SlipNet engine failed to start" })
                     }
+                    // 3.4.72: the scan's numbers beside the connect — started
+                    // only after the engine is up, so it can never delay it.
+                    DnsDisplayScan.start(this, config)
                 } else {
                     MasterDnsEngine.start(this, config, key)
                 }
@@ -3853,6 +3856,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 ShardSocksFront.stop()
                 MasterDnsEngine.stop()
                 SlipNetEngine.stop()
+                DnsDisplayScan.cancel()
                 failAndStop(e.message ?: "MasterDNS start failed")
             }
         }
@@ -3904,6 +3908,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             if (!SlipNetEngine.start(this, config)) {
                 error(SlipNetEngine.lastError().ifBlank { "SlipNet engine failed to start" })
             }
+            // 3.4.72: the scan's numbers beside the connect — started only
+            // after the engine is up, so it can never delay it.
+            DnsDisplayScan.start(this, config)
         } else {
             MasterDnsEngine.start(this, config, key)
         }
@@ -6559,6 +6566,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             // waker that must not survive the session. destroyForcibly inside
             // stop() covers a process ignoring SIGTERM.
             MasterDnsEngine.stop()
+            // 3.4.72: the display scan reads the same list, so it ends with
+            // the session it was describing.
+            DnsDisplayScan.cancel()
             // 3.4.51: the SlipNet engines are a child process, so their
             // listeners, bridge and SSH session all have to come down here —
             // and stop() is what sends the sidecar its SIGTERM.

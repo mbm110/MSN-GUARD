@@ -130,4 +130,48 @@ class DnsScanProgressTest {
     fun with_no_numbers_there_is_no_line() {
         assertNull(DnsScanProgress.line("Connecting…", "Scanning resolvers %s / %s · %s healthy"))
     }
+
+    // ── 3.4.72: the SlipNet display scan feeds the same row ────────────────
+
+    @Test
+    fun a_slipnet_tick_shows_settled_not_probed() {
+        // Phase 1 can have probed every resolver while phase 2 is still
+        // running; `done` is the FINAL verdicts (3.4.66), so the row must not
+        // jump to the total the moment phase 1 ends.
+        val p = SlipNetResolverScan.Progress(probed = 7629, total = 7629, settled = 2102, alive = 300, healthy = 8)
+        assertEquals(true, DnsScanProgress.updateFrom(p.settled, p.total, p.healthy, cancelled = false))
+        assertEquals(DnsScanProgress.State(2102, 7629, 8), DnsScanProgress.current())
+        assertEquals(
+            "Connecting… · Scanning resolvers 2102 / 7629 · 8 healthy",
+            DnsScanProgress.line("Connecting…", "Scanning resolvers %s / %s · %s healthy"),
+        )
+    }
+
+    @Test
+    fun settled_reaches_the_total_only_when_the_scan_ends() {
+        val nearly = SlipNetResolverScan.Progress(probed = 7629, total = 7629, settled = 7628, alive = 1, healthy = 41)
+        DnsScanProgress.updateFrom(nearly.settled, nearly.total, nearly.healthy, cancelled = false)
+        assertEquals(7628, DnsScanProgress.current()?.done)
+        val ended = SlipNetResolverScan.Progress(probed = 7629, total = 7629, settled = 7629, alive = 0, healthy = 41)
+        DnsScanProgress.updateFrom(ended.settled, ended.total, ended.healthy, cancelled = false)
+        assertEquals(7629, DnsScanProgress.current()?.done)
+    }
+
+    @Test
+    fun a_cancelled_run_changes_nothing() {
+        val early = SlipNetResolverScan.Progress(probed = 10, total = 7629, settled = 10, alive = 8, healthy = 2)
+        DnsScanProgress.updateFrom(early.settled, early.total, early.healthy, cancelled = false)
+        // Connected (or the user disconnected): the tick that arrives after the
+        // cancel must not repaint the row.
+        assertEquals(false, DnsScanProgress.updateFrom(7629, 7629, 41, cancelled = true))
+        assertEquals(DnsScanProgress.State(10, 7629, 2), DnsScanProgress.current())
+    }
+
+    @Test
+    fun a_tick_the_gate_would_refuse_is_ignored() {
+        DnsScanProgress.update(2102, 7629, 8)
+        DnsScanProgress.update(9999, 7629, 8)
+        DnsScanProgress.update(10, 7629, 40)
+        assertEquals(DnsScanProgress.State(2102, 7629, 8), DnsScanProgress.current())
+    }
 }

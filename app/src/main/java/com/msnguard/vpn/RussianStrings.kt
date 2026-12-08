@@ -1172,6 +1172,7 @@ internal object RussianStrings {
         "Blocked" to "Заблокирован",
         "Invalid domain name" to "Недопустимое доменное имя",
         "Gateway did not answer" to "Шлюз не ответил",
+        "The DNS engine stopped before its listener answered — tap the dial to retry" to "Движок DNS остановился, не дождавшись ответа слушателя, — нажми круг, чтобы повторить",
     )
 
     fun t(english: String): String = table[english]?.ifBlank { english } ?: english

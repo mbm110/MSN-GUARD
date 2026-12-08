@@ -1439,6 +1439,34 @@ class MainActivity : Activity() {
             var waitedMs = 0L
             var noted = false
             while (request == verifyRequest) {
+                // 3.4.72: the listener is not the only thing that can go quiet.
+                // If the engine itself has exited, no port will ever answer —
+                // WhiteDNS fails this wait instead of hanging on it, checking
+                // the process every iteration. Same rule here, no deadline
+                // added: a live engine with a silent listener keeps waiting.
+                if (!dnsEngineAlive()) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (request != verifyRequest) return@runOnUiThread
+                        ConnectionLog.record(
+                            "DNS engine exited before its listener answered " +
+                                "(${activeDnsEngineLabel()}, 127.0.0.1:$port, after ${waitedMs}ms) — session failed"
+                        )
+                        stopDnsScanTicker()
+                        // The same shape a failed connect leaves: the session is
+                        // torn down from here (it is the UI's failure to report,
+                        // and a user-initiated stop, so no auto-reconnect loop
+                        // on a config whose engine dies), and the dial is left in
+                        // its failed state, ready for a retry.
+                        suppressNextDisconnectedPaint = true
+                        startService(Intent(this, MsnGuardVpnService::class.java)
+                            .setAction(MsnGuardVpnService.ACTION_DISCONNECT))
+                        showFailure(Strings.t(
+                            "The DNS engine stopped before its listener answered — tap the dial to retry"
+                        ))
+                    }
+                    return@Thread
+                }
                 if (dnsListenerAnswers(port)) {
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
@@ -1480,6 +1508,20 @@ class MainActivity : Activity() {
     /** One TCP accept test against the engine's own listener. */
     private fun dnsListenerAnswers(port: Int): Boolean =
         DnsListenerProbe.answers(port, DNS_LISTENER_TIMEOUT_MS.toInt())
+
+    /**
+     * 3.4.72: is the DNS engine still there to answer?
+     *
+     * The same test the session watchdog uses, with one addition: SlipNet's
+     * `isRunning` is a flag set at start and cleared only by stop(), so a
+     * sidecar that dies on its own would read as running forever. Its child
+     * is checked too, which is what that flag is meant to stand for.
+     */
+    private fun dnsEngineAlive(): Boolean = DnsVerifyGate.engineAlive(
+        masterRunning = MasterDnsEngine.isRunning,
+        slipnetRunning = SlipNetEngine.isRunning,
+        slipnetChildAlive = SlipNetEngine.isAlive,
+    )
 
     /** The word the row and the MAIN line both start with, in the live phase. */
     private fun dnsScanLabel(): String =
@@ -15306,7 +15348,10 @@ class MainActivity : Activity() {
     private fun showConnected(restored: Boolean = false) {
         // 3.4.71: connected — the scan numbers stop being shown, even if the
         // engine keeps scanning in the background (the early-connect case).
+        // 3.4.72: a SlipNet display scan is also ended here — its numbers only
+        // describe the connect, and it would otherwise keep probing after it.
         stopDnsScanTicker()
+        DnsDisplayScan.cancel()
         visualState = OrbitDialView.State.CONNECTED
         // The screen now claims the session — tell the row it may too. This
         // covers every route here: the verification gate passing, the two

@@ -52,6 +52,14 @@ object SlipNetEngine {
 
     val isRunning: Boolean get() = running
 
+    /**
+     * 3.4.72: the child itself, not the flag. [running] is set at start and
+     * cleared only by [stop], so a sidecar that dies on its own reads as
+     * running forever; the connect gate checks this when it asks whether the
+     * engine is still there to answer.
+     */
+    val isAlive: Boolean get() = process?.isAlive == true
+
     fun lastError(): String = errorText
 
     /** Resolver lines a config actually reaches: its box, or a built-in list. */

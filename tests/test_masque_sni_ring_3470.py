@@ -202,7 +202,7 @@ class Item3TheRow(unittest.TestCase):
 
     def test_the_third_state_has_words_in_every_language(self):
         self.assertTrue(
-            '"Gateway did not answer" to Triple("Gateway did not answer", "گیت‌وی جواب نداد", "网关无响应")' in STRINGS, "")
+            '"Gateway did not answer" to Triple("Gateway did not answer", "درگاه جواب نداد", "网关无响应")' in STRINGS, "")
         self.assertTrue('"Gateway did not answer" to "Шлюз не ответил"' in RUSSIAN, "")
 
 
@@ -235,8 +235,8 @@ class Item4PinnedByUnitTests(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 579" in GRADLE, "")
-        self.assertTrue('versionName = "3.4.71"' in GRADLE, "")
+        self.assertTrue("versionCode = 580" in GRADLE, "")
+        self.assertTrue('versionName = "3.4.72"' in GRADLE, "")
 
 
 if __name__ == "__main__":

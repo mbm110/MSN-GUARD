@@ -375,14 +375,14 @@ class Item6StringsAndVersion(unittest.TestCase):
     def test_the_string_catalogues_are_the_same_size(self):
         # 3.4.64 added five keys to each catalogue (1145 -> 1150); 3.4.67 added
         # the seven MASQUE SNI keys (1150 -> 1157), and 3.4.70 the third SNI
-        # verdict's words (1158 -> 1159).
-        self.assertEqual(STRINGS.count(" to Triple("), 1159)
+        # verdict's words (1159 -> 1160).
+        self.assertEqual(STRINGS.count(" to Triple("), 1160)
         russian_rows = [l for l in RUSSIAN.splitlines() if re.match(r'^        ".*" to "', l)]
-        self.assertEqual(len(russian_rows), 1159)
+        self.assertEqual(len(russian_rows), 1160)
 
     def test_version(self):
-        self.assertIn("versionCode = 579", GRADLE)
-        self.assertIn('versionName = "3.4.71"', GRADLE)
+        self.assertIn("versionCode = 580", GRADLE)
+        self.assertIn('versionName = "3.4.72"', GRADLE)
 
 
 if __name__ == "__main__":

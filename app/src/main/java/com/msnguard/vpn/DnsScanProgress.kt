@@ -62,6 +62,28 @@ object DnsScanProgress {
     fun current(): State? = state
 
     /**
+     * 3.4.72: the same state from a caller that already holds the three
+     * numbers — the SlipNet display scan — through the same sanity gate, so a
+     * wrong figure is refused here exactly as it is on the engine's lines.
+     */
+    fun update(done: Int, total: Int, healthy: Int) {
+        val next = sane(done, total, healthy) ?: return
+        synchronized(lock) { state = next }
+    }
+
+    /**
+     * 3.4.72: one tick of the SlipNet display scan. `done` is the scan's
+     * `settled` (final verdicts, 3.4.66), so it reaches the total only when the
+     * scan has really finished. False once the run is cancelled — Connected, a
+     * disconnect, or the scan ending — and then nothing is painted.
+     */
+    fun updateFrom(settled: Int, total: Int, healthy: Int, cancelled: Boolean): Boolean {
+        if (cancelled) return false
+        update(settled, total, healthy)
+        return true
+    }
+
+    /**
      * Feeds one engine line. Anything that does not carry a full, sane set of
      * numbers leaves the state untouched.
      */
