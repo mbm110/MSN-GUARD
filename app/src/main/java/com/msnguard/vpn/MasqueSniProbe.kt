@@ -1,34 +1,27 @@
 package com.msnguard.vpn
 
 import java.io.File
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.security.cert.X509Certificate
-import javax.net.ssl.SNIHostName
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.X509TrustManager
 
 /**
  * Whether a TLS name survives the network between this device and a Cloudflare
- * edge.
+ * edge — as the engine itself answers it, not as a bare handshake does.
  *
- * The test is the thing Iranian filtering actually breaks: a TCP connection to
- * the edge with a ClientHello carrying [sni]. Nothing else is measured — no
- * tunnel, no HTTP request, no certificate check — because the question is only
- * "does the name reach the server", and the answer is the ServerHello.
+ * The verdict is a real masque-h2 check: the same `api::verify_endpoint` with
+ * `Transport::Masque` a connect uses to accept a gateway, which runs
+ * `quick_verify_masque_peer` → `masque_h2::verify_h2` — a full H2 CONNECT-IP
+ * exchange carrying [probe]'s name in the ClientHello, with the engine's own
+ * five-second timeout. A plain TLS handshake used to be the test, and on a real
+ * carrier it called `www.cloudflare.com` healthy while the MASQUE session with
+ * that name could not come up: this carrier filters after the handshake, in the
+ * masque layer, which a ServerHello never reaches.
  *
- * A blocked name is reset (or silently dropped) before the edge ever sees it, so
- * a completed handshake at all is the healthy verdict. The certificate the edge
- * presents is Cloudflare's own for its edge name, not one for the SNI under
- * test, which is why it cannot be verified here: verifying would fail every
- * candidate and measure nothing. Nothing in this class touches a running
- * session; each call opens its own socket and closes it.
+ * Nothing in this class opens a socket itself, touches the saved SNI, or starts,
+ * stops or reconnects a tunnel: the name travels inside the engine's job.
  */
 object MasqueSniProbe {
 
-    /** Both the TCP connect and the handshake get this long. */
-    const val TIMEOUT_MS = 8_000
+    /** The engine's own handshake timeout (`quick_verify_masque_peer`). */
+    const val TIMEOUT_MS = 5_000
 
     /**
      * Where the test dials when the device has no recorded MASQUE gateway.
@@ -50,7 +43,10 @@ object MasqueSniProbe {
     /** An address to dial. */
     data class Target(val host: String, val port: Int)
 
-    /** [healthy] is "a ServerHello came back"; [detail] says what happened. */
+    /**
+     * [healthy] is "the engine's masque-h2 check came up with this name";
+     * [detail] names the check, and the reason when it did not.
+     */
     data class Outcome(val healthy: Boolean, val millis: Long, val detail: String)
 
     /**
@@ -92,54 +88,44 @@ object MasqueSniProbe {
     private fun Int?.usable(): Int = if (this != null && this in 1..65535) this else FALLBACK_PORT
 
     /**
-     * One handshake with [sni] at [target]. Never throws: a failure is the
-     * "blocked" verdict, with the reason kept short for the log.
+     * One real masque-h2 check with [sni] at [target], run by the engine.
+     * Never throws: a failure is the "blocked" verdict, with the reason kept
+     * short for the log.
      */
-    fun probe(target: Target, sni: String): Outcome {
+    fun probe(target: Target, sni: String, identityConfig: File): Outcome {
         val started = System.currentTimeMillis()
-        var socket: Socket? = null
-        return try {
-            val raw = Socket()
-            socket = raw
-            raw.connect(InetSocketAddress(target.host, target.port), TIMEOUT_MS)
-            raw.soTimeout = TIMEOUT_MS
-            val context = SSLContext.getInstance("TLS")
-            context.init(null, arrayOf(TRUST_ANY), null)
-            val tls = context.socketFactory.createSocket(raw, target.host, target.port, true) as SSLSocket
-            tls.soTimeout = TIMEOUT_MS
-            tls.sslParameters = tls.sslParameters.apply {
-                // The MASQUE handshake itself negotiates h2, so a server that
-                // speaks TLS but not h2 is not carrying this transport.
-                applicationProtocols = arrayOf("h2")
-                serverNames = listOf(SNIHostName(sni))
-            }
-            tls.startHandshake()
-            val protocol = "h2".takeIf { tls.applicationProtocol == "h2" } ?: tls.session.protocol
-            Outcome(true, System.currentTimeMillis() - started, protocol)
-        } catch (e: Exception) {
-            Outcome(false, System.currentTimeMillis() - started, describe(e))
-        } finally {
-            runCatching { socket?.close() }
-        }
-    }
-
-    /** `Name: message` — enough for the log, never a stack trace. */
-    private fun describe(e: Exception): String {
-        val message = (e.message ?: "").replace('\n', ' ').trim().take(80)
-        return if (message.isEmpty()) e.javaClass.simpleName else e.javaClass.simpleName + ": " + message
+        val reply = runCatching {
+            NativeCore.verifyMasque(peerText(target), sni, identityConfig.absolutePath)
+        }.getOrElse { "{\"ok\":false,\"error\":\"" + it.javaClass.simpleName + "\"}" }
+        val millis = System.currentTimeMillis() - started
+        val healthy = reply.contains("\"reachable\":true")
+        return Outcome(healthy, millis, if (healthy) DETAIL else DETAIL + ": " + reason(reply))
     }
 
     /**
-     * Accepts whatever the edge presents.
-     *
-     * Not laziness: the edge's certificate names the edge, and a candidate SNI
-     * that reaches it gets Cloudflare's certificate for that name — a check
-     * would reject a name that survived the network, which is exactly the answer
-     * being asked for. The handshake is the measurement; the identity is not.
+     * The verdict the log names, so a ✓ from the old TLS-only test can never be
+     * read as this one.
      */
-    private val TRUST_ANY = object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    const val DETAIL = "masque-h2"
+
+    /**
+     * `host:port` as the engine parses it into a SocketAddr: an IPv6 host is
+     * only an address when bracketed — the same shape [peerOf] reads back out
+     * of the lastconn record.
+     */
+    fun peerText(target: Target): String =
+        if (target.host.count { it == ':' } > 1) "[" + target.host + "]:" + target.port
+        else target.host + ":" + target.port
+
+    /** The `error` field of the job's payload, else what the payload says. */
+    private fun reason(reply: String): String {
+        val at = reply.indexOf("\"error\":\"")
+        if (at >= 0) {
+            val from = at + "\"error\":\"".length
+            val to = reply.indexOf('"', from)
+            if (to > from) return reply.substring(from, to).replace('\n', ' ').trim().take(80)
+        }
+        if (reply.contains("\"reachable\":false")) return "the masque check did not come up"
+        return reply.replace('\n', ' ').trim().take(80)
     }
 }

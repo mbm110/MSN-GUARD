@@ -125,10 +125,41 @@ object NativeCore {
     /** Snapshot of aether's byte counters (AETHER_STATS). Returns [up, down]. */
     fun statsSnapshot(): LongArray? = try { nativeStatsSnapshot() } catch (_: Throwable) { null }
 
+    /**
+     * One real MASQUE check with [sni] at [peer], run by the engine itself.
+     *
+     * This is the same path a connect takes to decide a gateway answers:
+     * `api::verify_endpoint` with `Transport::Masque` → `quick_verify_masque_peer`
+     * → `masque_h2::verify_h2`, a full H2 CONNECT-IP exchange with the engine's
+     * own five-second timeout. A TLS handshake alone says only that the name
+     * reached the edge; what filtering breaks at this carrier happens after it,
+     * in the masque layer, which is why the raw probe called a blocked name
+     * healthy.
+     *
+     * [identityConfig] is the WARP identity path the service hands the engine as
+     * AETHER_CONFIG; the core derives the MASQUE file from it (`aether.toml` →
+     * `aether-masque.toml`), exactly as it does on a connect.
+     *
+     * The name travels with the job, not through `AETHER_MASQUE_SNI`, so a
+     * running tunnel keeps its own name. Nothing here starts, stops or
+     * reconnects anything. Blocks until the job is done (~5 s worst case):
+     * call it on a worker thread.
+     *
+     * Returns the job's done payload, `{"state":"done","result":{...}}` with
+     * `"reachable":true|false` inside, or an error object of the same shape.
+     */
+    fun verifyMasque(peer: String, sni: String, identityConfig: String): String =
+        try {
+            nativeVerifyMasque(peer, sni, identityConfig)
+        } catch (t: Throwable) {
+            "{\"ok\":false,\"error\":\"\"}"
+        }
+
     @JvmStatic private external fun nativePrepare(config: String): Int
     @JvmStatic private external fun nativeSetEnv(key: String, value: String)
     @JvmStatic private external fun nativeUnsetEnv(key: String)
     @JvmStatic private external fun nativeStatsSnapshot(): LongArray
+    @JvmStatic private external fun nativeVerifyMasque(peer: String, sni: String, identityConfig: String): String
     @JvmStatic private external fun nativeLastResult(): String
     @JvmStatic private external fun nativeRequestEmailCode(team: String, email: String): Int
     @JvmStatic private external fun nativeConfirmEmailCode(code: String): Int

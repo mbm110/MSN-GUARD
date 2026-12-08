@@ -2896,10 +2896,10 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
      * link rather than looping back into our own TUN.
      *
      * The outer leg walks [CoreConfig.CHAIN_OUTER_LADDER] — MASQUE, then WireGuard,
-     * then WoW — until one comes up, because which of them a carrier allows varies:
-     * Hamrah-e-Aval has never carried WireGuard, while other SIMs connect on it
-     * instantly. The winning rung is remembered per device, so the cost of finding
-     * it is paid once rather than on every connect.
+     * then WoW (3.4.69) — until one comes up, because which of them a carrier
+     * allows varies: Hamrah-e-Aval carries MASQUE, never WireGuard, while other
+     * SIMs connect on WireGuard instantly. The winning rung is remembered as
+     * history for the settings row, but the next connect still starts at MASQUE.
      */
     private fun startChainTunnel() {
         chainMode = true
@@ -5088,7 +5088,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             .apply()
         ConnectionLog.record(
             "$currentProtocol carried real traffic on this network — " +
-                "Psiphon-over-WARP will try it first"
+                "recorded as history"
         )
     }
 
@@ -5097,23 +5097,14 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
      *
      * Returns the label of the transport that came up, or null when none did.
      *
-     * Starts from the rung with the best evidence for this network, then wraps, so
-     * every rung still gets a turn but the likeliest one goes first. That matters
-     * more here than in the Psiphon ladder: a rung the carrier blocks outright does
-     * not fail fast — MASQUE keeps scanning gateways until its budget expires — so a
-     * wrong starting rung costs the user most of a minute.
-     *
-     * Evidence is ranked, strongest first:
-     *
-     *  1. [CoreConfig.CHAIN_OUTER_PREF] — a transport that has carried Psiphon
-     *     inside it before. Direct evidence about the exact job at hand.
-     *  2. [CoreConfig.PLAIN_WORKING_TRANSPORT_PREF] — a transport that reached the
-     *     internet unchained on this carrier. Weaker (carrying Psiphon is harder
-     *     than carrying ordinary traffic, so this can still fail) but far better
-     *     than a static order, and it is the common case for a user who used the
-     *     app normally before arming the chain.
-     *  3. Ladder order — a fresh install with no history at all starts at MASQUE and
-     *     walks the usual sequence.
+     * Every automatic raise starts at the head of [CoreConfig.CHAIN_OUTER_LADDER]
+     * — MASQUE — and then walks the rest in order (3.4.69). What last carried the
+     * leg, and what last carried plain traffic on this carrier, are still
+     * recorded and shown, but they are history: they no longer choose the
+     * starting rung. A rung the carrier blocks does not fail fast — MASQUE keeps
+     * scanning gateways until its budget expires — so a wrong start costs the
+     * user most of a minute, and the name-tested MASQUE rung is the one worth
+     * spending that minute on.
      *
      * Each rung gets its own budget (see [chainOuterBudgetMs]) and the core is fully
      * stopped between attempts: `aether_start_json` refuses to run twice
@@ -5130,23 +5121,16 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
     private val CHAIN_OUTER_TRANSPORT_PREF = "chain_outer_transport"
     private val CHAIN_OUTER_TRANSPORT_TOR_PREF = "chain_outer_transport_tor"
 
-    /** Size of the ladder before the alpha46 reorder (masque, wireguard, gool). */
-    private val OLD_LADDER_SIZE = 3
-
-    /** The pre-alpha46 ladder order, for remapping a stored index once. */
-    private val OLD_LADDER = listOf("masque", "wireguard", "gool")
-
     /**
-     * Map an index written under the old ladder onto the new order.
+     * Transport NAME of the last successful auto rung (per inner tunnel).
      *
-     * The remap is by NAME: old index → old name → new index. A stored 0 that
-     * meant MASQUE lands on the new MASQUE index (1), a stored 2 that meant
-     * WoW stays 2 — the transport itself is preserved, only its position moves.
+     * Written alongside [CoreConfig.CHAIN_OUTER_PREF] (its index) so a ladder
+     * reorder can be detected: an index alone cannot say which transport it
+     * meant once the order changes. Both are history — nothing reads them to
+     * decide a connect — and neither picks the starting rung.
      */
-    private fun remapLegacyIndex(oldIndex: Int): Int {
-        if (oldIndex !in OLD_LADDER.indices) return -1
-        return CoreConfig.CHAIN_OUTER_LADDER.indexOf(OLD_LADDER[oldIndex])
-    }
+    private val CHAIN_OUTER_TRANSPORT_PREF = "chain_outer_transport"
+    private val CHAIN_OUTER_TRANSPORT_TOR_PREF = "chain_outer_transport_tor"
 
     private fun chainOuterTransportPref(inner: String): String =
         if (inner == "Tor") CHAIN_OUTER_TRANSPORT_TOR_PREF else CHAIN_OUTER_TRANSPORT_PREF
@@ -5161,59 +5145,23 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         val forTor = inner == "Tor"
         val ladder = CoreConfig.chainOuterCandidates(this, forTor)
         val auto = ladder.size > 1
-        val prefs = profiled()
-        // -1, not 0: absent must be distinguishable from "rung 0 worked", or a fresh
-        // install would look like it had already proven MASQUE and the plain-history
-        // hint below would never be consulted.
-        // The ladder was reordered in alpha46 (WireGuard now leads). A stored
-        // index from the old order points at a DIFFERENT rung — a legacy 0
-        // would start the walk on WireGuard and believe it had proven MASQUE.
-        // Re-anchor: keep only indices whose remembered transport actually is
-        // that index in the NEW order (chain_outer_transport stores the name).
-        val legacyChainMemory = prefs.getInt(CoreConfig.CHAIN_OUTER_PREF, -1)
-        val chainTransportName = prefs.getString(CHAIN_OUTER_TRANSPORT_PREF, null)
-        val chainMemory = if (
-            chainTransportName == null && legacyChainMemory in 0 until OLD_LADDER_SIZE
-        ) {
-            // No name recorded yet: this is a value written before alpha46 —
-            // remap it through the old ladder's order rather than guessing.
-            remapLegacyIndex(legacyChainMemory)
-        } else {
-            legacyChainMemory
-        }
-        // A recorded NAME that disagrees with the index means the ladder moved
-        // under it again — trust the name and re-anchor the index.
-        val namedIndex = chainTransportName?.let { CoreConfig.CHAIN_OUTER_LADDER.indexOf(it) }
-            ?.takeIf { it >= 0 } ?: chainMemory
-        val plainHint = prefs.getString(CoreConfig.PLAIN_WORKING_TRANSPORT_PREF, null)
-            ?.let { ladder.indexOf(it) }
-            ?.takeIf { it >= 0 }
-        // The remembered index is into the full ladder, so it only means anything
-        // when the full ladder is what we are walking.
-        val start = when {
-            !auto -> 0
-            namedIndex in ladder.indices -> namedIndex
-            plainHint != null -> plainHint
-            else -> {
-                // No history at all — the user just asked WireGuard to go first on
-                // Auto. Without evidence there is no reason to prefer MASQUE over a
-                // plain WireGuard leg that has never been tried on this carrier.
-                val wireguardIndex = ladder.indexOf("wireguard")
-                if (wireguardIndex >= 0) wireguardIndex else 0
-            }
-        }
+        // 3.4.69: an automatic raise always begins at the head of the ladder,
+        // MASQUE — the rung this carrier's filter leaves standing. What last
+        // worked is still recorded below (history for the settings row and the
+        // log), but it no longer picks the start: honouring it put WireGuard
+        // first on every phone that had ever carried it, and a rung the carrier
+        // blocks does not fail fast here (MASQUE can spend its whole budget
+        // scanning gateways), so the wrong start costs most of a minute.
+        val start = 0
 
         if (!auto) {
             ConnectionLog.record(
                 "Chain: outer transport pinned to ${CoreConfig.chainOuterLabel(ladder[0])}"
             )
-        } else if (namedIndex !in ladder.indices && plainHint != null) {
-            // Say which evidence was used. Without this the reordering is invisible
-            // and a support log cannot distinguish it from the static order.
+        } else {
             ConnectionLog.record(
-                "Chain: no chained history yet — starting with " +
-                    "${CoreConfig.chainOuterLabel(ladder[plainHint])}, which last carried " +
-                    "real traffic on its own"
+                "Chain: auto outer ladder " +
+                    ladder.joinToString(" → ") { CoreConfig.chainOuterLabel(it) }
             )
         }
 
@@ -5308,9 +5256,11 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             }
 
             if (awaitOuterProxy(budget)) {
-                // Remember what worked, so the next automatic connect starts here.
-                // Only meaningful for the full ladder: with a pin there is one entry
-                // and the index would refer to the wrong transport later.
+                // Remember what worked: history for a support log, not a
+                // starting point — the next automatic raise still begins at
+                // MASQUE. Only meaningful for the full ladder:
+                // with a pin there is one entry and the index would refer to the
+                // wrong transport later.
                 if (auto) {
                     profiled().edit()
                         .putInt(CoreConfig.CHAIN_OUTER_PREF, index)

@@ -1377,16 +1377,28 @@ async fn quick_verify_masque_peer(
     identity: &account::Identity,
     peer: SocketAddr,
     ech: Option<Vec<u8>>,
+    over: Option<&str>,
 ) -> bool {
     // The core checks the name as it starts; a job of the library given no domain name fails
     // every check here.
-    // Probe, cache verification and the live H2/H3 session use one configured SNI.
-    let sni = match quic::masque_sni() {
-        Ok(sni) => sni,
-        Err(e) => {
-            log::warn!("[-] {e}");
-            return false;
-        }
+    // Probe, cache verification and the live H2/H3 session use one configured SNI. A job that
+    // names its own (the host's SNI row) uses that one: the environment carries the tunnel's
+    // name, and a check must not rewrite it under a session that is already running.
+    let sni = match over {
+        Some(name) => match quic::masque_sni_of(name) {
+            Ok(sni) => sni,
+            Err(e) => {
+                log::warn!("[-] {e}");
+                return false;
+            }
+        },
+        None => match quic::masque_sni() {
+            Ok(sni) => sni,
+            Err(e) => {
+                log::warn!("[-] {e}");
+                return false;
+            }
+        },
     };
     let vp = quic::VerifyParams {
         peer,
@@ -1455,7 +1467,7 @@ async fn run_masque(
             .and_then(|value| value.parse::<SocketAddr>().ok())
         {
             log::info!("[*] verifying the endpoint the organization assigned: {assigned}");
-            if quick_verify_masque_peer(&identity, assigned, tls::session_ech()).await {
+            if quick_verify_masque_peer(&identity, assigned, tls::session_ech(), None).await {
                 log::info!("[+] the assigned endpoint {assigned} works; skipping the scan");
                 quick_peer = Some(assigned);
             } else {
@@ -1472,7 +1484,7 @@ async fn run_masque(
             if !ring.is_empty() && want_quick_reconnect(&cached).await {
                 for peer in ring {
                     log::info!("[*] verifying cached gateway {peer} before reuse");
-                    if quick_verify_masque_peer(&identity, peer, tls::session_ech()).await {
+                    if quick_verify_masque_peer(&identity, peer, tls::session_ech(), None).await {
                         log::info!("[+] cached gateway {peer} still works; skipping scan");
                         quick_peer = Some(peer);
                         break;
@@ -1503,7 +1515,7 @@ async fn run_masque(
             let retried = match last_good_peer {
                 Some(p) => {
                     log::info!("[*] retrying last known-good gateway {p} before rescanning");
-                    if quick_verify_masque_peer(&identity, p, tls::session_ech()).await {
+                    if quick_verify_masque_peer(&identity, p, tls::session_ech(), None).await {
                         Some(p)
                     } else {
                         log::warn!(

@@ -133,4 +133,26 @@ class MasqueSniProbeTargetTest {
         assertEquals(443, MasqueSniProbe.peerOf("peer = \"1.2.3.4:70000\"")?.port)
         assertEquals(443, MasqueSniProbe.peerOf("peer = \"1.2.3.4:\"")?.port)
     }
+
+    @Test
+    fun an_ipv6_gateway_is_bracketed_for_the_engine() {
+        // The engine parses `host:port` into a SocketAddr: a bare IPv6 literal
+        // is not one, and the record itself may or may not have been bracketed.
+        assertEquals(
+            "[2606:4700::1]:8443",
+            MasqueSniProbe.peerText(MasqueSniProbe.Target("2606:4700::1", 8443)),
+        )
+        assertEquals(
+            "162.159.192.1:443",
+            MasqueSniProbe.peerText(MasqueSniProbe.Target("162.159.192.1", 443)),
+        )
+    }
+
+    @Test
+    fun the_verdict_names_the_engine_check() {
+        // The log and the row say what was measured, so a TLS-era ✓ cannot be
+        // mistaken for this one.
+        assertEquals("masque-h2", MasqueSniProbe.DETAIL)
+        assertEquals(5_000, MasqueSniProbe.TIMEOUT_MS)
+    }
 }

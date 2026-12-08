@@ -324,6 +324,13 @@ struct TunnelPayload {
     keepalive: Option<u16>,
     #[serde(default)]
     ech: Option<bool>,
+    /// The server name this job's MASQUE check offers, when it must differ from
+    /// --masque-sni (AETHER_MASQUE_SNI). The host's SNI row tests one candidate
+    /// at a time while a tunnel may already be running on another name, so the
+    /// name has to travel with the job rather than through the process
+    /// environment, which a live session also reads.
+    #[serde(default)]
+    sni: Option<String>,
 }
 
 fn transport_of(raw: &Option<String>) -> api::Transport {
@@ -521,6 +528,9 @@ fn tunnel_spec_of(payload: &TunnelPayload) -> std::result::Result<api::TunnelSpe
     }
     if let Some(keepalive) = payload.keepalive {
         spec.keepalive = keepalive;
+    }
+    if let Some(sni) = &payload.sni {
+        spec.masque_sni = Some(sni.trim().to_string());
     }
     Ok(spec)
 }

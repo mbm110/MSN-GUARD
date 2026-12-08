@@ -228,9 +228,10 @@ class MsnGuardTileService : TileService() {
          * fresh install raises a different tunnel shape than the button does.
          * Same lesson the Tor side just taught: defaults that differ across
          * processes produce a UI that shows one thing while the service does
-         * another. MainActivity arms this key off by default, so the tile does too.
+         * another. MainActivity arms this key on by default (3.4.69, with the
+         * outer ladder led by MASQUE), so the tile does too.
          */
-        const val CHAIN_ARMED_DEFAULT = false
+        const val CHAIN_ARMED_DEFAULT = true
 
 
         enum class Protocol(

@@ -456,6 +456,10 @@ pub struct TunnelSpec {
     pub aethernoize: aethernoize::AetherNoizeConfig,
     pub keepalive: u16,
     pub verify_timeout: Duration,
+    /// The server name the check of this job offers, when it must differ from
+    /// --masque-sni (AETHER_MASQUE_SNI). Only the check reads it; a tunnel's
+    /// live session keeps the name the process environment gave it.
+    pub masque_sni: Option<String>,
 }
 
 impl TunnelSpec {
@@ -468,6 +472,7 @@ impl TunnelSpec {
             aethernoize: aethernoize::from_profile("balanced"),
             keepalive: 5,
             verify_timeout: Duration::from_secs(10),
+            masque_sni: None,
         }
     }
 
@@ -512,9 +517,14 @@ pub async fn verify_endpoint(
 ) -> Result<bool> {
     match spec.transport {
         Transport::Masque => {
-            // The check offers the job's ECH key, as its tunnel would.
+            // The check offers the job's ECH key, as its tunnel would, and the
+            // job's own SNI when it carries one: the host tests a candidate name
+            // while a live session may be on another, and the environment is
+            // shared by both.
             let ech = spec.ech.clone();
-            let attempt = async { Ok(crate::quick_verify_masque_peer(identity, peer, ech).await) };
+            let over = spec.masque_sni.clone();
+            let attempt =
+                async { Ok(crate::quick_verify_masque_peer(identity, peer, ech, over.as_deref()).await) };
             guard(cancel, attempt).await
         }
         Transport::WireGuard => {

@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -34,6 +35,9 @@ const char* aether_job_poll(unsigned long long id);
 const char* aether_job_cancel(unsigned long long id);
 const char* aether_job_free(unsigned long long id);
 const char* aether_stats_snapshot();
+const char* aether_identity_open(const char* payload);
+const char* aether_identity_free(unsigned long long id);
+const char* aether_verify_start(unsigned long long identity, const char* payload);
 void aether_string_free(const char* raw);
 void aether_set_log_sink(void (*callback)(const char* line));
 void aether_set_socket_protector(int (*protector)(int fd));
@@ -207,6 +211,58 @@ bool job_finished(unsigned long long id) {
 void free_job(unsigned long long id) {
     const char* reply = aether_job_free(id);
     if (reply != nullptr) aether_string_free(reply);
+}
+
+// Escapes the four characters a JSON string cannot hold raw. Addresses and
+// domain names never contain them; a config path on a user's storage could.
+std::string json_escape(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size() + 8);
+    for (char c : raw) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default: out += c; break;
+        }
+    }
+    return out;
+}
+
+// The job id out of {"ok":true,"job":N}. 0 when the reply carries none.
+unsigned long long job_id_of(const std::string& text) {
+    size_t at = text.find("\"job\":");
+    if (at == std::string::npos) return 0;
+    unsigned long long id = 0;
+    sscanf(text.c_str() + at + 6, "%llu", &id);
+    return id;
+}
+
+// The first integer after "key": in a JSON object, or -1.
+long long number_after(const std::string& text, const char* key) {
+    std::string needle = std::string("\"") + key + "\":";
+    size_t at = text.find(needle);
+    if (at == std::string::npos) return -1;
+    return std::strtoll(text.c_str() + at + needle.size(), nullptr, 10);
+}
+
+// Waits for a job, returning its done payload ({"state":"done","result":...}).
+// A job that is still running after [polls] × 100 ms is cancelled and reported
+// as an error, so a stuck connect cannot hold the row's Test forever.
+std::string wait_job(unsigned long long id, int polls) {
+    for (int i = 0; i < polls; i++) {
+        const char* reply = aether_job_poll(id);
+        if (reply == nullptr) return "{\"ok\":false,\"error\":\"job poll returned null\"}";
+        std::string text(reply);
+        aether_string_free(reply);
+        if (text.find("\"state\":\"done\"") != std::string::npos) return text;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    const char* cancelled = aether_job_cancel(id);
+    if (cancelled != nullptr) aether_string_free(cancelled);
+    return "{\"ok\":false,\"error\":\"the check timed out\"}";
 }
 
 }  // namespace
@@ -504,6 +560,97 @@ Java_com_msnguard_vpn_NativeCore_nativeStatsSnapshot(JNIEnv* env, jobject) {
     jlong vals[2] = { (jlong)up, (jlong)down };
     env->SetLongArrayRegion(out, 0, 2, vals);
     return out;
+}
+
+// One real MASQUE check, the engine's own: aether_verify_start with
+// Transport::Masque runs api::verify_endpoint → quick_verify_masque_peer →
+// masque_h2::verify_h2, a full H2 CONNECT-IP exchange with this name in the
+// ClientHello and the engine's own 5 s timeout.
+//
+// [sni] travels inside the job's payload, not through AETHER_MASQUE_SNI: the
+// environment is read by the live session too, so a check must never rewrite it
+// under a tunnel that is connected. Nothing here starts, stops or touches a
+// running tunnel.
+//
+// Blocks until the job is done — call it on a worker thread. The reply is the
+// job's done payload ({"state":"done","result":{"ok":true,"reachable":true}})
+// or an error object of the same shape.
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_msnguard_vpn_NativeCore_nativeVerifyMasque(
+    JNIEnv* env, jobject, jstring jpeer, jstring jsni, jstring jconfig) {
+    const char* peer = env->GetStringUTFChars(jpeer, nullptr);
+    std::string peer_text(peer ? peer : "");
+    if (peer) env->ReleaseStringUTFChars(jpeer, peer);
+    const char* sni = env->GetStringUTFChars(jsni, nullptr);
+    std::string sni_text(sni ? sni : "");
+    if (sni) env->ReleaseStringUTFChars(jsni, sni);
+    const char* config = env->GetStringUTFChars(jconfig, nullptr);
+    std::string config_text(config ? config : "");
+    if (config) env->ReleaseStringUTFChars(jconfig, config);
+
+    if (peer_text.empty() || sni_text.empty() || config_text.empty()) {
+        return env->NewStringUTF(
+            "{\"ok\":false,\"error\":\"the check needs a peer, a name and the identity path\"}");
+    }
+
+    // The identity the tunnel itself uses: the core derives the MASQUE file from
+    // the WARP one (aether.toml → aether-masque.toml), so the path the service
+    // hands AETHER_CONFIG is the one to open. Opening it per check keeps the
+    // certificate current — a tunnel that re-enrolled mid-session must not make
+    // this check fail with a stale one.
+    std::string open_payload =
+        "{\"path\":\"" + json_escape(config_text) + "\",\"transport\":\"masque\"}";
+    const char* opened = aether_identity_open(open_payload.c_str());
+    if (opened == nullptr) {
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"the identity could not be opened\"}");
+    }
+    std::string open_reply(opened);
+    aether_string_free(opened);
+
+    const unsigned long long open_job = job_id_of(open_reply);
+    if (open_job == 0) {
+        return env->NewStringUTF(open_reply.c_str());
+    }
+    // Loading is instant; provisioning an identity the device does not have yet
+    // goes to the network, which is what the long budget is for.
+    std::string identity_reply = wait_job(open_job, 300);
+    free_job(open_job);
+    if (identity_reply.find("\"ok\":false") != std::string::npos) {
+        return env->NewStringUTF(identity_reply.c_str());
+    }
+    const long long identity = number_after(identity_reply, "identity");
+    if (identity <= 0) {
+        return env->NewStringUTF(
+            "{\"ok\":false,\"error\":\"the identity job gave no identity\"}");
+    }
+
+    std::string verify_payload = "{\"peer\":\"" + json_escape(peer_text) +
+                                 "\",\"transport\":\"masque\",\"sni\":\"" +
+                                 json_escape(sni_text) + "\"}";
+    const char* started =
+        aether_verify_start(static_cast<unsigned long long>(identity), verify_payload.c_str());
+    if (started == nullptr) {
+        const char* freed = aether_identity_free(static_cast<unsigned long long>(identity));
+        if (freed != nullptr) aether_string_free(freed);
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"the check could not be started\"}");
+    }
+    std::string start_reply(started);
+    aether_string_free(started);
+
+    const unsigned long long verify_job = job_id_of(start_reply);
+    if (verify_job == 0) {
+        const char* freed = aether_identity_free(static_cast<unsigned long long>(identity));
+        if (freed != nullptr) aether_string_free(freed);
+        return env->NewStringUTF(start_reply.c_str());
+    }
+    // The engine's own handshake timeout is 5 s; the rest is scheduling slack.
+    std::string result = wait_job(verify_job, 150);
+    free_job(verify_job);
+    const char* freed = aether_identity_free(static_cast<unsigned long long>(identity));
+    if (freed != nullptr) aether_string_free(freed);
+
+    LOGI("masque check %s with %s: %s", peer_text.c_str(), sni_text.c_str(), result.c_str());
+    return env->NewStringUTF(result.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL

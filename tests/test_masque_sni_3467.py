@@ -1,10 +1,22 @@
-"""3.4.67 → 3.4.68: a floating MASQUE SNI — a stored, per-connect TLS name the
+"""3.4.67 → 3.4.69: a floating MASQUE SNI — a stored, per-connect TLS name the
 user picks in Warp Setting, tested against the filter before connecting.
 
-3.4.68 reshapes the picking, not the mechanism: the box is one compact row on
-every rail (it used to hide on WireGuard/WoW), the thirty names live in a radio
-sheet shaped like the DNS Query Size sheet, and `www.cloudflare.com` is back on
-the list as the thirtieth entry.
+3.4.68 reshaped the picking: the box is one compact row on every rail (it used to
+hide on WireGuard/WoW), the thirty names live in a radio sheet shaped like the
+DNS Query Size sheet, and `www.cloudflare.com` is back on the list as the
+thirtieth entry.
+
+3.4.69 changes what the verdict means. The old probe was one TLS handshake and
+called a name healthy when a ServerHello came back; on a real carrier it marked
+`www.cloudflare.com` healthy while a MASQUE session with that name could not come
+up, because this filter breaks the connection after the handshake, inside the
+masque layer. The Test button now runs the engine's own check —
+`api::verify_endpoint` with `Transport::Masque` → `quick_verify_masque_peer` →
+`masque_h2::verify_h2`, a full H2 CONNECT-IP exchange, 5 s — and the guard that
+refused a test inside a live tunnel is gone: the app is kept out of its own TUN
+in every split-tunnel mode, so even that check leaves over the carrier's link,
+and the name travels inside the job so a running session is neither used nor
+disturbed.
 
 Three pieces, each with its own owner:
 
@@ -16,10 +28,9 @@ Three pieces, each with its own owner:
   item 2 — the Warp Setting box between Endpoint Scanner and Identity Vault,
             visible on every rail: one non-focusable row showing the live name and
             a sheet (radio rows, one Test each, Custom at the bottom) that writes
-            nothing until OK;
-  item 3 — the probe: one TLS handshake with that name to the last MASQUE
-            gateway, ALPN h2, 8s, no certificate verification (the edge answers
-            with its own certificate), the verdict logged.
+            nothing until OK; its Test runs connected or not;
+  item 3 — the probe: the engine's masque-h2 check with that name at the last
+            MASQUE gateway (else a known edge), the verdict logged as `masque-h2`.
 
 Structural checks only: they prove the code says this, not that a phone behaves
 this way. Which name survives Iranian filtering is only decidable on the device.
@@ -42,7 +53,7 @@ KTEST = (TEST / "MasqueSniTest.kt").read_text(encoding="utf-8")
 GRADLE = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
 
 # The list the user drew up, in his order; 32 entries with 3 duplicates dropped.
-# 3.4.68 adds the name every build before 3.4.67 sent back as the thirtieth.
+# 3.4.68 put back the name every build before 3.4.67 sent back, as the thirtieth.
 PRESETS = [
     "chatgpt.com",
     "www.chatgpt.com",
@@ -120,6 +131,12 @@ PRESET_BLOCK = PRESET_BLOCK[:PRESET_BLOCK.index(")") + 1]
 VALIDATOR = body_of(CORE, "fun masqueSniOf(")
 SCREEN = body_of(UI, "private fun openWarpSettingScreen()")
 PROBE_CORE = code_only(PROBE)
+NATIVE = (APP / "NativeCore.kt").read_text(encoding="utf-8")
+CPP = (ROOT / "app/src/main/cpp/aether_jni.cpp").read_text(encoding="utf-8")
+CPP_CODE = code_only(CPP)
+FFI = (ROOT / "core/aether/src/ffi.rs").read_text(encoding="utf-8")
+API = (ROOT / "core/aether/src/api.rs").read_text(encoding="utf-8")
+LIB = (ROOT / "core/aether/src/lib.rs").read_text(encoding="utf-8")
 
 
 # ---- item 1: the stored name and its wiring --------------------------------
@@ -194,7 +211,8 @@ class Item1StoredName(unittest.TestCase):
 # ---- item 2: the box on the Warp Setting page ------------------------------
 
 class Item2WarpSettingBox(unittest.TestCase):
-    """3.4.68: one compact row on every rail, the list in a radio sheet."""
+    """3.4.68: one compact row on every rail, the list in a radio sheet.
+    3.4.69: the row's Test runs the engine's check, connected or not."""
 
     def test_the_box_sits_between_endpoint_scanner_and_identity_vault(self):
         scanner = SCREEN.index("addView(scannerBox")
@@ -284,11 +302,16 @@ class Item2WarpSettingBox(unittest.TestCase):
     def test_the_current_line_says_which_name_is_live(self):
         self.assertTrue('masqueSniCurrentLine.text = Strings.t("Current") + ": " + masqueSniSelected' in SCREEN, "")
 
-    def test_no_test_runs_inside_a_live_tunnel(self):
-        # A probe through the tunnel measures the tunnel, not the filter.
-        self.assertTrue("if (TunnelStatus.isActive()) {" in SCREEN, "")
-        self.assertTrue("if (masqueSniTesting) return@setOnClickListener" in SCREEN, "")
-        self.assertTrue("masqueSniTesting = true" in SCREEN, "")
+    def test_the_test_runs_connected_or_not(self):
+        # 3.4.69: the guard is gone. A check through the app's own link measures
+        # the filter, not the tunnel (split tunneling keeps the app out of its
+        # TUN in all three modes), so nothing in the sheet may refuse the tap.
+        sheet = body_of(SCREEN, "fun showMasqueSniSheet(")
+        self.assertTrue("TunnelStatus.isActive()" not in sheet, "the sheet must not refuse a test while connected")
+        self.assertTrue('toastShort(Strings.t("Disconnect first to change"))' not in sheet, "")
+        self.assertTrue("if (masqueSniTesting) return@setOnClickListener" in sheet, "one test at a time")
+        self.assertTrue("masqueSniTesting = true" in sheet, "")
+        self.assertTrue("// A check is allowed while connected" in sheet, "the reason is written down")
 
     def test_the_verdict_stays_on_its_own_row(self):
         self.assertTrue(r'verdict.text = if (outcome.healthy) "\u2713" else "\u2717"' in SCREEN, "")
@@ -298,22 +321,56 @@ class Item2WarpSettingBox(unittest.TestCase):
 # ---- item 3: the health probe ---------------------------------------------
 
 class Item3Probe(unittest.TestCase):
-    def test_it_is_one_handshake_with_that_name(self):
-        self.assertTrue("const val TIMEOUT_MS = 8_000" in PROBE, "")
-        self.assertTrue('applicationProtocols = arrayOf("h2")' in PROBE, "")
-        self.assertTrue("serverNames = listOf(SNIHostName(sni))" in PROBE, "")
-        self.assertTrue("tls.startHandshake()" in PROBE, "")
+    """3.4.69: the verdict is the engine's own masque-h2 check, not a handshake."""
 
-    def test_the_certificate_is_not_verified_on_purpose(self):
-        # The edge answers with Cloudflare's own certificate, never one for the
-        # candidate name: a real check would fail every healthy name.
-        self.assertTrue("override fun checkServerTrusted" in PROBE, "")
-        self.assertTrue("getAcceptedIssuers(): Array<X509Certificate> = emptyArray()" in PROBE, "")
+    def test_the_probe_runs_the_engines_check(self):
+        # MasqueSniProbe calls the engine; it owns no handshake of its own.
+        self.assertTrue("fun probe(target: Target, sni: String, identityConfig: File): Outcome" in PROBE, "")
+        self.assertTrue("NativeCore.verifyMasque(peerText(target), sni, identityConfig.absolutePath)" in PROBE, "")
+        self.assertTrue('val healthy = reply.contains("\\"reachable\\":true")' in PROBE, "")
 
-    def test_it_never_touches_a_running_session(self):
-        self.assertTrue("socket?.close()" in PROBE, "")
-        for forbidden in ("VpnService", "establish()", "NativeCore"):
-            self.assertTrue(forbidden not in PROBE_CORE, forbidden)
+    def test_the_verdict_names_the_real_check(self):
+        # A ✓ from the TLS-only test must never read as this one.
+        self.assertTrue('const val DETAIL = "masque-h2"' in PROBE, "")
+        self.assertTrue('if (healthy) DETAIL else DETAIL + ": " + reason(reply)' in PROBE, "")
+        self.assertTrue('if (reply.contains("\\"reachable\\":false")) return' in PROBE, "")
+
+    def test_the_old_handshake_is_gone(self):
+        # Nothing left that opens its own socket with the name: the engine
+        # answers after the handshake, which is where this filter breaks.
+        for gone in ("startHandshake", "SNIHostName", "X509TrustManager", "SSLContext", "InetSocketAddress"):
+            self.assertTrue(gone not in PROBE_CORE, gone + " is still in the probe")
+
+    def test_the_native_entry_is_the_engine_verify(self):
+        self.assertTrue("fun verifyMasque(peer: String, sni: String, identityConfig: String): String" in NATIVE, "")
+        self.assertTrue("external fun nativeVerifyMasque(peer: String, sni: String, identityConfig: String): String" in NATIVE, "")
+        self.assertTrue("Java_com_msnguard_vpn_NativeCore_nativeVerifyMasque" in CPP_CODE, "")
+        # The identity the tunnel uses, then the check itself: the two FFI jobs
+        # api::verify_endpoint needs.
+        self.assertTrue("aether_identity_open(" in CPP_CODE, "")
+        self.assertTrue("aether_verify_start(" in CPP_CODE, "")
+        self.assertTrue('\\"transport\\":\\"masque\\"' in CPP_CODE, "")
+
+    def test_the_name_travels_in_the_job_not_the_environment(self):
+        # AETHER_MASQUE_SNI is read by the live session too; a check that rewrote
+        # it could hand a running tunnel another name. The payload carries it.
+        self.assertTrue('\\"sni\\":\\"' in CPP_CODE, "")
+        self.assertTrue('setenv("AETHER_MASQUE_SNI"' not in CPP_CODE, "")
+        self.assertTrue("aether_job_cancel(" in CPP_CODE, "a stuck check is cancelled, not waited on forever")
+
+    def test_the_engine_takes_the_name_from_the_job(self):
+        self.assertTrue("sni: Option<String>" in FFI, "")
+        self.assertTrue("spec.masque_sni = Some(" in FFI, "")
+        self.assertTrue("pub masque_sni: Option<String>" in API, "")
+        self.assertTrue("let over = spec.masque_sni.clone();" in API, "")
+        self.assertTrue("quick_verify_masque_peer(identity, peer, ech, over.as_deref())" in API, "")
+        self.assertTrue("over: Option<&str>" in LIB, "")
+        self.assertTrue("quic::masque_sni_of(name)" in LIB, "")
+
+    def test_the_live_session_keeps_the_environment_name(self):
+        # run_masque's three own verifications pass no override, so a tunnel
+        # keeps verifying with the name the environment gave it.
+        self.assertEqual(3, LIB.count("tls::session_ech(), None)"))
 
     def test_it_dials_the_last_gateway_then_a_known_edge(self):
         self.assertTrue('const val LASTCONN_FILE = "aether-masque-lastconn.toml"' in PROBE, "")
@@ -323,14 +380,22 @@ class Item3Probe(unittest.TestCase):
         # The fallback is inside the WARP edge range the app already scans.
         self.assertTrue("162.159.192.0/24" in CORE, "")
 
+    def test_the_peer_is_bracketed_for_the_engine(self):
+        # The engine parses a SocketAddr; a bare IPv6 literal is not one.
+        self.assertTrue("fun peerText(target: Target): String" in PROBE, "")
+        self.assertTrue('"[" + target.host + "]:" + target.port' in PROBE, "")
+
     def test_the_verdict_reaches_the_log(self):
         self.assertTrue('"MASQUE SNI: $name "' in SCREEN, "")
         self.assertTrue('(if (outcome.healthy) "healthy" else "blocked")' in SCREEN, "")
+        self.assertTrue("— ${outcome.detail}" in SCREEN, "the log names the real check")
         self.assertTrue("ConnectionLog.record(" in SCREEN, "")
 
     def test_the_rule_is_pinned_by_unit_tests(self):
         self.assertTrue("fun the_last_gateway_comes_out_of_the_lastconn_toml()" in KTEST, "")
         self.assertTrue("fun a_nonsense_port_falls_back_to_the_tls_port()" in KTEST, "")
+        self.assertTrue("fun an_ipv6_gateway_is_bracketed_for_the_engine()" in KTEST, "")
+        self.assertTrue("fun the_verdict_names_the_engine_check()" in KTEST, "")
 
 
 # ---- strings ---------------------------------------------------------------
@@ -358,8 +423,8 @@ class Strings(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 576" in GRADLE, "")
-        self.assertTrue('versionName = "3.4.68"' in GRADLE, "")
+        self.assertTrue("versionCode = 577" in GRADLE, "")
+        self.assertTrue('versionName = "3.4.69"' in GRADLE, "")
 
 
 if __name__ == "__main__":

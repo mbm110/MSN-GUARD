@@ -12902,18 +12902,26 @@ class MainActivity : Activity() {
                         isClickable = true
                         isFocusable = true
                         setOnClickListener {
-                            // A probe inside a live tunnel measures the tunnel,
-                            // not the filter, so it would call a blocked name healthy.
-                            if (TunnelStatus.isActive()) {
-                                toastShort(Strings.t("Disconnect first to change"))
-                                return@setOnClickListener
-                            }
+                            // A check is allowed while connected: the app is kept
+                            // out of its own TUN in all three split-tunnel modes
+                            // (applySplitTunneling), so even a full masque-h2
+                            // check leaves over the carrier's own link and
+                            // measures the filter, not the tunnel. The engine
+                            // takes the name inside the job, so the running
+                            // session keeps its own and is never restarted.
                             if (masqueSniTesting) return@setOnClickListener
                             masqueSniTesting = true
                             verdict.setTextColor(MUTED)
                             verdict.text = "\u2026"
                             Thread {
-                                val outcome = MasqueSniProbe.probe(MasqueSniProbe.target(filesDir), name)
+                                // The same WARP identity the service hands the
+                                // engine as AETHER_CONFIG (CoreConfig.env): the
+                                // core derives aether-masque.toml from it.
+                                val outcome = MasqueSniProbe.probe(
+                                    MasqueSniProbe.target(filesDir),
+                                    name,
+                                    File(filesDir, "aether.toml"),
+                                )
                                 ConnectionLog.record(
                                     "MASQUE SNI: $name " + (if (outcome.healthy) "healthy" else "blocked") +
                                         " (${outcome.millis} ms) — ${outcome.detail}"
@@ -15453,7 +15461,7 @@ class MainActivity : Activity() {
      *
      * This has to be the SAME constant the service side reads for that key, and
      * the two sides disagreed for Tor: the toggle row default on this side was
-     * [CHAIN_ARMED_DEFAULT] (off) while TorManager arms its key with true — so on
+     * [CHAIN_ARMED_DEFAULT] (false then) while TorManager arms its key with true — so on
      * a fresh install the switch painted OFF, yet the service chained Tor into
      * WARP. Field report: "the switch is off but Tor still connected through
      * WARP; toggling it on and then off is the only thing that fixes it" — the
@@ -15477,7 +15485,7 @@ class MainActivity : Activity() {
         preferences().edit().putBoolean(chainPrefKey(protocol), armed).apply()
         val inner = if (protocol == Protocol.TOR) "Tor" else "Psiphon"
         if (armed) {
-            ConnectionLog.record("$inner-over-WARP armed: outer WireGuard by default, $inner inside it")
+            ConnectionLog.record("$inner-over-WARP armed: outer auto (MASQUE first, then WireGuard, then WoW), $inner inside it")
         } else {
             ConnectionLog.record("$inner-over-WARP disarmed")
         }
@@ -16843,16 +16851,16 @@ class MainActivity : Activity() {
          * configuration. An explicit choice by the user always wins over this: the
          * key is written on every toggle, so "off" persists.
          */
-        // Off by default. With it on, selecting Psiphon silently meant
-        // Psiphon-over-WARP, which on a fresh Iranian install needs an identity
-        // the carrier has blocked — so the one independent transport was
-        // chained to the one transport that cannot bootstrap, and it failed
-        // together with it. "Psiphon" now means Psiphon, alone and independent.
-        //
-        // The chain is still one switch away for anyone who needs it, and an
-        // explicit choice is remembered either way — this only sets the default
-        // for a user who has not expressed one.
-        const val CHAIN_ARMED_DEFAULT = false
+        // On by default again as of 3.4.69, with the outer ladder now led by
+        // MASQUE. The earlier "off" was there because the chain used to start on
+        // WireGuard: on a fresh Iranian install that meant Psiphon was chained to
+        // the one transport the carrier had already broken, so it failed as a
+        // pair. MASQUE-first gives the chain a rung that gets through, so
+        // selecting Psiphon now means the working pair on the first tap — the
+        // one-click rule this app is built around — and the simple, unchained
+        // Psiphon stays one switch away. An explicit choice is still remembered:
+        // the key is written on every toggle, so "off" persists.
+        const val CHAIN_ARMED_DEFAULT = true
 
         const val DEFAULT_PROTOCOL = "default_protocol"
 

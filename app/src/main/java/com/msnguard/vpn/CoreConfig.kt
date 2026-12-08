@@ -57,9 +57,12 @@ object CoreConfig {
     /**
      * Which outer transport last carried the chain on this device.
      *
-     * An index into [CHAIN_OUTER_LADDER]. The next connect starts there instead of
-     * walking the whole ladder again, so a SIM that needs WireGuard pays the MASQUE
-     * timeout only once, ever.
+     * An index into [CHAIN_OUTER_LADDER], written with the transport's name
+     * alongside it ([MsnGuardVpnService]'s `chain_outer_transport`) so a ladder
+     * reorder cannot make the index lie. Since 3.4.69 this is history, not a
+     * starting point: every automatic raise begins at MASQUE regardless, and
+     * nothing reads it to decide a connect — it survives for a support log and
+     * for the settings backup.
      */
     const val CHAIN_OUTER_PREF = "chain_outer_index"
 
@@ -67,18 +70,16 @@ object CoreConfig {
      * Which transport last carried a PLAIN (unchained) tunnel far enough to move
      * real bytes, as a `CHAIN_OUTER_LADDER` entry — or absent if none ever has.
      *
-     * Separate key from [CHAIN_OUTER_PREF] because they are different measurements
-     * and must not overwrite each other:
+     * Separate key from [CHAIN_OUTER_PREF] because they are different measurements:
      *
      *  - [CHAIN_OUTER_PREF] = "this transport carried Psiphon **inside** it". Direct
      *    evidence about the chain.
      *  - this key = "this transport reached the internet on this carrier **on its
-     *    own**". Weaker evidence for the chain — carrying Psiphon is a harder job
-     *    than carrying ordinary traffic — but far better than the static ladder
-     *    order when the chain has no history yet.
+     *    own**".
      *
-     * So the chain's own memory always wins; this is only consulted when it is
-     * absent. See [MsnGuardVpnService.raiseOuterLeg].
+     * Since 3.4.69 the ladder always starts at MASQUE, so this no longer chooses a
+     * starting rung; it stays as the record of what this carrier has carried, for
+     * diagnostics.
      *
      * Written only after the byte threshold in
      * [MsnGuardVpnService.recordWorkingPlainTransport] — a handshake is not
@@ -1110,22 +1111,24 @@ object CoreConfig {
         json(context, protocol, listenOverride = CHAIN_SOCKS_PORT)
 
     /**
-     * The outer transports tried, in order, until one carries Psiphon.
+     * The outer transports tried, in order, until one carries Psiphon or Tor.
      *
-     * Ordered by user request (alpha46): WireGuard leads the DEFAULT auto
-     * ladder — the cheapest, fastest rung and the one the user wants tried
-     * first; `masque` follows (HTTP/3 over UDP/443, then HTTP/2 over TCP/443
-     * with TLS fragmentation, gateway cache + last-known-good endpoint); and
-     * `gool` last: WARP-on-WARP stacks two tunnels under the inner tunnel —
-     * the slowest rung, only worth reaching when the single-layer ones are
-     * blocked.
+     * Ordered by user request (3.4.69): MASQUE leads the auto ladder. HTTP/2
+     * over TCP/443 with a name the user chooses and TLS fragmentation is the
+     * rung that gets through this carrier's filter, and it is the one the
+     * one-click default is built around; WireGuard follows (the cheapest
+     * single-layer rung); `gool` last — WARP-on-WARP stacks two tunnels under
+     * the inner tunnel, the slowest rung, only worth reaching when the
+     * single-layer ones are blocked.
      *
-     * The rung that works is remembered per device (CHAIN_OUTER_PREF), so
-     * this ordering only decides the very first attempt; a pinned
-     * transport (chain_outer_mode) is unaffected — that is still the user's
-     * manual choice and bypasses the ladder entirely.
+     * Every automatic raise starts at the head of this list (see
+     * `raiseOuterLeg`): the rung that last worked is remembered per device
+     * (CHAIN_OUTER_PREF / CHAIN_OUTER_TRANSPORT_PREF) as history for a support
+     * log, but it no longer decides where the walk begins. A pinned transport
+     * (chain_outer_mode) is unaffected — that is the user's manual choice and
+     * bypasses the ladder entirely.
      */
-    val CHAIN_OUTER_LADDER = listOf("wireguard", "masque", "gool")
+    val CHAIN_OUTER_LADDER = listOf("masque", "wireguard", "gool")
 
     /**
      * Which transport the user pinned for the chain's outer leg, or "auto".
