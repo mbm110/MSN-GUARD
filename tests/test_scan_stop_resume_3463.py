@@ -406,8 +406,8 @@ class Item4SameForBoth(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 580", GRADLE)
-        self.assertIn('versionName = "3.4.72"', GRADLE)
+        self.assertIn("versionCode = 581", GRADLE)
+        self.assertIn('versionName = "3.4.73"', GRADLE)
 
 
 if __name__ == "__main__":

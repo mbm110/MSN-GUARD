@@ -193,8 +193,9 @@ class Item3ScanButton(unittest.TestCase):
         self.assertIn("fun buildConfigToml(", ENGINE)
         for bogus in ("DatagramSocket", "DatagramPacket", "8.8.8.8"):
             self.assertNotIn(bogus, SCANNER, bogus)
-        # Its meaning is the tuning base's: 50 parallel, 1.5s, 3 tries.
-        self.assertIn("MTU_TEST_PARALLELISM_RESOLVERS = 50", TUNING)
+        # Its meaning is the tuning base's: 1.5s, 3 tries. The parallelism
+        # comes from the Workers setting, so the base's own figure (32 since
+        # 3.4.73, WhiteDNS parity) is what a scan overrides.
         self.assertIn("MTU_TEST_TIMEOUT_RESOLVERS = 1.5", TUNING)
         self.assertIn("MTU_TEST_RETRIES_RESOLVERS = 3", TUNING)
 
@@ -270,8 +271,8 @@ class Item5FastRefresh(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 580", GRADLE)
-        self.assertIn('versionName = "3.4.72"', GRADLE)
+        self.assertIn("versionCode = 581", GRADLE)
+        self.assertIn('versionName = "3.4.73"', GRADLE)
 
 
 if __name__ == "__main__":

@@ -338,7 +338,15 @@ object MasterDnsEngine {
             appendLine("LISTEN_IP = \"127.0.0.1\"")
             appendLine("LISTEN_PORT = $PORT")
             appendLine("SOCKS5_AUTH = false")
+            // 3.4.73 (WhiteDNS parity): credentials are present but unused while
+            // SOCKS5_AUTH is false — the engine only checks them when auth is on.
+            appendLine("SOCKS5_USER = \"master_dns_vpn\"")
+            appendLine("SOCKS5_PASS = \"master_dns_vpn\"")
             appendLine("LOCAL_DNS_ENABLED = false")
+            // 3.4.73: written even though local DNS is off, exactly as WhiteDNS
+            // writes it; the engine ignores them while LOCAL_DNS_ENABLED is false.
+            appendLine("LOCAL_DNS_IP = \"127.0.0.1\"")
+            appendLine("LOCAL_DNS_PORT = 53")
             // 3.4.34: the stock default is "ask" — an interactive prompt a
             // spawned child answers only by timing out. 3.4.35/3.4.37 made the
             // Fast switch real through this key; both notes still hold.
@@ -399,6 +407,10 @@ object MasterDnsEngine {
         "DOMAINS", "ENCRYPTION_KEY", "DATA_ENCRYPTION_METHOD",
         "PROTOCOL_TYPE", "LISTEN_IP", "LISTEN_PORT",
         "SOCKS5_AUTH", "SOCKS5_USER", "SOCKS5_PASS", "LOCAL_DNS_ENABLED",
+        // 3.4.73: the identity block writes these two as well, and the engine
+        // rejects a TOML that defines a key twice — so an old Advance line
+        // naming them must be filtered out like the rest of the block.
+        "LOCAL_DNS_IP", "LOCAL_DNS_PORT",
         "STARTUP_MODE",
     )
 

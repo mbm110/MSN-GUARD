@@ -20,7 +20,7 @@ PROV = (ROOT / "app/src/main/jniLibs/MASTERDNS_PROVENANCE.txt").read_text()
 
 # 1) the decisive knobs — the user's values on StormDNS keys
 for needle in (
-    "MTU_TEST_PARALLELISM_RESOLVERS = 50",
+    "MTU_TEST_PARALLELISM_RESOLVERS = 32",
     "MTU_TEST_RETRIES_RESOLVERS = 3",
     "MTU_TEST_TIMEOUT_RESOLVERS = 1.5",
     "MTU_TEST_RETRIES_LOGS = 3",

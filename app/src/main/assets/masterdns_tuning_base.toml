@@ -26,6 +26,18 @@ AUTO_DISABLE_TIMEOUT_SERVERS = true
 AUTO_DISABLE_TIMEOUT_WINDOW_SECONDS = 30.0
 BASE_ENCODE_DATA = false
 
+# --- HTTP proxy / traffic warm-up / auto-tune (3.4.73: WhiteDNS parity) ---
+# These three groups are what WhiteDNS 1.6.17 writes into its StormDNS TOML.
+# The vendored engine build has no such features (its config struct has no
+# fields for them), and BurntSushi's decoder ignores unknown keys, so they are
+# inert here: written for parity, harmless when absent from the binary.
+HTTP_PROXY_ENABLED = true
+HTTP_PROXY_PORT = 10887
+TRAFFIC_WARMUP_ENABLED = true
+TRAFFIC_WARMUP_PROBE_COUNT = 4
+TRAFFIC_KEEPALIVE_INTERVAL_SECONDS = 2
+AUTO_TUNE_ENABLED = false
+
 # --- Compression (negotiated in session-init with the server) ---
 UPLOAD_COMPRESSION_TYPE = 3
 DOWNLOAD_COMPRESSION_TYPE = 3
@@ -40,7 +52,7 @@ MAX_DOWNLOAD_MTU = 4000
 # --- Resolver MTU scan (first connection) ---
 MTU_TEST_RETRIES_RESOLVERS = 3
 MTU_TEST_TIMEOUT_RESOLVERS = 1.5
-MTU_TEST_PARALLELISM_RESOLVERS = 50
+MTU_TEST_PARALLELISM_RESOLVERS = 32
 
 # --- Logs MTU scan (fast start from scan logs) ---
 MTU_TEST_RETRIES_LOGS = 3
@@ -63,8 +75,8 @@ RESOLVER_UDP_CONNECTION_POOL_SIZE = 128
 STREAM_QUEUE_INITIAL_CAPACITY = 256
 ORPHAN_QUEUE_INITIAL_CAPACITY = 128
 DNS_RESPONSE_FRAGMENT_STORE_CAPACITY = 512
-MAX_ACTIVE_STREAMS = 512
-LOCAL_HANDSHAKE_TIMEOUT_SECONDS = 30.0
+MAX_ACTIVE_STREAMS = 2048
+LOCAL_HANDSHAKE_TIMEOUT_SECONDS = 5.0
 SOCKS_UDP_ASSOCIATE_READ_TIMEOUT_SECONDS = 30.0
 CLIENT_TERMINAL_STREAM_RETENTION_SECONDS = 45.0
 CLIENT_CANCELLED_SETUP_RETENTION_SECONDS = 120.0
@@ -76,7 +88,7 @@ SESSION_INIT_BUSY_RETRY_INTERVAL_SECONDS = 60.0
 
 # --- Reliability ---
 PING_WATCHDOG_TIMEOUT_SECONDS = 60.0
-STATS_REPORT_INTERVAL_SECONDS = 60.0
+STATS_REPORT_INTERVAL_SECONDS = 1.0
 
 # --- ARQ ---
 MAX_PACKETS_PER_BATCH = 8
@@ -113,7 +125,12 @@ LOG_LEVEL = "INFO"
 # and "resolvers" otherwise (full scan). The engine falls back to a full scan
 # by itself when the cache yields no entries.
 LOG_TO_FILE = true
-LOG_BASED_MTU_VERIFY = false
+LOG_BASED_MTU_VERIFY = true
+
+# 3.4.73: the same scan-log window and directory WhiteDNS gives the engine.
+LOG_SCAN_MAX_DAYS = 14
+LOG_SCAN_MAX_RESOLVERS = 128
+LOG_DIR = "logs"
 
 # --- Startup ---
 # STARTUP_MODE lives in the app's identity block (MasterDnsEngine.kt pins it
