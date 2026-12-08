@@ -128,6 +128,10 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/out/arm64-v8a" "$GITHUB_WORKSPACE/out/armeabi-v7a"
           cp target/aarch64-linux-android/release/libtun2proxy.so "$GITHUB_WORKSPACE/out/arm64-v8a/"
           cp target/armv7-linux-androideabi/release/libtun2proxy.so "$GITHUB_WORKSPACE/out/armeabi-v7a/"
+          # Strip: the release profile keeps symbols, and this library is 7 MB
+          # before stripping — it goes into an APK that is already 90 MB.
+          "$TOOLS/llvm-strip" --strip-unneeded "$GITHUB_WORKSPACE/out/arm64-v8a/libtun2proxy.so"
+          "$TOOLS/llvm-strip" --strip-unneeded "$GITHUB_WORKSPACE/out/armeabi-v7a/libtun2proxy.so"
           ls -la "$GITHUB_WORKSPACE/out"/*/libtun2proxy.so | awk '{print $5, $9}'
 
       - name: Verify the library is loadable and still has the JNI entry points
