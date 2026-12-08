@@ -88,14 +88,16 @@ object Tun2ProxyEngine {
      * this engine. `--close-fd-on-drop false` is deliberate — the fd belongs to
      * [MsnGuardVpnService] and the TUN must survive a tun2proxy restart.
      */
-    fun command(socksPort: Int, tunFd: Int, mtu: Int = MTU): String = buildString {
+    fun command(socksPort: Int, tunFd: Int): String = buildString {
         append("--proxy socks5://127.0.0.1:").append(socksPort)
         // Virtual DNS: tun2proxy answers UDP/53 itself and forwards the NAME.
+        // 3.4.77: no --virtual-dns-pool and no --mtu — WhiteDNS's command has
+        // neither, and both were ours. The pool falls back to tun2proxy's own
+        // default (198.18.0.0/15, see [VIRTUAL_DNS_POOL]); the interface MTU is
+        // [MTU] on Builder.setMtu and on the native start, not a CLI flag.
         append(" --dns virtual")
-        append(" --virtual-dns-pool ").append(VIRTUAL_DNS_POOL)
         append(" --tun-fd ").append(tunFd)
         append(" --close-fd-on-drop false")
-        append(" --mtu ").append(mtu)
         append(" --tcp-timeout ").append(TCP_TIMEOUT_S)
         append(" --udp-timeout ").append(UDP_TIMEOUT_S)
         append(" --max-sessions ").append(MAX_SESSIONS)

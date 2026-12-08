@@ -3908,6 +3908,21 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     dnsTunnelIsTun2Proxy = true
                 }
                 publishProgress(90) // engine + tun engine running — verification remains
+
+                // 3.4.77: the Connected signal, restored. 3.4.75 replaced Hev with
+                // tun2proxy here and dropped these six lines with it, so the
+                // engine came up, the port opened, and the UI still sat on
+                // CONNECTING forever: nothing had told it the tunnel was real.
+                // Same order and same text as 3.4.74 — the app's verification
+                // starts from this signal, not from the progress bar.
+                currentVpnIp = ""
+                sendStatus(STATUS_CONNECTED, Strings.tf("MasterDNS connected via %s", config.domain))
+                ConnectionLog.record(
+                    "MasterDNS: connected — ${MasterDnsConfigs.engineLabel(config)} up on port $dnsSocksPort"
+                )
+                repostNotification()
+                startMasterDnsTrafficPolling()
+                startWatchdog()
             } catch (e: Exception) {
                 // 3.4.36 (field log 11): the second connect failed and its
                 // engine output had already scrolled out of the exported
