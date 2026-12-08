@@ -12896,6 +12896,13 @@ class MainActivity : Activity() {
                     // never clears it.
                     val verdict = label("", 11f, MUTED).apply { gravity = Gravity.CENTER }
                     row.addView(verdict, LinearLayout.LayoutParams(dp(16), ViewGroup.LayoutParams.WRAP_CONTENT))
+                    // 3.4.70: "no gateway" is a state of its own and says nothing
+                    // about this name, so it must never look like a block. The row
+                    // says why, in words, under the name.
+                    val gatewayNote = label(
+                        Strings.t("Gateway did not answer"), 11f, MUTED, TypefaceStyle.REGULAR,
+                    ).apply { visibility = View.GONE }
+                    column.addView(gatewayNote)
                     row.addView(label(Strings.t("Test"), 9.5f, MUTED, TypefaceStyle.MEDIUM).apply {
                         setPadding(dp(7), dp(3), dp(7), dp(3))
                         background = roundedBackground(SURFACE_VARIANT, 9, DIVIDER)
@@ -12913,23 +12920,49 @@ class MainActivity : Activity() {
                             masqueSniTesting = true
                             verdict.setTextColor(MUTED)
                             verdict.text = "\u2026"
+                            gatewayNote.visibility = View.GONE
                             Thread {
                                 // The same WARP identity the service hands the
                                 // engine as AETHER_CONFIG (CoreConfig.env): the
                                 // core derives aether-masque.toml from it.
-                                val outcome = MasqueSniProbe.probe(
-                                    MasqueSniProbe.target(filesDir),
+                                //
+                                // 3.4.70: the whole ring, not the last gateway —
+                                // see MasqueSniProbe. Worst case is the candidate
+                                // plus the control over the ring, so this stays on
+                                // a worker thread and the sheet never waits.
+                                val report = MasqueSniProbe.check(
+                                    filesDir,
                                     name,
                                     File(filesDir, "aether.toml"),
                                 )
+                                val words = when (report.verdict) {
+                                    MasqueSniProbe.Verdict.HEALTHY -> "healthy"
+                                    MasqueSniProbe.Verdict.BLOCKED -> "blocked"
+                                    MasqueSniProbe.Verdict.NO_GATEWAY -> "no gateway"
+                                }
                                 ConnectionLog.record(
-                                    "MASQUE SNI: $name " + (if (outcome.healthy) "healthy" else "blocked") +
-                                        " (${outcome.millis} ms) — ${outcome.detail}"
+                                    "MASQUE SNI: $name " + words +
+                                        " (${report.millis} ms) — " + MasqueSniProbe.detail(report)
                                 )
                                 runOnUiThread {
                                     masqueSniTesting = false
-                                    verdict.text = if (outcome.healthy) "\u2713" else "\u2717"
-                                    verdict.setTextColor(if (outcome.healthy) connected else 0xFFFF5F56.toInt())
+                                    when (report.verdict) {
+                                        MasqueSniProbe.Verdict.HEALTHY -> {
+                                            verdict.text = "\u2713"
+                                            verdict.setTextColor(connected)
+                                        }
+                                        MasqueSniProbe.Verdict.BLOCKED -> {
+                                            verdict.text = "\u2717"
+                                            verdict.setTextColor(0xFFFF5F56.toInt())
+                                        }
+                                        MasqueSniProbe.Verdict.NO_GATEWAY -> {
+                                            // Not red: nothing was learned about
+                                            // this name, only that the ring is gone.
+                                            verdict.text = "?"
+                                            verdict.setTextColor(MUTED)
+                                            gatewayNote.visibility = View.VISIBLE
+                                        }
+                                    }
                                 }
                             }.start()
                         }

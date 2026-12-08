@@ -1169,6 +1169,7 @@ internal object RussianStrings {
         "Healthy" to "Доступен",
         "Blocked" to "Заблокирован",
         "Invalid domain name" to "Недопустимое доменное имя",
+        "Gateway did not answer" to "Шлюз не ответил",
     )
 
     fun t(english: String): String = table[english]?.ifBlank { english } ?: english

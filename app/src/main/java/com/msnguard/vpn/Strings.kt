@@ -1280,6 +1280,9 @@ object Strings {
         "Healthy" to Triple("Healthy", "سالم", "可用"),
         "Blocked" to Triple("Blocked", "مسدود", "已封锁"),
         "Invalid domain name" to Triple("Invalid domain name", "نام دامنه نامعتبر است", "域名无效"),
+        // 3.4.70: the third verdict. It is not a block — nothing was learned
+        // about the name — so it gets its own words.
+        "Gateway did not answer" to Triple("Gateway did not answer", "گیت‌وی جواب نداد", "网关无响应"),
     )
 
     /** Translate [key] into the active language, falling back to English. */

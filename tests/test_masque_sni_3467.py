@@ -314,8 +314,11 @@ class Item2WarpSettingBox(unittest.TestCase):
         self.assertTrue("// A check is allowed while connected" in sheet, "the reason is written down")
 
     def test_the_verdict_stays_on_its_own_row(self):
-        self.assertTrue(r'verdict.text = if (outcome.healthy) "\u2713" else "\u2717"' in SCREEN, "")
-        self.assertTrue("verdict.setTextColor(if (outcome.healthy) connected else 0xFFFF5F56.toInt())" in SCREEN, "")
+        # 3.4.70: three states, and each paints only its own row.
+        self.assertTrue(r'verdict.text = "\u2713"' in SCREEN, "")
+        self.assertTrue("verdict.setTextColor(connected)" in SCREEN, "")
+        self.assertTrue(r'verdict.text = "\u2717"' in SCREEN, "")
+        self.assertTrue("verdict.setTextColor(0xFFFF5F56.toInt())" in SCREEN, "")
 
 
 # ---- item 3: the health probe ---------------------------------------------
@@ -372,10 +375,11 @@ class Item3Probe(unittest.TestCase):
         # keeps verifying with the name the environment gave it.
         self.assertEqual(3, LIB.count("tls::session_ech(), None)"))
 
-    def test_it_dials_the_last_gateway_then_a_known_edge(self):
+    def test_it_dials_the_ring_and_ends_at_a_known_edge(self):
+        # 3.4.70: the record's ring, with the fallback edge appended last.
         self.assertTrue('const val LASTCONN_FILE = "aether-masque-lastconn.toml"' in PROBE, "")
-        self.assertTrue("fun target(filesDir: File): Target" in PROBE, "")
-        self.assertTrue("?: Target(FALLBACK_EDGE, FALLBACK_PORT)" in PROBE, "")
+        self.assertTrue("fun ring(filesDir: File): List<Target>" in PROBE, "")
+        self.assertTrue("if (ring.none { it == fallback }) ring.add(fallback)" in PROBE, "")
         self.assertTrue('const val FALLBACK_EDGE = "162.159.192.1"' in PROBE, "")
         # The fallback is inside the WARP edge range the app already scans.
         self.assertTrue("162.159.192.0/24" in CORE, "")
@@ -386,9 +390,8 @@ class Item3Probe(unittest.TestCase):
         self.assertTrue('"[" + target.host + "]:" + target.port' in PROBE, "")
 
     def test_the_verdict_reaches_the_log(self):
-        self.assertTrue('"MASQUE SNI: $name "' in SCREEN, "")
-        self.assertTrue('(if (outcome.healthy) "healthy" else "blocked")' in SCREEN, "")
-        self.assertTrue("— ${outcome.detail}" in SCREEN, "the log names the real check")
+        self.assertTrue('"MASQUE SNI: $name " + words' in SCREEN, "")
+        self.assertTrue("MasqueSniProbe.detail(report)" in SCREEN, "the log names the real check")
         self.assertTrue("ConnectionLog.record(" in SCREEN, "")
 
     def test_the_rule_is_pinned_by_unit_tests(self):
@@ -423,8 +426,8 @@ class Strings(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 577" in GRADLE, "")
-        self.assertTrue('versionName = "3.4.69"' in GRADLE, "")
+        self.assertTrue("versionCode = 578" in GRADLE, "")
+        self.assertTrue('versionName = "3.4.70"' in GRADLE, "")
 
 
 if __name__ == "__main__":
