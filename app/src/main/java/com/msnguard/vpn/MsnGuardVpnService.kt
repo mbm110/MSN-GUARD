@@ -2899,7 +2899,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
      * then WoW (3.4.69) — until one comes up, because which of them a carrier
      * allows varies: Hamrah-e-Aval carries MASQUE, never WireGuard, while other
      * SIMs connect on WireGuard instantly. The winning rung is remembered as
-     * history for the settings row, but the next connect still starts at MASQUE.
+     * history for a support log, but the next connect still starts at MASQUE.
      */
     private fun startChainTunnel() {
         chainMode = true
@@ -5093,35 +5093,6 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
     }
 
     /**
-     * Try each WARP transport in turn until one is carrying traffic.
-     *
-     * Returns the label of the transport that came up, or null when none did.
-     *
-     * Every automatic raise starts at the head of [CoreConfig.CHAIN_OUTER_LADDER]
-     * — MASQUE — and then walks the rest in order (3.4.69). What last carried the
-     * leg, and what last carried plain traffic on this carrier, are still
-     * recorded and shown, but they are history: they no longer choose the
-     * starting rung. A rung the carrier blocks does not fail fast — MASQUE keeps
-     * scanning gateways until its budget expires — so a wrong start costs the
-     * user most of a minute, and the name-tested MASQUE rung is the one worth
-     * spending that minute on.
-     *
-     * Each rung gets its own budget (see [chainOuterBudgetMs]) and the core is fully
-     * stopped between attempts: `aether_start_json` refuses to run twice
-     * concurrently (its RUNNING compare_exchange returns "already running"), so the
-     * next rung would fail instantly if the previous one were still unwinding.
-     */
-    /**
-     * Transport NAME of the last successful auto rung (per inner tunnel).
-     *
-     * Written alongside [CoreConfig.CHAIN_OUTER_PREF] (its index) so a ladder
-     * reorder can be detected: an index alone cannot say which transport it
-     * meant once the order changes.
-     */
-    private val CHAIN_OUTER_TRANSPORT_PREF = "chain_outer_transport"
-    private val CHAIN_OUTER_TRANSPORT_TOR_PREF = "chain_outer_transport_tor"
-
-    /**
      * Transport NAME of the last successful auto rung (per inner tunnel).
      *
      * Written alongside [CoreConfig.CHAIN_OUTER_PREF] (its index) so a ladder
@@ -5135,6 +5106,25 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
     private fun chainOuterTransportPref(inner: String): String =
         if (inner == "Tor") CHAIN_OUTER_TRANSPORT_TOR_PREF else CHAIN_OUTER_TRANSPORT_PREF
 
+    /**
+     * Try each WARP transport in turn until one is carrying traffic.
+     *
+     * Returns the label of the transport that came up, or null when none did.
+     *
+     * Every automatic raise starts at the head of [CoreConfig.CHAIN_OUTER_LADDER]
+     * — MASQUE — and then walks the rest in order (3.4.69). What last carried the
+     * leg, and what last carried plain traffic on this carrier, are still
+     * recorded, but they are history: they no longer choose the starting rung. A
+     * rung the carrier blocks does not fail fast — MASQUE keeps scanning gateways
+     * until its budget expires — so a wrong start costs the user most of a
+     * minute, and the name-tested MASQUE rung is the one worth spending that
+     * minute on.
+     *
+     * Each rung gets its own budget (see [chainOuterBudgetMs]) and the core is fully
+     * stopped between attempts: `aether_start_json` refuses to run twice
+     * concurrently (its RUNNING compare_exchange returns "already running"), so the
+     * next rung would fail instantly if the previous one were still unwinding.
+     */
     private fun raiseOuterLeg(inner: String = "Psiphon"): String? {
         // Auto gives the whole ladder; a pinned transport gives just that one, with
         // no fallback — a pin exists to stop the app spending a minute on transports
@@ -5147,8 +5137,8 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         val auto = ladder.size > 1
         // 3.4.69: an automatic raise always begins at the head of the ladder,
         // MASQUE — the rung this carrier's filter leaves standing. What last
-        // worked is still recorded below (history for the settings row and the
-        // log), but it no longer picks the start: honouring it put WireGuard
+        // worked is still recorded below (history for a support log), but it no
+        // longer picks the start: honouring it put WireGuard
         // first on every phone that had ever carried it, and a rung the carrier
         // blocks does not fail fast here (MASQUE can spend its whole budget
         // scanning gateways), so the wrong start costs most of a minute.
