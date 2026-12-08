@@ -248,8 +248,10 @@ object CoreConfig {
      * list was drawn up, so every name here is unique and every one is a domain
      * — the page can render them without re-validating.
      *
-     * `www.cloudflare.com` is deliberately absent: it is the blocked one. It
-     * stays reachable through the custom field, one tap away.
+     * `www.cloudflare.com` closes the list. It is what every build before 3.4.67
+     * sent, and on today's Iranian carriers it is blocked for masque-h2 — but a
+     * block is a property of the moment, not of the name, so the pick stays on
+     * the list instead of hiding behind the custom field.
      */
     val MASQUE_SNI_PRESETS: List<String> = listOf(
         "chatgpt.com",
@@ -281,6 +283,9 @@ object CoreConfig {
         "tandfonline.com",
         "speedtest.org",
         "yahoo.com",
+        // 3.4.68: the name every build before 3.4.67 sent. Blocked for masque-h2
+        // on today's Iranian carriers, but the list is where a pick belongs.
+        "www.cloudflare.com",
     )
 
     /**

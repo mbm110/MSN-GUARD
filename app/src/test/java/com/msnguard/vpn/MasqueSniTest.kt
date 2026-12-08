@@ -59,13 +59,14 @@ class MasqueSniValidationTest {
 
     @Test
     fun the_preset_list_is_the_shipped_one_in_order() {
-        assertEquals(29, CoreConfig.MASQUE_SNI_PRESETS.size)
+        assertEquals(30, CoreConfig.MASQUE_SNI_PRESETS.size)
         assertEquals("chatgpt.com", CoreConfig.MASQUE_SNI_PRESETS.first())
         assertEquals(CoreConfig.MASQUE_SNI_DEFAULT, CoreConfig.MASQUE_SNI_PRESETS.first())
         // No duplicates: the list was drawn up from 32 entries, three of them repeated.
         assertEquals(CoreConfig.MASQUE_SNI_PRESETS.size, CoreConfig.MASQUE_SNI_PRESETS.toSet().size)
-        // The blocked name is not offered as a preset; it is a custom entry now.
-        assertFalse(CoreConfig.MASQUE_SNI_PRESETS.contains("www.cloudflare.com"))
+        // 3.4.68: the name every build before 3.4.67 sent is back, as the last
+        // entry — a block belongs to the moment, not to the name.
+        assertEquals("www.cloudflare.com", CoreConfig.MASQUE_SNI_PRESETS.last())
     }
 
     @Test

@@ -243,8 +243,8 @@ class SevenStringKeys(unittest.TestCase):
 class Scope(unittest.TestCase):
     def test_version(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 575", gradle)
-        self.assertIn('versionName = "3.4.67"', gradle)
+        self.assertIn("versionCode = 576", gradle)
+        self.assertIn('versionName = "3.4.68"', gradle)
 
     def test_no_new_dependency(self):
         gradle = read("app/build.gradle.kts")

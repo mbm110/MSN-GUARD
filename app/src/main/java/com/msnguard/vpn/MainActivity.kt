@@ -12527,9 +12527,11 @@ class MainActivity : Activity() {
                     chip.setTextColor(MUTED)
                 }
             }
-            // MASQUE and MiM are the two rails that run this TLS handshake; WoW
-            // and WireGuard have no name to choose.
-            masqueSniBox?.visibility = if (railSelected == "masque" || railSelected == "mim") View.VISIBLE else View.GONE
+            // The row shows on every rail now: the name only reaches the two
+            // rails that run this TLS handshake, but hiding it on WoW and
+            // WireGuard made a stored setting look like it had vanished.
+            // 3.4.68: no rail condition — the row is always there.
+            masqueSniBox?.visibility = View.VISIBLE
         }
         refreshRail()
 
@@ -12784,107 +12786,214 @@ class MainActivity : Activity() {
         // AETHER_MASQUE_SNI on every connect (CoreConfig.env), so picking here IS
         // the mechanism: no engine change, no restart, no extra transport.
         //
-        // The list wraps instead of scrolling: 29 names of very different widths
-        // have to be readable at a glance, and a horizontal strip would hide all
-        // but the first two. Every pill carries its own Test, because which name
-        // survives filtering is a property of the NAME, not of the transport — on
-        // one carrier chatgpt.com answers and www.cloudflare.com does not.
-        val masqueSniPills = ArrayList<Pair<String, LinearLayout>>()
+        // MASQUE SNI — one compact row, and one sheet for the whole list.
+        //
+        // 3.4.68: thirty names never fit as wrapping pills, so the box is now a
+        // single row shaped like the DNS Query Size row — a non-focusable field
+        // showing the live name, a chevron, the whole row opening the sheet —
+        // and the list lives in the same kind of sheet Query Size opens: radio
+        // rows, the stored name already ticked, and nothing written until OK.
+        // Cancel is only a close, and an invalid Custom keeps the sheet open and
+        // says why instead of saving something else.
+        //
+        // The row shows on every rail. The name only reaches the MASQUE carries
+        // (masque, mim, gool-over-MASQUE) and WireGuard/WoW ignore it — hiding
+        // the row on those rails made the setting look like it had vanished.
         var masqueSniSelected = CoreConfig.masqueSni(this@MainActivity)
         var masqueSniTesting = false
-        lateinit var masqueSniCustomPill: LinearLayout
-        lateinit var masqueSniCurrentLine: TextView
-        /** Repaints every pill against [masqueSniSelected]; the custom pill appears only off-list. */
-        fun paintMasqueSni() {
-            fun dress(pill: LinearLayout, name: String) {
-                val selected = name == masqueSniSelected
-                pill.background = if (selected) roundedBackground(selectedSurface, 14, palette.violet)
-                else roundedBackground(SURFACE, 14, DIVIDER)
-                (pill.getChildAt(0) as? TextView)?.apply {
-                    text = name
-                    setTextColor(if (selected) palette.violet else MUTED)
-                }
-            }
-            for ((name, pill) in masqueSniPills) dress(pill, name)
-            val offList = masqueSniPills.none { it.first == masqueSniSelected }
-            masqueSniCustomPill.visibility = if (offList) View.VISIBLE else View.GONE
-            if (offList) {
-                dress(masqueSniCustomPill, masqueSniSelected)
-                // The custom pill tests whatever is selected — it has no fixed name.
-                (masqueSniCustomPill.getChildAt(0) as? TextView)?.text = masqueSniSelected
-            }
+        val masqueSniField = settingsField(value = masqueSniSelected, hintText = "example.com").apply {
+            isFocusable = false
+            isFocusableInTouchMode = false
+            isCursorVisible = false
+            isLongClickable = false
+        }
+        val masqueSniCurrentLine = label("", 11.5f, MUTED)
+        fun paintMasqueSniRow() {
+            masqueSniField.setText(masqueSniSelected)
             masqueSniCurrentLine.text = Strings.t("Current") + ": " + masqueSniSelected
         }
-        fun selectMasqueSni(name: String) {
+        fun storeMasqueSni(name: String) {
             preferences().edit().putString(CoreConfig.MASQUE_SNI_PREF, name).commit()
             masqueSniSelected = name
-            ConnectionLog.record("Warp Setting: MASQUE SNI → $name")
-            paintMasqueSni()
+            ConnectionLog.record("Warp Setting: MASQUE SNI \u2192 $name")
+            paintMasqueSniRow()
+        }
+        /** The platform's own ripple, so a tappable row looks tappable. */
+        fun rippleRow(view: View) {
+            val out = android.util.TypedValue()
+            view.context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
+            view.setBackgroundResource(out.resourceId)
         }
         /**
-         * One pill: [name] · its verdict · Test.
+         * The picker sheet: every preset as a radio row with its own Test, plus
+         * Custom at the bottom of the same list.
          *
-         * The Test button is a child of the pill, so a tap on it never falls
-         * through to the pill's own select handler.
+         * Same shape as [querySizePicker] on the SlipNet page, for the same
+         * reason: one sheet, the stored value ticked on open, and a write only
+         * on OK — so Cancel cannot change anything and a bad Custom value has
+         * somewhere to explain itself.
          */
-        fun masqueSniPill(nameOf: () -> String): LinearLayout {
-            val domain = label("", 10.5f, MUTED, TypefaceStyle.MEDIUM)
-            val status = label("", 11f, MUTED)
-            val test = label(Strings.t("Test"), 9.5f, MUTED, TypefaceStyle.MEDIUM).apply {
-                setPadding(dp(7), dp(3), dp(7), dp(3))
-                background = roundedBackground(SURFACE_VARIANT, 9, DIVIDER)
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    val name = nameOf()
-                    // A probe inside a live tunnel measures the tunnel, not the
-                    // filter, so it would call a blocked name healthy. The page
-                    // already asks the same way for the scanner row.
-                    if (TunnelStatus.isActive()) {
-                        toastShort(Strings.t("Disconnect first to change"))
-                        return@setOnClickListener
-                    }
-                    if (masqueSniTesting) return@setOnClickListener
-                    masqueSniTesting = true
-                    status.setTextColor(MUTED)
-                    status.text = "\u2026"
-                    Thread {
-                        val outcome = MasqueSniProbe.probe(MasqueSniProbe.target(filesDir), name)
-                        ConnectionLog.record(
-                            "MASQUE SNI: $name " + (if (outcome.healthy) "healthy" else "blocked") +
-                                " (${outcome.millis} ms) — ${outcome.detail}"
-                        )
-                        runOnUiThread {
-                            masqueSniTesting = false
-                            status.text = if (outcome.healthy) "\u2713" else "\u2717"
-                            status.setTextColor(if (outcome.healthy) connected else 0xFFFF5F56.toInt())
+        fun showMasqueSniSheet() {
+            val presets = CoreConfig.MASQUE_SNI_PRESETS
+            val customIndex = presets.size
+            val radios = ArrayList<android.widget.RadioButton>()
+            // A stored name that is not on the list opens as Custom, carrying
+            // the value, exactly the way an off-preset query size does.
+            var chosen = presets.indexOf(masqueSniSelected).let { if (it < 0) customIndex else it }
+
+            val sheet = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(2), dp(20), 0)
+            }
+            sheet.addView(label(
+                Strings.t("The TLS name MASQUE sends in its ClientHello. Filtering blocks some of them — test one before you connect."),
+                12f, MUTED, TypefaceStyle.REGULAR,
+            ).apply { setPadding(0, 0, 0, dp(6)) })
+
+            val customEdit = EditText(this).apply {
+                inputType = InputType.TYPE_CLASS_TEXT
+                setSingleLine(true)
+                textSize = 14f
+                setTextColor(INK)
+                hint = "example.com"
+                setHintTextColor(MUTED)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = roundedBackground(SURFACE_VARIANT, 8, DIVIDER)
+                if (chosen == customIndex) setText(masqueSniSelected)
+            }
+            val customError = label("", 12f, 0xFFFF5F56.toInt(), TypefaceStyle.REGULAR).apply {
+                visibility = View.GONE
+                setPadding(0, dp(2), 0, 0)
+            }
+            fun paint() {
+                radios.forEachIndexed { i, radio -> radio.isChecked = i == chosen }
+                // Only the Custom row unlocks its field.
+                customEdit.isEnabled = chosen == customIndex
+                customEdit.alpha = if (customEdit.isEnabled) 1f else 0.45f
+            }
+
+            val sniRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            fun addRow(index: Int, name: String, control: View?, withTest: Boolean) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    setPadding(dp(2), dp(7), dp(2), dp(7))
+                }
+                rippleRow(row)
+                row.addView(android.widget.RadioButton(this).apply {
+                    isClickable = false
+                    isFocusable = false
+                }.also { radios.add(it) })
+                val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                column.addView(label(name, 14f, INK, TypefaceStyle.REGULAR))
+                if (control != null) column.addView(control)
+                row.addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                if (withTest) {
+                    // The verdict belongs to the row it was taken on: it stays
+                    // until that name's next test, and a test on another name
+                    // never clears it.
+                    val verdict = label("", 11f, MUTED).apply { gravity = Gravity.CENTER }
+                    row.addView(verdict, LinearLayout.LayoutParams(dp(16), ViewGroup.LayoutParams.WRAP_CONTENT))
+                    row.addView(label(Strings.t("Test"), 9.5f, MUTED, TypefaceStyle.MEDIUM).apply {
+                        setPadding(dp(7), dp(3), dp(7), dp(3))
+                        background = roundedBackground(SURFACE_VARIANT, 9, DIVIDER)
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            // A probe inside a live tunnel measures the tunnel,
+                            // not the filter, so it would call a blocked name healthy.
+                            if (TunnelStatus.isActive()) {
+                                toastShort(Strings.t("Disconnect first to change"))
+                                return@setOnClickListener
+                            }
+                            if (masqueSniTesting) return@setOnClickListener
+                            masqueSniTesting = true
+                            verdict.setTextColor(MUTED)
+                            verdict.text = "\u2026"
+                            Thread {
+                                val outcome = MasqueSniProbe.probe(MasqueSniProbe.target(filesDir), name)
+                                ConnectionLog.record(
+                                    "MASQUE SNI: $name " + (if (outcome.healthy) "healthy" else "blocked") +
+                                        " (${outcome.millis} ms) — ${outcome.detail}"
+                                )
+                                runOnUiThread {
+                                    masqueSniTesting = false
+                                    verdict.text = if (outcome.healthy) "\u2713" else "\u2717"
+                                    verdict.setTextColor(if (outcome.healthy) connected else 0xFFFF5F56.toInt())
+                                }
+                            }.start()
                         }
-                    }.start()
+                    }, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginStart = dp(6) })
+                }
+                row.setOnClickListener {
+                    chosen = index
+                    customError.visibility = View.GONE
+                    paint()
+                }
+                sniRows.addView(row)
+            }
+            presets.forEachIndexed { i, preset -> addRow(i, preset, null, true) }
+            addRow(customIndex, Strings.t("Custom SNI"), customEdit, false)
+            // The list scrolls; the sheet is not full screen, so all thirty names
+            // are reachable without hiding the buttons under a finger.
+            val sniScroll = ScrollView(this).apply { addView(sniRows) }
+            sheet.addView(sniScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320)))
+            sheet.addView(customError)
+            paint()
+
+            val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(Strings.t("MASQUE SNI"))
+                .setView(sheet)
+                .setNegativeButton(Strings.t("Cancel"), null)
+                .setPositiveButton(Strings.t("OK"), null)
+                .create()
+            dialog.setOnShowListener {
+                // Installed after show(), so this replaces the dismiss-first
+                // listener: that is what lets an invalid Custom keep the sheet
+                // open and explain itself.
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val picked = if (chosen == customIndex) {
+                        CoreConfig.masqueSniOf(customEdit.text?.toString().orEmpty()).also {
+                            if (it == null) {
+                                customError.text = Strings.t("Invalid domain name")
+                                customError.visibility = View.VISIBLE
+                            }
+                        }
+                    } else presets[chosen]
+                    if (picked != null) {
+                        storeMasqueSni(picked)
+                        dialog.dismiss()
+                    }
+                }
+                dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                    // Nothing was written before OK, so Cancel is only a close.
+                    dialog.dismiss()
                 }
             }
-            return LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(8), dp(8), dp(8))
-                background = roundedBackground(SURFACE, 14, DIVIDER)
-                isClickable = true
-                isFocusable = true
-                addView(domain)
-                addView(status, LinearLayout.LayoutParams(dp(14), ViewGroup.LayoutParams.WRAP_CONTENT))
-                addView(test, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
-                setOnClickListener { selectMasqueSni(nameOf()) }
-            }
+            dialog.show()
+            // Plain views do not inherit the activity's direction: on a phone
+            // whose system locale is not Persian this sheet opened LTR.
+            mirrorDialog(dialog)
         }
-        val masqueSniWrap = WrapLayout(this).apply { horizontalGap = dp(6); verticalGap = dp(6) }
-        for (name in CoreConfig.MASQUE_SNI_PRESETS) {
-            val pill = masqueSniPill { name }
-            masqueSniPills.add(name to pill)
-            masqueSniWrap.addView(pill)
+
+        val masqueSniRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            addView(masqueSniField, LinearLayout.LayoutParams(0, dp(46), 1f))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_chevron_right)
+                imageTintList = android.content.res.ColorStateList.valueOf(MUTED)
+                scaleType = ImageView.ScaleType.CENTER
+            }, LinearLayout.LayoutParams(dp(40), dp(46)))
+            setOnClickListener { showMasqueSniSheet() }
         }
-        masqueSniCustomPill = masqueSniPill { masqueSniSelected }
-        masqueSniCustomPill.visibility = View.GONE
-        masqueSniWrap.addView(masqueSniCustomPill)
-        masqueSniCurrentLine = label("", 11f, MUTED)
+        masqueSniField.setOnClickListener { showMasqueSniSheet() }
 
         val sniBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -12902,36 +13011,12 @@ class MainActivity : Activity() {
             })
             addView(label("\u25B8 " + Strings.t("MASQUE SNI"), 11f, primary, TypefaceStyle.MEDIUM).apply { setPadding(dp(10), 0, 0, 0); letterSpacing = 0.06f })
         })
-        sniBox.addView(label(Strings.t("The TLS name MASQUE sends in its ClientHello. Filtering blocks some of them — test one before you connect."), 11.5f, MUTED), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(12) })
-        sniBox.addView(masqueSniWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        sniBox.addView(masqueSniCurrentLine, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
-        val masqueSniField = settingsField(value = "", hintText = "example.com")
-        val masqueSniCustomLabel = label(Strings.t("Custom SNI"), 10f, MUTED)
-        sniBox.addView(masqueSniCustomLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
-        sniBox.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(masqueSniField, LinearLayout.LayoutParams(0, dp(46), 1f))
-            addView(
-                createSettingsButton(Strings.t("Apply")) {
-                    val typed = masqueSniField.text.toString()
-                    val valid = CoreConfig.masqueSniOf(typed)
-                    if (valid == null) {
-                        // The engine's own rule: an address, an empty box or a
-                        // name it would refuse. Keep the previous pick.
-                        toastShort(Strings.t("Invalid domain name"))
-                        return@createSettingsButton
-                    }
-                    masqueSniField.setText("")
-                    masqueSniField.clearFocus()
-                    selectMasqueSni(valid)
-                },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(46)).apply { marginStart = dp(8) },
-            )
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        sniBox.addView(masqueSniRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+        sniBox.addView(masqueSniCurrentLine, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        paintMasqueSniRow()
         content.addView(sniBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
         masqueSniBox = sniBox
-        paintMasqueSni()
-        sniBox.visibility = if (railSelected == "masque" || railSelected == "mim") View.VISIBLE else View.GONE
+        sniBox.visibility = View.VISIBLE
 
 
         // ── Box 2: Identity Vault — 2x2 grid + method row + START + terminal

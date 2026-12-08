@@ -270,8 +270,8 @@ class Item5FastRefresh(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 575", GRADLE)
-        self.assertIn('versionName = "3.4.67"', GRADLE)
+        self.assertIn("versionCode = 576", GRADLE)
+        self.assertIn('versionName = "3.4.68"', GRADLE)
 
 
 if __name__ == "__main__":

@@ -1,16 +1,22 @@
-"""3.4.67: a floating MASQUE SNI — a stored, per-connect TLS name the user picks
-in Warp Setting, tested against the filter before connecting.
+"""3.4.67 → 3.4.68: a floating MASQUE SNI — a stored, per-connect TLS name the
+user picks in Warp Setting, tested against the filter before connecting.
+
+3.4.68 reshapes the picking, not the mechanism: the box is one compact row on
+every rail (it used to hide on WireGuard/WoW), the thirty names live in a radio
+sheet shaped like the DNS Query Size sheet, and `www.cloudflare.com` is back on
+the list as the thirtieth entry.
 
 Three pieces, each with its own owner:
 
-  item 1 — CoreConfig: the pref, the 29-name preset list (default first), and a
+  item 1 — CoreConfig: the pref, the 30-name preset list (default first), and a
             validator that mirrors the engine's `masque_sni_of` step for step, so
             the app never hands the core a name it would refuse at connect time;
             `env()` sends that name instead of the hardcoded www.cloudflare.com,
             only on the three MASQUE-shaped carries;
-  item 2 — the Warp Setting box between Endpoint Scanner and Identity Vault:
-            29 wrapping pills, one Test each, a Current line, and a custom field
-            with Apply;
+  item 2 — the Warp Setting box between Endpoint Scanner and Identity Vault,
+            visible on every rail: one non-focusable row showing the live name and
+            a sheet (radio rows, one Test each, Custom at the bottom) that writes
+            nothing until OK;
   item 3 — the probe: one TLS handshake with that name to the last MASQUE
             gateway, ALPN h2, 8s, no certificate verification (the edge answers
             with its own certificate), the verdict logged.
@@ -36,6 +42,7 @@ KTEST = (TEST / "MasqueSniTest.kt").read_text(encoding="utf-8")
 GRADLE = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
 
 # The list the user drew up, in his order; 32 entries with 3 duplicates dropped.
+# 3.4.68 adds the name every build before 3.4.67 sent back as the thirtieth.
 PRESETS = [
     "chatgpt.com",
     "www.chatgpt.com",
@@ -66,6 +73,7 @@ PRESETS = [
     "tandfonline.com",
     "speedtest.org",
     "yahoo.com",
+    "www.cloudflare.com",
 ]
 
 
@@ -101,6 +109,11 @@ def code_only(text):
     return "\n".join(line for line in text.splitlines() if not line.strip().startswith("//"))
 
 
+def CoreConfig_default(text):
+    """The shipped default name, read out of CoreConfig itself."""
+    return re.search(r'const val MASQUE_SNI_DEFAULT = "([^"]+)"', text).group(1)
+
+
 ENV = body_of(CORE, "fun env(")
 PRESET_BLOCK = CORE[CORE.index("val MASQUE_SNI_PRESETS"):]
 PRESET_BLOCK = PRESET_BLOCK[:PRESET_BLOCK.index(")") + 1]
@@ -116,14 +129,19 @@ class Item1StoredName(unittest.TestCase):
         self.assertTrue('const val MASQUE_SNI_PREF = "masque_sni"' in CORE, "")
         self.assertTrue('const val MASQUE_SNI_DEFAULT = "chatgpt.com"' in CORE, "")
 
-    def test_the_preset_list_is_exactly_his_29_in_his_order(self):
+    def test_the_preset_list_is_exactly_his_30_in_his_order(self):
         listed = re.findall(r'^\s+"([^"]+)",\s*$', PRESET_BLOCK, re.M)
         self.assertEqual(PRESETS, listed)
-        self.assertEqual(29, len(listed))
+        self.assertEqual(30, len(listed))
         self.assertEqual(len(listed), len(set(listed)), "a duplicate crept back in")
 
-    def test_the_blocked_name_is_not_offered(self):
-        self.assertTrue('"www.cloudflare.com",' not in PRESET_BLOCK, "")
+    def test_the_blocked_name_is_offered_last(self):
+        # 3.4.68: a block is a property of the moment, not of the name. It is the
+        # thirtieth entry, after yahoo.com, and the default stays chatgpt.com.
+        listed = re.findall(r'^\s+"([^"]+)",\s*$', PRESET_BLOCK, re.M)
+        self.assertEqual("www.cloudflare.com", listed[-1])
+        self.assertEqual("chatgpt.com", listed[0])
+        self.assertEqual("chatgpt.com", CoreConfig_default(CORE))
 
     def test_the_validator_mirrors_the_engines_own_steps(self):
         self.assertTrue("val value = raw.trim()" in VALIDATOR, "")
@@ -176,50 +194,105 @@ class Item1StoredName(unittest.TestCase):
 # ---- item 2: the box on the Warp Setting page ------------------------------
 
 class Item2WarpSettingBox(unittest.TestCase):
+    """3.4.68: one compact row on every rail, the list in a radio sheet."""
+
     def test_the_box_sits_between_endpoint_scanner_and_identity_vault(self):
         scanner = SCREEN.index("addView(scannerBox")
         sni = SCREEN.index("addView(sniBox")
         vault = SCREEN.index("addView(vaultBox")
         self.assertTrue(scanner < sni < vault, (scanner, sni, vault))
 
-    def test_the_box_only_exists_on_the_two_masque_rails(self):
-        self.assertTrue('railSelected == "masque" || railSelected == "mim"' in SCREEN, "")
-        self.assertTrue("masqueSniBox?.visibility" in SCREEN, "")
+    def test_the_row_is_visible_on_every_rail(self):
+        # The rail test is gone: the name only reaches the MASQUE carries, but
+        # hiding the row on WireGuard/WoW made a stored setting look vanished.
+        self.assertTrue("masqueSniBox?.visibility = View.VISIBLE" in SCREEN, "")
+        self.assertTrue(re.search(r"masqueSniBox\?\.visibility = if", SCREEN) is None, "")
+        self.assertTrue("sniBox.visibility = View.VISIBLE" in SCREEN, "")
 
-    def test_every_preset_is_a_pill_and_the_list_wraps(self):
-        self.assertTrue("for (name in CoreConfig.MASQUE_SNI_PRESETS)" in SCREEN, "")
-        self.assertTrue("WrapLayout(this)" in SCREEN, "")
-        self.assertTrue("class WrapLayout" in WRAP, "")
-        self.assertTrue("horizontalGap" in WRAP and "verticalGap" in WRAP, "")
+    def test_it_is_one_non_focusable_row_with_a_chevron(self):
+        field = body_of(SCREEN, "val masqueSniField = settingsField")
+        self.assertTrue("isFocusable = false" in field, "")
+        self.assertTrue("isCursorVisible = false" in field, "")
+        row = body_of(SCREEN, "val masqueSniRow = LinearLayout(this)")
+        self.assertTrue("addView(masqueSniField, LinearLayout.LayoutParams(0, dp(46), 1f))" in row, "")
+        self.assertTrue("setImageResource(R.drawable.ic_chevron_right)" in row, "")
 
-    def test_each_pill_carries_its_own_test(self):
-        self.assertTrue('label(Strings.t("Test")' in SCREEN, "")
-        self.assertEqual(1, SCREEN.count("setOnClickListener { selectMasqueSni(nameOf()) }"))
+    def test_tapping_the_row_opens_the_sheet(self):
+        # The row and the field inside it both open it, so a tap anywhere lands.
+        self.assertEqual(2, SCREEN.count("setOnClickListener { showMasqueSniSheet() }"))
 
-    def test_a_pick_is_saved_at_once(self):
+    def test_the_sheet_is_the_query_size_shape(self):
+        sheet = body_of(SCREEN, "fun showMasqueSniSheet()")
+        self.assertTrue("com.google.android.material.dialog.MaterialAlertDialogBuilder(this)" in sheet, "")
+        self.assertTrue('.setTitle(Strings.t("MASQUE SNI"))' in sheet, "")
+        self.assertTrue('.setNegativeButton(Strings.t("Cancel"), null)' in sheet, "")
+        self.assertTrue('.setPositiveButton(Strings.t("OK"), null)' in sheet, "")
+        self.assertTrue("mirrorDialog(dialog)" in sheet, "")
+
+    def test_every_preset_row_carries_a_radio_its_name_and_its_test(self):
+        sheet = body_of(SCREEN, "fun showMasqueSniSheet()")
+        self.assertTrue("presets.forEachIndexed { i, preset -> addRow(i, preset, null, true) }" in sheet, "")
+        self.assertTrue("android.widget.RadioButton(this)" in sheet, "")
+        self.assertTrue('label(Strings.t("Test"), 9.5f' in sheet, "")
+        self.assertTrue("row.addView(verdict, LinearLayout.LayoutParams(dp(16), ViewGroup.LayoutParams.WRAP_CONTENT))" in sheet, "")
+
+    def test_custom_is_the_last_row_of_the_same_list(self):
+        sheet = body_of(SCREEN, "fun showMasqueSniSheet()")
+        self.assertTrue('addRow(customIndex, Strings.t("Custom SNI"), customEdit, false)' in sheet, "")
+        self.assertTrue('hint = "example.com"' in sheet, "")
+        self.assertTrue("customEdit.isEnabled = chosen == customIndex" in sheet, "")
+
+    def test_the_list_scrolls_so_all_thirty_are_reachable(self):
+        self.assertTrue("val sniScroll = ScrollView(this).apply { addView(sniRows) }" in SCREEN, "")
         self.assertTrue(
-            "preferences().edit().putString(CoreConfig.MASQUE_SNI_PREF, name).commit()" in SCREEN, "")
+            "sheet.addView(sniScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320)))"
+            in SCREEN, "")
+
+    def test_the_stored_name_opens_ticked(self):
+        self.assertTrue(
+            "var chosen = presets.indexOf(masqueSniSelected).let { if (it < 0) customIndex else it }" in SCREEN, "")
+        self.assertTrue("radios.forEachIndexed { i, radio -> radio.isChecked = i == chosen }" in SCREEN, "")
+
+    def test_nothing_is_written_until_ok(self):
+        sheet = body_of(SCREEN, "fun showMasqueSniSheet()")
+        self.assertEqual(1, sheet.count("storeMasqueSni("))
+        ok = sheet[sheet.index("BUTTON_POSITIVE"):]
+        self.assertTrue("storeMasqueSni(picked)" in ok, "")
+
+    def test_ok_writes_the_pick_and_updates_the_row(self):
+        store = body_of(SCREEN, "fun storeMasqueSni(name: String)")
+        self.assertTrue("preferences().edit().putString(CoreConfig.MASQUE_SNI_PREF, name).commit()" in store, "")
+        self.assertTrue("paintMasqueSniRow()" in store, "")
+
+    def test_cancel_is_only_a_close(self):
+        sheet = body_of(SCREEN, "fun showMasqueSniSheet()")
+        tail = sheet[sheet.index("BUTTON_NEGATIVE"):]
+        self.assertTrue("dialog.dismiss()" in tail, "")
+        self.assertTrue("storeMasqueSni" not in tail, "")
+        self.assertTrue("putString" not in tail, "")
+
+    def test_an_invalid_custom_keeps_the_sheet_open_and_says_why(self):
+        sheet = body_of(SCREEN, "fun showMasqueSniSheet()")
+        self.assertTrue("CoreConfig.masqueSniOf(customEdit.text?.toString().orEmpty())" in sheet, "")
+        self.assertTrue('customError.text = Strings.t("Invalid domain name")' in sheet, "")
+        ok = sheet[sheet.index("BUTTON_POSITIVE"):sheet.index("BUTTON_NEGATIVE")]
+        # The reason is put up before the only dismiss, and the dismiss only runs
+        # when there is a value to store.
+        self.assertTrue(ok.index("customError.visibility = View.VISIBLE") < ok.index("if (picked != null) {"), "")
+        self.assertTrue(ok.index("if (picked != null) {") < ok.index("dialog.dismiss()"), "")
 
     def test_the_current_line_says_which_name_is_live(self):
         self.assertTrue('masqueSniCurrentLine.text = Strings.t("Current") + ": " + masqueSniSelected' in SCREEN, "")
-
-    def test_a_custom_name_that_is_not_in_the_list_gets_its_own_pill(self):
-        self.assertTrue("val offList = masqueSniPills.none { it.first == masqueSniSelected }" in SCREEN, "")
-        self.assertTrue("masqueSniCustomPill.visibility = if (offList) View.VISIBLE else View.GONE" in SCREEN, "")
-
-    def test_apply_validates_like_the_engine_and_keeps_the_old_pick(self):
-        apply = SCREEN[SCREEN.index("createSettingsButton(Strings.t(\"Apply\"))"):]
-        apply = apply[:apply.index("},")]
-        self.assertTrue("CoreConfig.masqueSniOf(typed)" in apply, "")
-        self.assertTrue('toastShort(Strings.t("Invalid domain name"))' in apply, "")
-        self.assertTrue("selectMasqueSni(valid)" in apply, "")
-        # Nothing is stored on the invalid branch: the return comes first.
-        self.assertTrue(apply.index("return@createSettingsButton") < apply.index("selectMasqueSni(valid)"), "")
 
     def test_no_test_runs_inside_a_live_tunnel(self):
         # A probe through the tunnel measures the tunnel, not the filter.
         self.assertTrue("if (TunnelStatus.isActive()) {" in SCREEN, "")
         self.assertTrue("if (masqueSniTesting) return@setOnClickListener" in SCREEN, "")
+        self.assertTrue("masqueSniTesting = true" in SCREEN, "")
+
+    def test_the_verdict_stays_on_its_own_row(self):
+        self.assertTrue(r'verdict.text = if (outcome.healthy) "\u2713" else "\u2717"' in SCREEN, "")
+        self.assertTrue("verdict.setTextColor(if (outcome.healthy) connected else 0xFFFF5F56.toInt())" in SCREEN, "")
 
 
 # ---- item 3: the health probe ---------------------------------------------
@@ -285,8 +358,8 @@ class Strings(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 575" in GRADLE, "")
-        self.assertTrue('versionName = "3.4.67"' in GRADLE, "")
+        self.assertTrue("versionCode = 576" in GRADLE, "")
+        self.assertTrue('versionName = "3.4.68"' in GRADLE, "")
 
 
 if __name__ == "__main__":
