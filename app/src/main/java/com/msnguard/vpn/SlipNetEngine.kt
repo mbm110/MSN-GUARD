@@ -147,6 +147,8 @@ object SlipNetEngine {
 
     fun stop() {
         running = false
+        // The scan numbers belonged to the session being torn down.
+        DnsScanProgress.reset()
         try {
             SlipNetSsh.stop()
         } catch (_: Throwable) {
@@ -238,6 +240,12 @@ object SlipNetEngine {
             try {
                 stream.bufferedReader().forEachLine { line ->
                     if (line.isNotBlank()) ConnectionLog.record("$tag: $line")
+                    // 3.4.71: a SlipNet connect feeds the same live scan state as
+                    // the MasterDNS engines. Its multi-resolver stage reports
+                    // through these lines; a line without counts changes nothing,
+                    // so the row keeps its plain "Connecting…" when the engine
+                    // prints none.
+                    if (line.isNotBlank()) DnsScanProgress.offer(line)
                 }
             } catch (_: Throwable) {
             }
@@ -259,6 +267,7 @@ object SlipNetEngine {
             try {
                 child.inputStream.bufferedReader().forEachLine { line ->
                     if (line.isNotBlank()) ConnectionLog.record("SlipNet: $line")
+                    if (line.isNotBlank()) DnsScanProgress.offer(line)
                     if (line.startsWith("ready:")) readyLine = true
                 }
             } catch (_: Throwable) {

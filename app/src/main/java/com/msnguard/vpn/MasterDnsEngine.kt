@@ -68,6 +68,12 @@ object MasterDnsEngine {
     fun clearLog() = synchronized(logLock) { logLines.clear() }
 
     private fun record(line: String) {
+        // 3.4.71: the same tap feeds the live scan numbers the DNS bar and the
+        // MAIN screen show while a connect is still scanning. Offered the raw
+        // line, before the clamp below — the clamp only exists for the log's
+        // sake and never touches the counts. A line without counts leaves the
+        // state alone, so noise cannot erase measured numbers.
+        DnsScanProgress.offer(line)
         // 3.4.36 (field log 11): the engine's WD_RESOLVERS lines carry the
         // FULL active pool — measured at 18,000 chars on a 700-resolver
         // session, eleven of them in one log export. Fed whole into
@@ -109,6 +115,9 @@ object MasterDnsEngine {
     fun start(context: Context, config: MasterDnsConfigs.Config, key: String) {
         if (isActive(config.id)) return
         stop()
+        // A connect starts with no numbers: whatever the previous session's scan
+        // reported is not this one's progress.
+        DnsScanProgress.reset()
         cancelled.set(false)
         require(config.domain.isNotBlank()) { "MasterDNS domain is empty" }
         require(key.isNotBlank()) { "MasterDNS encryption key is empty" }
@@ -223,6 +232,9 @@ object MasterDnsEngine {
         process = null
         activeId = null
         activeEngine = null
+        // The session these numbers described is gone; the next connect starts
+        // from nothing.
+        DnsScanProgress.reset()
     }
 
     // ---- shared paths and the one TOML builder (3.4.61) ----

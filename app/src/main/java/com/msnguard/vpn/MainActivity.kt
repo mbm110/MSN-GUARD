@@ -358,6 +358,26 @@ class MainActivity : Activity() {
      */
     private var verifyRequest = 0
     @Volatile private var verifyInFlight = false
+
+    /**
+     * 3.4.71: repaints the live resolver-scan numbers while a DNS connect is
+     * still scanning — the DNS bar's row and the MAIN detail line, four times a
+     * second at most, the same limit the editor's scan runs under. Off unless a
+     * DNS connect is in flight.
+     */
+    private val dnsScanHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var dnsScanTickerOn = false
+    private val dnsScanRunnable = object : Runnable {
+        override fun run() {
+            if (!dnsScanTickerOn || isFinishing || isDestroyed) return
+            val line = dnsScanLabelLine()
+            if (line != null) {
+                if (visualState == OrbitDialView.State.CONNECTING) connectionDetail.text = line
+                renderMasterDnsBar()
+            }
+            dnsScanHandler.postDelayed(this, DNS_SCAN_REFRESH_MS)
+        }
+    }
     /** Consecutive failed health checks while nominally connected. */
     private var pingFailureStreak = 0
     /**
@@ -942,6 +962,7 @@ class MainActivity : Activity() {
         // The session ticker is a Handler post, not tied to a view, so it has to
         // be cancelled by hand. The dial's own animators already stop in
         // onDetachedFromWindow.
+        stopDnsScanTicker()
         sessionHandler.removeCallbacks(sessionTicker)
         autoPingHandler.removeCallbacks(autoPingRunnable)
         ipRetryHandler.removeCallbacks(ipRetryRunnable)
@@ -1127,6 +1148,17 @@ class MainActivity : Activity() {
                 pingInFlight = false
                 if (request == latencyRequest && isTunnelActive()) {
                     chipLatency.text = result.second?.let { Strings.tf("Latency %s ms", it.toInt()) } ?: Strings.t("Latency n/a")
+                    // 3.4.71: on a DNS session this probe is a latency sample
+                    // and nothing more. WhiteDNS's rule — a DNS connect ends
+                    // when the user disconnects, the engine dies or its
+                    // listener dies, never because an HTTP probe missed. The
+                    // streak stays at zero so no later round can inherit a
+                    // half-built strike and tear a live session down.
+                    if (isDnsSession()) {
+                        pingFailureStreak = 0
+                        updateNotificationHealth(ping = result.first)
+                        return@runOnUiThread
+                    }
                     val reachable = result.second
                     // Bytes moved since the previous judgement, taken before the
                     // branches below because both of them need it.
@@ -1363,6 +1395,116 @@ class MainActivity : Activity() {
         return trafficRx >= target
     }
 
+    /**
+     * 3.4.71: is this session one of the DNS transports?
+     *
+     * MasterDNS, StormDNS, CottenDNS and the eight SlipNet modes all sit behind
+     * the single [Protocol.MASTERDNS] rail entry, so the running engine is what
+     * separates them from every other rail. Read live: this is asked after
+     * STATUS_CONNECTED, when the engine process is already up.
+     */
+    private fun isDnsSession(): Boolean =
+        selectedProtocol == Protocol.MASTERDNS &&
+            (MasterDnsEngine.isRunning || SlipNetEngine.isRunning)
+
+    /** The local SOCKS port the running DNS session publishes. */
+    private fun dnsSocksPort(): Int =
+        if (SlipNetEngine.isRunning) SlipNetEngine.BRIDGE_PORT else MasterDnsEngine.PORT
+
+    /**
+     * 3.4.71 — the WhiteDNS rule for a DNS connect: the listener is the proof.
+     *
+     * A DNS engine scans thousands of resolvers before it can claim anything.
+     * The 3.4.69 log spent 46 s on 7629 of them, came up, carried 22 s of real
+     * DNS and TCP, and was torn down by an HTTP probe that had one attempt to
+     * answer — see [beginVerification]. WhiteDNS never lets that happen: it
+     * waits for its own local SOCKS port to accept TCP, every 500 ms, with no
+     * deadline, and keeps the session until the user disconnects or the engine
+     * itself dies.
+     *
+     * That is exactly what this does. No probe result can stop the wait, stop
+     * the engine, or close Hev; [verifyRequest] moving is the only exit — the
+     * user's disconnect, a service-side teardown, or the engine-death watchdog
+     * all take that path.
+     */
+    private fun verifyDnsListener(request: Int) {
+        showVerifying()
+        startDnsScanTicker()
+        Thread {
+            val port = dnsSocksPort()
+            ConnectionLog.record(
+                "DNS verification: waiting for 127.0.0.1:$port to accept TCP — " +
+                    "no HTTP probe can end this session"
+            )
+            var waitedMs = 0L
+            var noted = false
+            while (request == verifyRequest) {
+                if (dnsListenerAnswers(port)) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (request != verifyRequest) return@runOnUiThread
+                        verifyInFlight = false
+                        ConnectionLog.record("DNS listener answered on 127.0.0.1:$port — connected")
+                        consecutiveFakeWireguard = 0
+                        consecutiveFakeLantern = 0
+                        consecutiveEngineDeaths = 0
+                        showConnected()
+                        stopDnsScanTicker()
+                        // Latency is cosmetic: a failed probe changes nothing here.
+                        Thread {
+                            val probe = pingAnyEndpoint()
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                if (request != verifyRequest) return@runOnUiThread
+                                probe?.let {
+                                    chipLatency.text = Strings.tf("Latency %s ms", it.second.toInt())
+                                }
+                            }
+                        }.apply { isDaemon = true }.start()
+                    }
+                    return@Thread
+                }
+                if (!noted && waitedMs >= DNS_LISTENER_NOTE_MS) {
+                    noted = true
+                    ConnectionLog.record(
+                        "DNS listener still quiet on 127.0.0.1:$port after ${waitedMs / 1000}s — " +
+                            "still waiting, the session is not dropped"
+                    )
+                }
+                Thread.sleep(DNS_LISTENER_POLL_MS)
+                waitedMs += DNS_LISTENER_POLL_MS
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    /** One TCP accept test against the engine's own listener. */
+    private fun dnsListenerAnswers(port: Int): Boolean =
+        DnsListenerProbe.answers(port, DNS_LISTENER_TIMEOUT_MS.toInt())
+
+    /** The word the row and the MAIN line both start with, in the live phase. */
+    private fun dnsScanLabel(): String =
+        if (verifyInFlight) Strings.t("Verifying…") else Strings.t("Connecting…")
+
+    /**
+     * The one resolved line, shared by the DNS bar and MAIN so the two can never
+     * disagree: `Connecting… · Scanning resolvers 16 / 7629 · 8 healthy`.
+     * Null until the engine has reported a real count.
+     */
+    private fun dnsScanLabelLine(): String? =
+        DnsScanProgress.line(dnsScanLabel(), Strings.t("Scanning resolvers %s / %s · %s healthy"))
+
+    private fun startDnsScanTicker() {
+        if (dnsScanTickerOn) return
+        dnsScanTickerOn = true
+        dnsScanHandler.removeCallbacks(dnsScanRunnable)
+        dnsScanHandler.postDelayed(dnsScanRunnable, DNS_SCAN_REFRESH_MS)
+    }
+
+    private fun stopDnsScanTicker() {
+        dnsScanTickerOn = false
+        dnsScanHandler.removeCallbacks(dnsScanRunnable)
+    }
+
     private fun beginVerification() {
         // Already verified and live: a Psiphon rotation and the native core's own
         // reconnect loop both re-broadcast CONNECTED mid-session, and neither must
@@ -1380,6 +1522,24 @@ class MainActivity : Activity() {
         // the field report called out. Report the phase so the row holds
         // "Connecting…" until this gate passes.
         reportVerifyState(MsnGuardVpnService.VERIFY_PHASE_VERIFYING)
+
+        // ==== 3.4.71: a DNS connect never waits on an HTTP probe ====
+        //
+        // The 3.4.69 field log (2026-12-08 11:34, StormDNS, 7629 resolvers):
+        // the engine came up, logged "connected — StormDNS up on port 18000",
+        // carried 22 seconds of real DNS and TCP — and this gate killed it with
+        // "No reachability after 1 probe(s)". One sweep of [pingAnyEndpoint] is
+        // four generate_204 hosts at up to 5 s each, so a single miss already
+        // outran [VERIFY_TIMEOUT_MS]; the gate never got a second look, and the
+        // only thing it measured was a probe, never the tunnel.
+        //
+        // WhiteDNS's rule, and now ours: a DNS session is up when its engine is
+        // up and its own local SOCKS listener accepts TCP. The HTTP probe stays
+        // a latency figure and a status label; it cannot end the session.
+        if (isDnsSession()) {
+            verifyDnsListener(request)
+            return
+        }
 
         // DIAGNOSTIC BYPASS — plain SHARD only.
         //
@@ -2944,10 +3104,15 @@ class MainActivity : Activity() {
             else -> BarRow(Strings.t("Not connected"), palette.danger, R.drawable.ic_play_24dp, false)
         }
         val label = row.label
+        // 3.4.71: while a DNS connect is scanning, the live numbers ride on this
+        // same row — `Connecting… · Scanning resolvers 16 / 7629 · 8 healthy` —
+        // and MAIN prints the identical string. A session with no counts yet
+        // keeps the plain word (never "0 / 0").
+        val shownLabel = if (verifying || connecting) (dnsScanLabelLine() ?: label) else label
         val dotColor = row.dotColor
         val icon = row.icon
         val spinning = row.spinning
-        status.text = label
+        status.text = shownLabel
         dot.background = statusDot(dotColor)
         button.setImageResource(icon)
         // Red for the whole session, primary only when idle — the same danger
@@ -15099,6 +15264,10 @@ class MainActivity : Activity() {
         } else {
             base
         }
+        // 3.4.71: on the DNS rail the engine is already scanning resolvers while
+        // this row still shows its start percentage — the ticker paints the real
+        // counts over the detail line until the listener answers.
+        if (selectedProtocol == Protocol.MASTERDNS) startDnsScanTicker()
         showConnectionProgress(Strings.t("Connecting"), line)
     }
 
@@ -15135,6 +15304,9 @@ class MainActivity : Activity() {
     }
 
     private fun showConnected(restored: Boolean = false) {
+        // 3.4.71: connected — the scan numbers stop being shown, even if the
+        // engine keeps scanning in the background (the early-connect case).
+        stopDnsScanTicker()
         visualState = OrbitDialView.State.CONNECTED
         // The screen now claims the session — tell the row it may too. This
         // covers every route here: the verification gate passing, the two
@@ -15216,6 +15388,8 @@ class MainActivity : Activity() {
 
     private fun showDisconnected(detail: String = Strings.t("Tap the dial to connect")) {
         latencyRequest++
+        // 3.4.71: no session, no scan line.
+        stopDnsScanTicker()
         cancelVerification()
         clearCoreExitIp()
         stopAutoPing()
@@ -16663,6 +16837,21 @@ class MainActivity : Activity() {
          * still failing fast enough that the user is not staring at a dead dial.
          */
         const val VERIFY_TIMEOUT_MS = 18_000L
+        /**
+         * 3.4.71: how often a DNS connect asks its own listener for a TCP accept.
+         *
+         * WhiteDNS's cadence, taken as the rule: half a second, and no deadline.
+         * The listener coming up late is the normal case here — the engine is
+         * still scanning resolvers — so a give-up time is exactly the bug this
+         * build removes.
+         */
+        const val DNS_LISTENER_POLL_MS = 500L
+        /** One accept test's connect timeout; a live local listener answers at once. */
+        const val DNS_LISTENER_TIMEOUT_MS = 800L
+        /** After this long of silence the log says so once — and keeps waiting. */
+        const val DNS_LISTENER_NOTE_MS = 10_000L
+        /** 3.4.71: the scan line is repainted at most this often, like the editor's scan. */
+        const val DNS_SCAN_REFRESH_MS = 250L
         /**
          * Verification budget while Tor carries the traffic.
          *

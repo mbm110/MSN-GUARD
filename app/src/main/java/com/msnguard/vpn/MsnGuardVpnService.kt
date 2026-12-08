@@ -4667,6 +4667,17 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             if (chainMode && !NativeCore.isRunning()) return "the WARP leg carrying Tor stopped"
             return null
         }
+        // 3.4.71: the same engine test for a DNS session in VPN mode. Nothing in
+        // this service owns a DNS engine's lifetime but the engine itself, so a
+        // DNS session is never called dead for a probe — only for the event that
+        // ends it (WhiteDNS's rule). The TUN and Hev live in this process and are
+        // not part of that verdict.
+        if (currentProtocol.contains("MASTERDNS") && !proxyMode) {
+            if (!MasterDnsEngine.isRunning && !SlipNetEngine.isRunning) {
+                return "the DNS engine exited"
+            }
+            return null
+        }
         // 3.4.59: a DNS transport in proxy mode has no core, no TUN and no
         // tun2socks — the engine process and the published front are the whole
         // data path. Without this branch the generic core check below sees no

@@ -286,6 +286,8 @@ internal object RussianStrings {
         "Connecting \\\$inner through WARP…" to "Подключение \\\$inner через WARP…",
         "Connecting \\\$label…" to "Подключение \\\$label…",
         "Connecting…" to "Подключение…",
+        // 3.4.71: live resolver-scan counts on the DNS bar and MAIN.
+        "Scanning resolvers %s / %s · %s healthy" to "Сканирование резолверов %s / %s · %s рабочих",
         "Starting the %s engine…" to "Запуск движка %s…",
         "Connection degraded" to "Соединение работает нестабильно",
         "Connection failed" to "Не удалось установить соединение",
