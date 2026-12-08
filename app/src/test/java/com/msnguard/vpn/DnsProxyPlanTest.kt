@@ -19,7 +19,7 @@ class DnsProxyPlanTest {
     @Test
     fun masterdns_family_publishes_the_engines_own_port() {
         assertEquals(MasterDnsEngine.PORT, DnsProxyPlan.upstreamPort(slipnet = false))
-        assertEquals(18000, DnsProxyPlan.upstreamPort(slipnet = false))
+        assertEquals(10886, DnsProxyPlan.upstreamPort(slipnet = false))
     }
 
     @Test

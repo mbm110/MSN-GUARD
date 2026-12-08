@@ -3754,7 +3754,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
      * Data path (the Foxy shape, deliberately — the proven TCP-only pattern):
      *   VpnService TUN → Hev (mapdns on: DNS answered from the fake-IP table,
      *   hostnames handed to SOCKS CONNECT) → the Go engine's SOCKS5 listener
-     *   127.0.0.1:18000 → DNS TXT tunnel to the user's server.
+     *   127.0.0.1:10886 → DNS TXT tunnel to the user's server.
      *
      * The engine is a child process (libstormdns.so); its resolver sockets
      * leave over the carrier because [applySplitTunneling] keeps our whole
@@ -3993,7 +3993,12 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         }
         publishProgress(50)
 
-        if (slipnet && !ShardSocksFront.start(SlipNetEngine.BRIDGE_PORT, host, port)) {
+        // The listener this mode publishes. For the MasterDNS engines that is
+        // the engine's own port — it binds the user's port directly (3.4.75,
+        // work 8) — and SlipNet is still republished from its bridge. One
+        // source of truth for both, so the two can never drift apart.
+        val upstream = DnsProxyPlan.upstreamPort(slipnet)
+        if (slipnet && !ShardSocksFront.start(upstream, host, port)) {
             error("Could not publish the SOCKS proxy on $host:$port")
         }
         // Both the outbound-IP check and the watchdog read this: the published
@@ -5867,10 +5872,12 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             return
         }
 
-        // MASTERDNS (3.4.31): the Go engine owns a local SOCKS5 (127.0.0.1:18000)
-        // and MSN's own Hev engine drives the device TUN into it, mapdns on —
-        // the same data-path shape as Foxy, which is the proven TCP-only
-        // transport in this app. The Rust core is never started on this path.
+        // MASTERDNS (3.4.31): the Go engine owns a local SOCKS5 (127.0.0.1:10886)
+        // and, since 3.4.75, tun2proxy drives the device TUN into it with its
+        // virtual DNS — the same data-path shape as Foxy, with one userspace hop
+        // less than the Hev + mapdns pair it replaced. SlipNet profiles are the
+        // exception and keep Hev and mapdns. The Rust core is never started on
+        // this path.
         if (currentProtocol.contains("MASTERDNS")) {
             startMasterDnsTunnel()
             return

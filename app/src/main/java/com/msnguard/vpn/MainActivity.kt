@@ -1568,7 +1568,7 @@ class MainActivity : Activity() {
         // ==== 3.4.71: a DNS connect never waits on an HTTP probe ====
         //
         // The 3.4.69 field log (2026-12-08 11:34, StormDNS, 7629 resolvers):
-        // the engine came up, logged "connected — StormDNS up on port 18000",
+        // the engine came up, logged "connected — StormDNS up on port 10886",
         // carried 22 seconds of real DNS and TCP — and this gate killed it with
         // "No reachability after 1 probe(s)". One sweep of [pingAnyEndpoint] is
         // four generate_204 hosts at up to 5 s each, so a single miss already
@@ -16402,7 +16402,8 @@ class MainActivity : Activity() {
             // SOCKS5 with no front when SSH owns the chain).
             SlipNetEngine.BRIDGE_PORT
         } else if (TunnelStatus.isActive() && MasterDnsEngine.isRunning) {
-            // 3.4.31: MASTERDNS's listener is the Go engine's 18000 — the
+            // 3.4.31: MASTERDNS's listener is the Go engine's own port (10886
+            // since 3.4.75, or the user's bind in proxy mode) — the
             // aether default below is a closed socket on this transport, so
             // the verify gate's every probe was refused with ECONNREFUSED and
             // it tore down a WORKING tunnel after 15 attempts (the field log

@@ -18,7 +18,9 @@ package com.msnguard.vpn
  * of a stale label outliving the values it claims to describe.
  *
  * Not in either profile, on purpose:
- *  * LISTEN_IP / LISTEN_PORT — reserved; the engine forces 127.0.0.1:18000.
+ *  * LISTEN_IP / LISTEN_PORT — reserved; the app sets them (127.0.0.1:10886 on
+ *    the VPN path, the user's own bind in proxy mode, where the engine's
+ *    listener is the published proxy). None of this is in the profile.
  *  * SOCKS5_AUTH — reserved; the engine forces it off.
  *  * LOCAL_DNS_ENABLED / HTTP proxy / HTTP port — there is no HTTP proxy here.
  *  * Traffic warmup, warmup probes, keepalive — those belong to another client

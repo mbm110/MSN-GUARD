@@ -120,6 +120,6 @@ class EngineScannerTest {
     fun the_upstream_ports_are_the_engines_own() {
         // The scan runs the engine binary against the same TOML the session
         // uses, so these are the numbers that must not drift.
-        assertEquals(18000, MasterDnsEngine.PORT)
+        assertEquals(10886, MasterDnsEngine.PORT)
     }
 }
