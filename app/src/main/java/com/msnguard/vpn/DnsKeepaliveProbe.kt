@@ -48,6 +48,9 @@ object DnsKeepaliveProbe {
     /** `HTTP/1.[01] [1-5][0-9]{2}( .*)?` — the only accepted answer. */
     private val STATUS_LINE = Regex("""HTTP/1\.[01] [1-5][0-9]{2}( .*)?""")
 
+    /** Ceiling for one status line; anything longer is not a status line. */
+    const val MAX_STATUS_BYTES = 512
+
     /**
      * True when [text] starts with an HTTP status line: `HTTP/1.1 200 OK`,
      * `HTTP/1.0 204`, … — and false for `HELLO`, an empty read, or a status
@@ -85,15 +88,43 @@ object DnsKeepaliveProbe {
                 else {
                     out.write(HEAD_REQUEST)
                     out.flush()
-                    val buffer = ByteArray(512)
-                    val read = input.read(buffer)
-                    read > 0 && statusLineOk(String(buffer, 0, read, Charsets.ISO_8859_1))
+                    // 3.4.75 (work 6): one read() used to decide this, and on a
+                    // slow tunnel it returned "HTTP/1.1 20" — a status line cut
+                    // in half, judged as a dead session. Read to the CRLF now,
+                    // bounded at MAX_STATUS_BYTES, with soTimeout as the deadline.
+                    val status = readStatusLine(input)
+                    status != null && statusLineOk(status)
                 }
             }
         }
     } catch (_: Throwable) {
         // A probe that cannot answer is a false, never an exception.
         false
+    }
+
+    /**
+     * The response's first line, byte by byte, or null when it never arrives.
+     *
+     * A line longer than [maxBytes] is not a status line: the caller's rule
+     * rejects it. An EOF before the CRLF returns what arrived, so a status line
+     * the server sent without its terminator ("HTTP/1.1 204 No Content" and
+     * then close) is still judged on its own text.
+     */
+    internal fun readStatusLine(input: InputStream, maxBytes: Int = MAX_STATUS_BYTES): String? {
+        val line = StringBuilder()
+        var read = 0
+        while (read < maxBytes) {
+            val b = try {
+                input.read()
+            } catch (_: java.net.SocketTimeoutException) {
+                return null
+            }
+            if (b < 0) break
+            read++
+            if (b == '\n'.code) return line.toString().trimEnd('\r')
+            line.append(b.toChar())
+        }
+        return line.takeIf { it.isNotEmpty() }?.toString()
     }
 
     /** The BND.ADDR/BND.PORT tail of a CONNECT reply, per address type. */

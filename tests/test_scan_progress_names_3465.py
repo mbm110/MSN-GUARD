@@ -285,8 +285,8 @@ class Item4Plural(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 582", GRADLE)
-        self.assertIn('versionName = "3.4.74"', GRADLE)
+        self.assertIn("versionCode = 583", GRADLE)
+        self.assertIn('versionName = "3.4.75"', GRADLE)
 
 
 if __name__ == "__main__":

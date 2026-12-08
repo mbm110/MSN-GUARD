@@ -12,13 +12,19 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Spawns the bundled Go client (libstormdns.so — MasterDnsVPN, MIT, built as a
  * PIE Android executable exactly like libtor/libxray) as a child process, in a
- * per-config work directory, and waits until BOTH are true:
- *   1. the local SOCKS5 listener accepts a connection on 127.0.0.1:18000, and
- *   2. the engine has printed "Session Initialized Successfully" — the core
- *      opens its listener before a remote session exists (PingNG's own finding,
- *      mirrored deliberately).
+ * fresh per-start runtime directory, and waits until its SOCKS5 listener
+ * accepts a connection on 127.0.0.1:10886.
  *
- * The TUN side (Hev mapdns → this SOCKS port) is wired by MsnGuardVpnService's
+ * 3.4.75: readiness is the LISTENER alone. The engine opens that listener only
+ * after its MTU tests and its session handshake have both succeeded
+ * (`StartAsyncRuntime` is called right after "Session Initialized
+ * Successfully"), so a port that answers already proves the session — waiting
+ * for the log line as well was two signals for one fact. What replaces the old
+ * 180 s deadline is the engine's own failure output: an MTU or startup error is
+ * a verdict, and the connect fails with the engine's line instead of waiting
+ * out a timeout the engine would have spent retrying.
+ *
+ * The TUN side (tun2proxy → this SOCKS port) is wired by MsnGuardVpnService's
  * MasterDNS branch; this object owns only the child process and its logs.
  *
  * The engine's resolver sockets must leave through the carrier link: the VPN
@@ -27,18 +33,69 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object MasterDnsEngine {
 
-    /** Local SOCKS5 the engine opens; the tun2socks front dials this. */
-    const val PORT = 18000
+    /** Local SOCKS5 the engine opens; tun2proxy dials this. WhiteDNS's number. */
+    const val PORT = 10886
 
-    /** How long a connect may take: resolver scan + session init. */
-    private const val START_TIMEOUT_MS = 180_000L
+    /** Where the VPN path binds it: loopback only, since tun2proxy is the client. */
+    const val LISTEN_LOOPBACK = "127.0.0.1"
 
-    private const val SESSION_READY_LINE = "Session Initialized Successfully"
+    /** ANSI SGR and the engine's inline colour markup, stripped for the UI. */
+    private val ANSI = Regex("\u001B\\[[0-9;]*m")
+    private val MARKUP = Regex("</?[a-zA-Z]+>")
+
+    /** Poll interval while waiting for that listener to answer. */
+    private const val READY_POLL_MS = 150L
+
+    /**
+     * 3.4.75: how long a start waits for a previous session's listener to let go
+     * of the port. The engine's own bind failure is a one-line message buried in
+     * a log nobody reads at that moment; failing here names the real cause.
+     */
+    private const val PORT_FREE_WAIT_MS = 3_000L
+
+    private const val PORT_FREE_POLL_MS = 100L
+
+    /** Stop grace for every engine (3.4.75: was 700 ms for Storm). */
+    private const val STOP_GRACE_MS = 1_500L
+
+    /** How long [stop] waits for the log reader to drain after the process ends. */
+    private const val READER_JOIN_MS = 1_000L
+
+    /**
+     * Engine output that is a verdict, not a step.
+     *
+     * Taken verbatim from the engine's own source: `internal/client/client.go`
+     * prints "MTU tests failed: …" (twice, once per failure shape) and
+     * "❌ Session initialization failed: …", and `tcp_listener.go` prints
+     * "❌ Failed to start %s proxy: …" when the bind is refused. All of these sit
+     * in retry loops that never end, so a connect that waits for the listener
+     * would wait forever — the prompt's "fail fast with the engine's message".
+     */
+    private val START_FAILURES = listOf(
+        "MTU tests failed",
+        "Session initialization failed",
+        "Async Runtime failed to launch",
+        "Failed to start",
+        "Client startup failed",
+    )
 
     @Volatile private var process: Process? = null
     @Volatile private var activeId: String? = null
     /** Engine behind [activeId]; picks the stop grace in [stop]. */
     @Volatile private var activeEngine: String? = null
+    /** The log reader, so [stop] can drain it before the pipe is gone. */
+    @Volatile private var reader: Thread? = null
+    /** This session's own runtime directory; [stop] deletes exactly this one. */
+    @Volatile private var runtimeDir: File? = null
+    /**
+     * 3.4.75 (work 7): only THIS session's engine output.
+     *
+     * [logLines] is the UI's ring and spans sessions, so a verdict printed by a
+     * previous connect — "MTU tests failed" from ten minutes ago — would fail a
+     * connect that never printed anything. The failure scan reads this instead,
+     * cleared in [start].
+     */
+    private val sessionLines = ArrayDeque<String>()
     private val cancelled = AtomicBoolean(false)
     /** Log tail for the UI's Log tab; bounded ring. */
     private val logLines = ArrayDeque<String>()
@@ -74,6 +131,9 @@ object MasterDnsEngine {
         // sake and never touches the counts. A line without counts leaves the
         // state alone, so noise cannot erase measured numbers.
         DnsScanProgress.offer(line)
+        // 3.4.75: the same tap feeds the engine's own traffic and resolver
+        // numbers (work 9, work 10). Offered raw, like the scan counts above.
+        MasterDnsStats.offer(line)
         // 3.4.36 (field log 11): the engine's WD_RESOLVERS lines carry the
         // FULL active pool — measured at 18,000 chars on a 700-resolver
         // session, eleven of them in one log export. Fed whole into
@@ -91,6 +151,8 @@ object MasterDnsEngine {
         synchronized(logLock) {
             logLines.addLast(clamped)
             while (logLines.size > 400) logLines.removeFirst()
+            sessionLines.addLast(clamped)
+            while (sessionLines.size > 200) sessionLines.removeFirst()
         }
     }
 
@@ -110,14 +172,26 @@ object MasterDnsEngine {
     /**
      * Start the engine for [config]. Blocking — call from the service worker.
      * Throws with the last log lines appended on any failure.
+     *
+     * [listenHost]/[listenPort] are where the engine's SOCKS5 listener binds.
+     * On the VPN path that is loopback and [PORT], because tun2proxy is its only
+     * client. On the proxy path it is the USER's own bind (3.4.75, work 8): with
+     * no front republishing it any more, the engine's listener is the product.
      */
     @Synchronized
-    fun start(context: Context, config: MasterDnsConfigs.Config, key: String) {
+    fun start(
+        context: Context,
+        config: MasterDnsConfigs.Config,
+        key: String,
+        listenHost: String = LISTEN_LOOPBACK,
+        listenPort: Int = PORT,
+    ) {
         if (isActive(config.id)) return
         stop()
         // A connect starts with no numbers: whatever the previous session's scan
         // reported is not this one's progress.
         DnsScanProgress.reset()
+        MasterDnsStats.reset()
         cancelled.set(false)
         require(config.domain.isNotBlank()) { "MasterDNS domain is empty" }
         require(key.isNotBlank()) { "MasterDNS encryption key is empty" }
@@ -135,16 +209,35 @@ object MasterDnsEngine {
         }
 
         val root = configRoot(context, config).apply { mkdirs() }
+        File(root, "logs").mkdirs()
+
+        // 3.4.75 (work 11): every start gets its own runtime directory, so a
+        // config or resolver list left behind by a killed session can never be
+        // read as this one's. Anything already in `run/` came from a session
+        // that died without stop(), so it goes first. The engine's own logs do
+        // NOT live here — LOG_DIR points them at <root>/logs, which is where the
+        // resolver cache accumulates and what the next connect may read.
+        val runRoot = File(root, "run").apply { mkdirs() }
+        runRoot.listFiles()?.forEach { deleteTree(it) }
+        val runDir = File(runRoot, "s-" + System.currentTimeMillis()).apply { mkdirs() }
+        runtimeDir = runDir
+        // The failure scan below reads only this session's lines; the ring above
+        // still holds the previous session's, and a stale "MTU tests failed"
+        // there would fail a connect that never printed one.
+        synchronized(logLock) { sessionLines.clear() }
 
         // Resolvers: the config's own text when its source is Custom, else the
         // built-in list that source names (3.4.45). A pre-3.4.45 entry with a
         // filled box lands on Custom; one with an empty box on the default.
-        val resolvers = config.resolvers.takeIf { it.isNotBlank() }
-            ?: MasterDnsResolvers.read(context, config.resolverSource)
-        require(resolvers.lineSequence().any { it.trim().isNotEmpty() && !it.trim().startsWith("#") }) {
-            "MasterDNS needs at least one resolver"
-        }
-        val resolversFile = File(root, "client_resolvers.txt").apply { writeText(resolvers) }
+        // 3.4.75 (work 11): one entry per line, comments and blanks dropped, and
+        // the result sorted — the engine ranks the list itself, and a sorted
+        // file makes two sessions' logs comparable.
+        val resolvers = MasterDnsResolvers.ordered(
+            config.resolvers.takeIf { it.isNotBlank() }
+                ?: MasterDnsResolvers.read(context, config.resolverSource)
+        )
+        require(resolvers.isNotBlank()) { "MasterDNS needs at least one resolver" }
+        val resolversFile = File(runDir, "client_resolvers.txt").apply { writeText(resolvers) }
 
         // Config TOML: identity from the profile, advanced keys filtered of
         // everything the app owns (DOMAINS/KEY/METHOD/LISTEN/AUTH/LOCAL_DNS).
@@ -152,23 +245,46 @@ object MasterDnsEngine {
         // a scan can never drift apart in shape. 3.4.64: the editor's scan
         // deliberately judges at easier limits than this connect (see
         // buildConfigToml); a connect passes no overrides and keeps its own.
-        val configFile = File(root, "client_config.toml").apply {
+        val configFile = File(runDir, "client_config.toml").apply {
             writeText(
                 buildConfigToml(
                     context, config, key,
-                    startupMode = if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers",
+                    // 3.4.75 (work 5): always the resolver list. Fast mode stays
+                    // on and still writes its cache, but nothing boots from the
+                    // proven-resolver log any more — a cached roster that has
+                    // rotted since is precisely the failure this release fixes.
+                    startupMode = "resolvers",
+                    listenHost = listenHost,
+                    listenPort = listenPort,
+                    logDir = File(root, "logs").absolutePath,
                 )
             )
         }
 
-        record("Starting engine: ${MasterDnsConfigs.engineLabelFor(engine)}, domain=${config.domain}, method=${config.method}")
+        // 3.4.75 (work 7): a previous session's listener must let go of the port
+        // before ours can have it. 3 s at 100 ms, then this connect fails with
+        // the real cause instead of the engine's own one-line bind refusal.
+        val freeBy = System.currentTimeMillis() + PORT_FREE_WAIT_MS
+        while (portBusy(listenHost, listenPort) && System.currentTimeMillis() < freeBy) {
+            Thread.sleep(PORT_FREE_POLL_MS)
+        }
+        if (portBusy(listenHost, listenPort)) {
+            runtimeDir = null
+            deleteTree(runDir)
+            error("MasterDNS: port $listenPort is still held by a previous session after ${PORT_FREE_WAIT_MS}ms")
+        }
+
+        record(
+            "Starting engine: ${MasterDnsConfigs.engineLabelFor(engine)}, domain=${config.domain}, " +
+                "method=${config.method}, listen=$listenHost:$listenPort"
+        )
 
         val proc = ProcessBuilder(
             binary.absolutePath,
             "--config", configFile.absolutePath,
             "--resolvers", resolversFile.absolutePath,
         ).apply {
-            directory(root)
+            directory(runDir)
             redirectErrorStream(true)
             redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
         }.start()
@@ -176,9 +292,9 @@ object MasterDnsEngine {
         activeId = config.id
         activeEngine = engine
 
-        // Reader thread: mirror output into the bounded log and watch for the
-        // session-ready marker.
-        Thread({
+        // Reader thread: mirror output into the bounded log. No readiness
+        // marker is watched for any more — the listener is the readiness.
+        val pipe = Thread({
             try {
                 proc.inputStream.bufferedReader().forEachLine { line ->
                     record(line)
@@ -186,55 +302,107 @@ object MasterDnsEngine {
             } catch (_: Exception) {
                 // The pipe closes on stop(); that is the normal exit.
             }
-        }, "MasterDnsLogReader").apply { isDaemon = true; start() }
+        }, "MasterDnsLogReader").apply { isDaemon = true }
+        reader = pipe
+        pipe.start()
 
-        // Wait for listener + session, with liveness and cancel checks.
-        val deadline = System.currentTimeMillis() + START_TIMEOUT_MS
-        var listenerReady = false
-        var sessionReady = false
-        while (System.currentTimeMillis() < deadline) {
-            if (cancelled.get()) { stop(); error("MasterDNS startup cancelled") }
-            if (!proc.isAlive) {
-                val tail = synchronized(logLock) { logLines.takeLast(6).joinToString(" ") }
+        // 3.4.75 (work 7): wait for the listener while the engine lives, with no
+        // deadline of our own. The engine only opens it after its MTU tests and
+        // its session handshake, so answering proves the session; and an engine
+        // that prints one of START_FAILURES is done trying, so waiting out the
+        // old 180 s only delayed an error message the engine had already given.
+        val probeHost = probeHost(listenHost)
+        while (proc.isAlive) {
+            if (cancelled.get()) {
                 stop()
-                error("MasterDNS engine exited: $tail")
+                error("MasterDNS startup cancelled")
             }
-            if (!listenerReady) {
-                listenerReady = runCatching {
-                    Socket().use { it.connect(InetSocketAddress("127.0.0.1", PORT), 200) }
-                }.isSuccess
+            startupFailure()?.let { message ->
+                val code = exitCodeOf(proc)
+                stop()
+                error("MasterDNS refused to start: $message (exit code $code)")
             }
-            if (!sessionReady) {
-                sessionReady = synchronized(logLock) { logLines.any { it.contains(SESSION_READY_LINE) } }
-            }
-            if (listenerReady && sessionReady) {
-                record("Session ready — SOCKS listener on 127.0.0.1:$PORT")
+            if (portOpen(probeHost, listenPort)) {
+                record("Session ready — SOCKS listener on $listenHost:$listenPort")
                 return
             }
-            Thread.sleep(150)
+            Thread.sleep(READY_POLL_MS)
         }
-        val tail = synchronized(logLock) { logLines.takeLast(6).joinToString(" ") }
+        val code = exitCodeOf(proc)
+        val tail = synchronized(logLock) { (if (sessionLines.isEmpty()) logLines else sessionLines).takeLast(6).joinToString(" ") }
         stop()
-        error("MasterDNS session did not initialize in ${START_TIMEOUT_MS / 1000}s: $tail")
+        error("MasterDNS engine exited before its listener opened (exit code $code): $tail")
     }
 
+    /**
+     * Stops the engine and lets go of this session's runtime files.
+     *
+     * 3.4.75 (work 11): the grace is 1500 ms for every engine (it was 700 ms for
+     * Storm), and after a force-kill the call waits again — a process that dies
+     * while its pipe is still open leaves the reader thread writing into a dead
+     * log. The reader is joined before the directory is removed, so nothing is
+     * deleted from under a line that is still being recorded.
+     */
     @Synchronized
     fun stop() {
-        process?.let { running ->
-            running.destroy()
-            // The Cotten client flushes its last window on SIGTERM; a longer
-            // grace lets that finish. Storm keeps the shorter stop it shipped
-            // with, so a disconnect stays as quick as it was.
-            val grace = if (activeEngine == MasterDnsConfigs.ENGINE_COTTEN) 1500L else 700L
-            runCatching { running.waitFor(grace, TimeUnit.MILLISECONDS) }
-            if (running.isAlive) running.destroyForcibly()
-        }
+        val running = process
         process = null
+        val dir = runtimeDir
+        runtimeDir = null
+        running?.let { victim ->
+            victim.destroy()
+            runCatching { victim.waitFor(STOP_GRACE_MS, TimeUnit.MILLISECONDS) }
+            if (victim.isAlive) victim.destroyForcibly()
+            // Forced or not, wait for the exit before touching its files.
+            runCatching { victim.waitFor(STOP_GRACE_MS, TimeUnit.MILLISECONDS) }
+        }
+        reader?.let { runCatching { it.join(READER_JOIN_MS) } }
+        reader = null
         activeId = null
         activeEngine = null
+        dir?.let { deleteTree(it) }
         // The session these numbers described is gone; the next connect starts
         // from nothing.
         DnsScanProgress.reset()
+        MasterDnsStats.reset()
+    }
+
+    /** True when something already answers on [host]:[port] — i.e. we cannot bind. */
+    private fun portBusy(host: String, port: Int): Boolean = try {
+        java.net.ServerSocket().use { probe ->
+            probe.reuseAddress = true
+            probe.bind(InetSocketAddress(probeHost(host), port), 1)
+        }
+        false
+    } catch (_: Exception) {
+        true
+    }
+
+    /** True when a TCP connect to [host]:[port] is accepted. */
+    private fun portOpen(host: String, port: Int): Boolean = runCatching {
+        Socket().use { it.connect(InetSocketAddress(host, port), 200) }
+    }.isSuccess
+
+    /** A wildcard bind is probed on loopback: that is where it is reachable. */
+    private fun probeHost(host: String): String =
+        if (host == "0.0.0.0" || host == "::" || host.isBlank()) LISTEN_LOOPBACK else host
+
+    /** The first verdict the engine printed this session, markup removed. */
+    private fun startupFailure(): String? = synchronized(logLock) {
+        sessionLines.firstOrNull { line -> START_FAILURES.any { line.contains(it) } }
+    }?.let { line ->
+        line.replace(ANSI, "").replace(MARKUP, "").trim()
+    }
+
+    private fun exitCodeOf(proc: Process): Int =
+        if (proc.isAlive) -1 else runCatching { proc.exitValue() }.getOrDefault(-1)
+
+    /** Removes [file] or [dir] and everything under it; never throws. */
+    private fun deleteTree(file: File) {
+        runCatching {
+            file.listFiles()?.forEach { child -> deleteTree(child) }
+            file.delete()
+        }
     }
 
     // ---- shared paths and the one TOML builder (3.4.61) ----
@@ -308,6 +476,9 @@ object MasterDnsEngine {
         key: String,
         startupMode: String,
         scanOverrides: Map<String, String> = emptyMap(),
+        listenHost: String = LISTEN_LOOPBACK,
+        listenPort: Int = PORT,
+        logDir: String? = null,
     ): String {
         // The Cotten block is app-owned: it is rendered from the profile's own
         // settings, so a stale Advance line naming one of its keys would be a
@@ -320,8 +491,15 @@ object MasterDnsEngine {
             .map { it.substringBefore('=').trim() }
             .filter { it.isNotEmpty() && !it.startsWith("#") }
             .toSet()
+        // 3.4.75 (work 11): LOG_DIR is pinned to the stable logs directory,
+        // because the runtime directory is fresh per start and the resolver
+        // cache must outlive it. The base file defines this key itself, so this
+        // is an OVERRIDE — mergeTuningBase drops the base line — and never a
+        // second definition, which the engine's TOML parser rejects.
+        val logOverride = if (logDir == null) "" else "LOG_DIR = ${tomlString(logDir)}"
+        val logKeys = if (logDir == null) emptySet() else setOf("LOG_DIR")
         val advanced = filterReserved(config.advanced).let { text ->
-            dropKeys(text, cottenKeys)
+            dropKeys(text, cottenKeys + logKeys)
         }.let { text ->
             // The scan's own values win over the profile's for the same key.
             dropKeys(text, scanOverrides.keys)
@@ -335,8 +513,10 @@ object MasterDnsEngine {
             appendLine("ENCRYPTION_KEY = ${tomlString(key)}")
             appendLine("DATA_ENCRYPTION_METHOD = ${config.method}")
             appendLine("PROTOCOL_TYPE = \"SOCKS5\"")
-            appendLine("LISTEN_IP = \"127.0.0.1\"")
-            appendLine("LISTEN_PORT = $PORT")
+            // 3.4.75 (work 8): the proxy path binds the USER's port as the
+            // engine's own listener, so these are parameters, not constants.
+            appendLine("LISTEN_IP = ${tomlString(listenHost)}")
+            appendLine("LISTEN_PORT = $listenPort")
             appendLine("SOCKS5_AUTH = false")
             // 3.4.73 (WhiteDNS parity): credentials are present but unused while
             // SOCKS5_AUTH is false — the engine only checks them when auth is on.
@@ -353,8 +533,9 @@ object MasterDnsEngine {
             appendLine("STARTUP_MODE = \"$startupMode\"")
             // The base is filtered against BOTH override sources, so neither a
             // user line nor a Cotten key can end up defined twice.
-            append(mergeTuningBase(tuningBase, advanced + "\n" + cottenBlock + "\n" + scanBlock))
+            append(mergeTuningBase(tuningBase, listOf(advanced, cottenBlock, scanBlock, logOverride).joinToString("\n")))
             appendLine()
+            if (logOverride.isNotEmpty()) appendLine(logOverride)
             append(advanced)
             if (cottenBlock.isNotEmpty()) {
                 appendLine()
@@ -395,7 +576,9 @@ object MasterDnsEngine {
         scanOverrides: Map<String, String> = emptyMap(),
     ): File {
         dir.mkdirs()
-        File(dir, "client_resolvers.txt").writeText(resolversText)
+        // Same normalization a connect applies, so the scan sees the lines the
+        // session would (3.4.75, work 11).
+        File(dir, "client_resolvers.txt").writeText(MasterDnsResolvers.ordered(resolversText))
         return File(dir, "client_config.toml").apply {
             writeText(buildConfigToml(context, config, key, startupMode = "resolvers", scanOverrides = scanOverrides))
         }
@@ -412,6 +595,10 @@ object MasterDnsEngine {
         // naming them must be filtered out like the rest of the block.
         "LOCAL_DNS_IP", "LOCAL_DNS_PORT",
         "STARTUP_MODE",
+        // 3.4.75: app-owned like the rest of the identity block — the engine
+        // rejects a key defined twice, and a stale Advance line naming it would
+        // otherwise point the cache at a directory nothing reads.
+        "LOG_DIR",
     )
 
     /** True for the keys the app owns — they are never user-editable. */
@@ -455,32 +642,4 @@ object MasterDnsEngine {
         } }
         append('"')
     }
-
-    /**
-     * True when the engine's resolver cache holds a recent entry for THIS
-     * config's domain — i.e. a previous session proved resolvers here.
-     *
-     * The cache layout mirrors the engine's own: LOG_TO_FILE writes
-     * resolver_cache_*.log under <configDir>/logs (ResolvedLogDir joins
-     * ConfigDir with "logs"; the config dir is the per-config root the app
-     * passes via --config). Each line: `<RFC3339> <ip:port> <domain> UP DOWN`.
-     *
-     * 7 days matches how stale a resolver list can be before this carrier
-     * treats it as unproven — tighter than the engine's 30-day LOG_SCAN_MAX_DAYS
-     * default because a cache that old would confidently boot the session on
-     * resolvers the network has since dropped. When this returns false the
-     * TOML pins STARTUP_MODE "resolvers" — the full scan the user asked for
-     * when the tunnel has not yet proven itself.
-     */
-    internal fun hasFreshResolverCache(configRoot: File): Boolean {
-        val logs = File(configRoot, "logs")
-        val files = logs.listFiles { dir, name ->
-            name.startsWith("resolver_cache_") && name.endsWith(".log")
-        } ?: return false
-        val cutoff = System.currentTimeMillis() - RESOLVER_CACHE_FRESH_MS
-        return files.any { it.lastModified() >= cutoff && it.length() > 0 }
-    }
-
-    /** Seven days — see [hasFreshResolverCache]. */
-    private const val RESOLVER_CACHE_FRESH_MS = 7L * 24 * 60 * 60 * 1000
 }

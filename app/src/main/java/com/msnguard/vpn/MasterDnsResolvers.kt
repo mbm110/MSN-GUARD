@@ -121,4 +121,32 @@ object MasterDnsResolvers {
         !resolvers.isBlank() -> SOURCE_CUSTOM
         else -> DEFAULT_SOURCE
     }
+
+    /**
+     * 3.4.75 (work 11): the resolver list in the shape the engine is given.
+     *
+     * One entry per line — blank lines and `#` comments gone, an inline comment
+     * cut off with its entry kept, and entries that arrived comma- or
+     * semicolon-separated from a pasted or imported list split apart. Duplicates
+     * are dropped and the result is sorted, so two sessions of the same profile
+     * hand the engine byte-identical files and their logs can be compared.
+     *
+     * Sorting is plain string order on purpose: an entry is `host:port` and the
+     * engine ranks the list itself, so this only has to be deterministic, not
+     * meaningful. A list that is empty or all comments comes back empty, which
+     * the caller refuses rather than starting an engine with nothing to scan.
+     */
+    fun ordered(text: String): String {
+        if (text.isBlank()) return ""
+        val entries = LinkedHashSet<String>()
+        text.lineSequence().forEach { raw ->
+            val line = raw.substringBefore('#').trim()
+            if (line.isEmpty()) return@forEach
+            line.split(',', ';').forEach { part ->
+                val entry = part.trim()
+                if (entry.isNotEmpty()) entries.add(entry)
+            }
+        }
+        return entries.sorted().joinToString("\n")
+    }
 }

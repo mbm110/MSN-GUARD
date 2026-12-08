@@ -1,0 +1,172 @@
+name: tun2proxy binary
+
+# Builds libtun2proxy.so for the two shipping ABIs and uploads it as an
+# artifact. Committed once into app/src/main/jniLibs/ and rebuilt only when the
+# pin changes — the same arrangement as the StormDNS and CottenDNS binaries.
+#
+#   libtun2proxy.so   the tun2proxy library, loaded with System.loadLibrary
+#
+# ## Provenance, and the ONE change made to it
+#
+# Upstream: tun2proxy v0.8.1 (MIT), commit 27466222b9261d7ef4a4872fc15111cf0d0e95bb.
+# The stock release binary cannot be used in-process, and this is not a
+# preference: `general_run_for_api` in src/general_api.rs spawns a thread that
+# sleeps FORCE_EXIT_TIMEOUT (2 s) and then calls `std::process::exit(-1)`. That
+# is right for the desktop CLI it was written for, and fatal for a library
+# loaded inside an Android app — it would kill the whole process two seconds
+# after EVERY disconnect. This build removes that thread and nothing else; the
+# JNI entry points (`Java_com_github_shadowsocks_bg_Tun2proxy_run` / `_stop`)
+# and every flag stay exactly as upstream defines them.
+#
+# The step below asserts both ends of that: the pin, and the absence of the exit
+# call. If upstream ever changes shape, this fails instead of shipping a
+# library that kills the app.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/tun2proxy-binary.yml'
+
+jobs:
+  tun2proxy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Clone the pinned upstream commit
+        run: |
+          set -euo pipefail
+          PIN="27466222b9261d7ef4a4872fc15111cf0d0e95bb"
+          git clone --depth 50 https://github.com/tun2proxy/tun2proxy.git t2p
+          cd t2p
+          git fetch --depth 1 origin "$PIN"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$PIN"
+          test -f LICENSE
+          grep -qi "MIT License" LICENSE
+          echo "Pinned commit: $(git rev-parse HEAD) ($(git log -1 --format=%s))"
+
+      - name: Remove the in-process force-exit thread
+        run: |
+          set -euo pipefail
+          cd t2p
+          python3 - <<'PY'
+          import sys
+
+          path = "src/general_api.rs"
+          lines = open(path, encoding="utf-8").read().split("\n")
+
+          # The block is delimited by its own leading comment and the closing
+          # "});" of the thread spawn — found by content, not by line number,
+          # and asserted to be exactly one block that really contains the exit.
+          starts = [i for i, l in enumerate(lines)
+                    if "Spawn a std thread to force exit after timeout" in l]
+          if len(starts) != 1:
+              sys.exit(f"expected exactly one force-exit comment, found {len(starts)}")
+          start = starts[0]
+          ends = [i for i in range(start, len(lines)) if lines[i].strip() == "});"]
+          if not ends:
+              sys.exit("no closing '});' after the force-exit comment")
+          end = ends[0]
+          body = "\n".join(lines[start:end + 1])
+          if "process::exit(-1)" not in body or "FORCE_EXIT_TIMEOUT" not in body:
+              sys.exit("the delimited block is not the force-exit block")
+          if end - start > 8:
+              sys.exit(f"force-exit block is {end - start + 1} lines — shape changed")
+          del lines[start:end + 1]
+          open(path, "w", encoding="utf-8").write("\n".join(lines))
+          print(f"removed the force-exit thread ({end - start + 1} lines)")
+          PY
+          # The library path may not keep any exit of its own. The other
+          # occurrences in the crate are out of scope and stay untouched:
+          # args.rs exits only when '--tun' is missing (we always pass a fd),
+          # and src/bin/main.rs + src/win_svc.rs are not part of the cdylib.
+          if grep -n "process::exit" src/general_api.rs ; then
+            echo "a process::exit survived the patch" >&2; exit 1
+          fi
+          if grep -n "FORCE_EXIT_TIMEOUT" src/general_api.rs ; then
+            echo "the force-exit timer survived the patch" >&2; exit 1
+          fi
+          git diff --stat
+          git diff src/general_api.rs
+
+      - name: Setup Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          rustc --version
+
+      - name: Setup Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;26.3.11579264'
+
+      - name: Build both ABIs
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+          ANDROID_API: '21'
+        run: |
+          set -euo pipefail
+          cd t2p
+          TOOLS="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export PATH="$TOOLS:$PATH"
+          # 16 KB page alignment: Android 15+ devices boot with 16 KB pages and
+          # a library whose LOAD segments are 4 KB aligned is rejected there.
+          export RUSTFLAGS="-C link-arg=-Wl,-z,common-page-size=16384 -C link-arg=-Wl,-z,max-page-size=16384"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLS/aarch64-linux-android${ANDROID_API}-clang"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$TOOLS/armv7a-linux-androideabi${ANDROID_API}-clang"
+          export CC_aarch64_linux_android="$TOOLS/aarch64-linux-android${ANDROID_API}-clang"
+          export AR_aarch64_linux_android="$TOOLS/llvm-ar"
+          export CC_armv7_linux_androideabi="$TOOLS/armv7a-linux-androideabi${ANDROID_API}-clang"
+          export AR_armv7_linux_androideabi="$TOOLS/llvm-ar"
+
+          cargo build --release --target aarch64-linux-android
+          cargo build --release --target armv7-linux-androideabi
+
+          mkdir -p "$GITHUB_WORKSPACE/out/arm64-v8a" "$GITHUB_WORKSPACE/out/armeabi-v7a"
+          cp target/aarch64-linux-android/release/libtun2proxy.so "$GITHUB_WORKSPACE/out/arm64-v8a/"
+          cp target/armv7-linux-androideabi/release/libtun2proxy.so "$GITHUB_WORKSPACE/out/armeabi-v7a/"
+          ls -la "$GITHUB_WORKSPACE/out"/*/libtun2proxy.so | awk '{print $5, $9}'
+
+      - name: Verify the library is loadable and still has the JNI entry points
+        env:
+          NDK: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+        run: |
+          set -euo pipefail
+          READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          NM="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          for f in out/*/libtun2proxy.so; do
+            echo "=== $f ==="
+            case "$f" in
+              */arm64-v8a/*)   want="AArch64"; class="ELF64" ;;
+              */armeabi-v7a/*) want="ARM";     class="ELF32" ;;
+              *) echo "unknown ABI dir"; exit 1 ;;
+            esac
+            "$READELF" -h "$f" | grep -q "Class:.*$class" || { echo "not $class"; exit 1; }
+            "$READELF" -h "$f" | grep -q "Machine:.*$want" || { echo "wrong machine for $f"; exit 1; }
+            # A shared object, never an executable: it is dlopen'd, not spawned.
+            "$READELF" -h "$f" | grep -q "Type:.*DYN" || { echo "not a shared object"; exit 1; }
+            # 16 KB page alignment on the arm64 build.
+            case "$f" in
+              */arm64-v8a/*) "$READELF" -l "$f" | awk '/LOAD/ {print $NF}' | grep -q "0x4000" || { echo "no 16K LOAD alignment"; exit 1; } ;;
+            esac
+            # The two symbols the Java class binds to, exported and dynamic.
+            "$NM" -D --defined-only "$f" | grep -q "Java_com_github_shadowsocks_bg_Tun2proxy_run" || { echo "run symbol missing in $f"; exit 1; }
+            "$NM" -D --defined-only "$f" | grep -q "Java_com_github_shadowsocks_bg_Tun2proxy_stop" || { echo "stop symbol missing in $f"; exit 1; }
+            # The force-exit thread must be gone from the binary itself.
+            if strings -a "$f" | grep -q "Forcing exit now."; then
+              echo "FORCE-EXIT STRING PRESENT in $f — the patch did not take" >&2; exit 1
+            fi
+            # Linked for Android's linker, not glibc.
+            "$READELF" -d "$f" | grep -q "liblog.so\|libc.so\|libdl.so" || { echo "not linked against bionic"; exit 1; }
+          done
+          echo "All libraries verified."
+
+      - name: Upload libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: tun2proxy-libs
+          path: out/*/libtun2proxy.so
+          if-no-files-found: error

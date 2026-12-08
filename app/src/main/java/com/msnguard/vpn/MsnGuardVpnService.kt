@@ -219,6 +219,23 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
     private var socksListenerPortForWatchdog: Int? = null
 
     /**
+     * 3.4.75: true while a DNS session in VPN mode is carried by tun2proxy.
+     *
+     * The watchdog has to check that engine and only that engine: SlipNet keeps
+     * Hev, and a session that started before this flag was set (or one that
+     * never reached the routing step) must not be called dead for a process
+     * that was never part of it.
+     */
+    @Volatile private var dnsTunnelIsTun2Proxy = false
+
+    /** Ticks since the watchdog started; only non-DNS sessions consume it. */
+    @Volatile private var watchdogTick = 0
+
+    /** Proxy-mode DNS restart: current delay, doubling, and an arming latch. */
+    @Volatile private var dnsRestartDelayMs = 0L
+    @Volatile private var dnsRestartArmed = false
+
+    /**
      * Set when aether's listener had not come up before [waitForSocksReady]'s
      * deadline while the job was still alive. That is a slow scan, not a
      * failure, and the moment the listener finally answers the watchdog has to
@@ -1075,8 +1092,22 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
          */
         private const val NATIVE_STRIKES_BEFORE_RECONNECT = 2
 
-        /** How often the liveness watchdog checks an established tunnel. */
-        private const val WATCHDOG_INTERVAL_S = 30L
+        /**
+         * How often the liveness watchdog checks an established tunnel.
+         *
+         * 3.4.75 (work 4): 1 s, as WhiteDNS checks its DNS session. Every other
+         * transport keeps its own 30 s cadence through [WATCHDOG_SLOW_EVERY] —
+         * a shared scheduler must not multiply SHARD's or Lantern's probes by
+         * thirty just because this path needs a fast tick.
+         */
+        private const val WATCHDOG_INTERVAL_S = 1L
+
+        /** Ticks between two checks of a non-DNS session: 30 × 1 s = the old 30 s. */
+        private const val WATCHDOG_SLOW_EVERY = 30
+
+        /** Proxy-mode DNS restart backoff: 2 s doubling to 30 s. */
+        private const val DNS_RESTART_MIN_MS = 2_000L
+        private const val DNS_RESTART_MAX_MS = 30_000L
 
         /** Auto-reconnect backoff in seconds; the last entry repeats forever. */
         private val RECONNECT_BACKOFF_S = longArrayOf(5, 15, 30, 60, 120)
@@ -1123,6 +1154,9 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
          * fail rather than show green.
          */
         private const val DNS_PROXY_READY_BUDGET_MS = 10_000L
+
+        /** 3.4.75 (work 8): one TCP accept decides the proxy is up. */
+        private const val TCP_READY_PROBE_MS = 300
         private const val SOCKS_READY_POLL_MS = 500L
         // The watchdog's liveness probe for the aether SOCKS listener. Short: it
         // runs every 30 s on a live tunnel and only has to distinguish "the
@@ -3766,33 +3800,66 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     return@execute
                 }
 
-                val address = Tun2SocksManager.selectPrivateAddress()
+                // 3.4.75: two different interfaces, on purpose.
+                //
+                // SlipNet is NOT part of this alignment and nothing about it
+                // changes: its own private address, picked the way it always was,
+                // its profile's MTU, and Hev with mapdns 198.18.0.2. Its engine
+                // (10885) and bridge (10886) keep their ports.
+                //
+                // Only the MasterDNS family — StormDNS, CottenDNS, MasterDNS —
+                // moves to tun2proxy, and only there is the interface fixed the
+                // way WhiteDNS fixes it: 172.19.0.1/30 with 172.19.0.2 as the
+                // virtual DNS, a 1500 MTU, and the IPv6 face tun2proxy's Android
+                // integration expects.
+                val address = if (slipnet) {
+                    Tun2SocksManager.selectPrivateAddress()
+                } else {
+                    Tun2SocksManager.PrivateAddress(
+                        ipAddress = Tun2ProxyEngine.TUN_ADDRESS,
+                        subnet = Tun2ProxyEngine.TUN_SUBNET,
+                        prefixLength = Tun2ProxyEngine.TUN_PREFIX,
+                        router = Tun2ProxyEngine.VIRTUAL_DNS,
+                    )
+                }
                 ConnectionLog.record("MasterDNS: creating TUN before the engine starts")
                 val mtu = if (slipnet) {
                     // A SlipNet profile declares its own interface MTU; the
                     // scan measures the carrier, not the tunnel's own sizing.
                     config.slipnet.normalized().tunMtu
                 } else {
-                    MtuAutoScan.tunMtu(
-                        this,
-                        MtuConfig.Method.MASTERDNS,
-                        MtuConfig.get(this, MtuConfig.Method.MASTERDNS),
-                    )
+                    // 3.4.75 (work 3): fixed. The auto MTU scan is gone from this
+                    // path — WhiteDNS does not size this tunnel by probing the
+                    // carrier, and the engine's own MTU tests measure the DNS
+                    // path itself, which is the number that matters here.
+                    Tun2ProxyEngine.MTU
                 }
                 currentTunMtu = mtu
                 ConnectionLog.record("MTU: $mtu for ${MasterDnsConfigs.engineLabel(config)}")
-                tun = Builder()
+                val builder = Builder()
                     .setSession("MSN-GUARD")
                     .setMtu(mtu)
                     .addAddress(address.ipAddress, address.prefixLength)
                     .addRoute("0.0.0.0", 0)
                     .addRoute(address.subnet, address.prefixLength)
-                    // mapdns is the ONLY resolver — the Foxy contract: DNS is
-                    // answered locally from the fake-IP table and the hostname
-                    // rides the CONNECT to the engine, which resolves it on the
-                    // far side. No public resolver may leak app DNS out of the
-                    // tunnel on this transport.
-                    .addDnsServer(java.net.InetAddress.getByName(HevEngine.MAP_DNS_ADDRESS))
+                if (slipnet) {
+                    builder.addDnsServer(java.net.InetAddress.getByName(HevEngine.MAP_DNS_ADDRESS))
+                } else {
+                    // The virtual DNS is the ONLY resolver — the mapdns contract,
+                    // kept: tun2proxy answers every UDP/53 query itself from its
+                    // 198.18.0.0/15 pool and carries the NAME to the engine, which
+                    // resolves it on the far side. No public resolver may leak app
+                    // DNS out of the tunnel. The /32 is explicit so the query has a
+                    // route of its own; 0.0.0.0/0 would cover it, but a rule named
+                    // for the DNS address is what a field log can be read against.
+                    builder
+                        .addRoute(Tun2ProxyEngine.VIRTUAL_DNS, Tun2ProxyEngine.DNS_ROUTE_PREFIX)
+                        .addDnsServer(java.net.InetAddress.getByName(Tun2ProxyEngine.VIRTUAL_DNS))
+                        // 3.4.75 (work 3): IPv6 enabled, as WhiteDNS has it.
+                        .addAddress(Tun2ProxyEngine.IPV6_ADDRESS, Tun2ProxyEngine.IPV6_PREFIX)
+                        .addRoute("::", 0)
+                }
+                tun = builder
                     .applyLanAccess(tun = address)
                     .applyIranBypass()
                     .applySplitTunneling()
@@ -3813,36 +3880,34 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 publishProgress(60) // engine session ready
 
                 sendStatus(STATUS_CONNECTING, Strings.t("Starting device routing…"), 70)
-                // Hev is fixed for this transport, exactly as it is for Foxy:
-                // mapdns answers app DNS and the engine's SOCKS5 is TCP-only
-                // CONNECT, which is all Hev needs. A fallback engine without
-                // mapdns would strand DNS, so a failed Hev start fails loudly.
-                ConnectionLog.record(
-                    "MasterDNS: tun2socks engine = Hev (mapdns ${HevEngine.MAP_DNS_ADDRESS}) — " +
-                        "fixed for this transport, the TUN engine setting does not apply"
-                )
                 // SlipNet's engines are bridged to a local SOCKS5 front at
                 // BRIDGE_PORT; the MasterDNS engines listen on their own PORT.
                 val dnsSocksPort = if (slipnet) SlipNetEngine.BRIDGE_PORT else MasterDnsEngine.PORT
                 activeSocksPort = dnsSocksPort
-                if (!TunEngineManager.start(this, tun!!, dnsSocksPort, mtu = mtu)) {
-                    error("Could not start the Hev tun2socks engine")
+                if (slipnet) {
+                    // Hev stays for SlipNet alone: mapdns answers app DNS and that
+                    // bridge is TCP-only CONNECT, which is all Hev needs.
+                    ConnectionLog.record(
+                        "SlipNet: tun2socks engine = Hev (mapdns ${HevEngine.MAP_DNS_ADDRESS}) — " +
+                            "fixed for this transport, the TUN engine setting does not apply"
+                    )
+                    if (!TunEngineManager.start(this, tun!!, dnsSocksPort, mtu = mtu)) {
+                        error("Could not start the Hev tun2socks engine")
+                    }
+                } else {
+                    // 3.4.75 (work 3): tun2proxy replaces Hev on this path. Its
+                    // virtual DNS is what answers app queries, so mapdns is no
+                    // longer part of this transport at all.
+                    ConnectionLog.record(
+                        "MasterDNS: tun engine = tun2proxy ${Tun2ProxyEngine.MTU} MTU " +
+                            "(virtual DNS ${Tun2ProxyEngine.VIRTUAL_DNS}, pool ${Tun2ProxyEngine.VIRTUAL_DNS_POOL})"
+                    )
+                    if (!Tun2ProxyEngine.start(tun!!, dnsSocksPort)) {
+                        error("Could not start the tun2proxy engine: ${Tun2ProxyEngine.lastError()}")
+                    }
+                    dnsTunnelIsTun2Proxy = true
                 }
-                publishProgress(90) // engine + tun2socks running — verification remains
-
-                currentVpnIp = ""
-                sendStatus(STATUS_CONNECTED, Strings.tf("MasterDNS connected via %s", config.domain))
-                ConnectionLog.record(
-                    "MasterDNS: connected — ${MasterDnsConfigs.engineLabel(config)} up on port $dnsSocksPort"
-                )
-                repostNotification()
-                startMasterDnsTrafficPolling()
-                startWatchdog()
-                startResolverCacheRefresh(config, key)
-                // 3.4.74: WhiteDNS's app-side keepalive. Started only here —
-                // engine up, tun2socks up, Connected sent — so it can never
-                // delay the connect, and a failed probe only ever logs.
-                DnsKeepalive.start(dnsSocksPort)
+                publishProgress(90) // engine + tun engine running — verification remains
             } catch (e: Exception) {
                 // 3.4.36 (field log 11): the second connect failed and its
                 // engine output had already scrolled out of the exported
@@ -3858,6 +3923,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 // a front left behind holds the user's port and every reconnect
                 // then fails to bind. Idempotent, so harmless on the VPN path.
                 ShardSocksFront.stop()
+                MasterDnsHttpBridge.stop()
+                dnsTunnelIsTun2Proxy = false
+                Tun2ProxyEngine.stop()
                 MasterDnsEngine.stop()
                 SlipNetEngine.stop()
                 DnsDisplayScan.cancel()
@@ -3869,46 +3937,46 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
     }
 
     /**
-     * 3.4.59: MasterDNS, StormDNS, CottenDNS and the eight SlipNet modes in
-     * PROXY MODE.
+     * 3.4.75 (work 8): the DNS transports in PROXY MODE, with no front.
      *
-     * Nothing here touches the device: no [Builder], no TUN address, no
-     * tun2socks, no mapdns. The engine starts exactly as it does on the VPN
-     * path — same config, same key, same port — and its SOCKS5 listener is
-     * republished on the user's chosen bind host and port, which is the one and
-     * only thing this mode promises.
+     * Nothing here touches the device: no [Builder], no TUN, no tun2proxy. The
+     * engine's OWN SOCKS5 listener binds the user's chosen host and port, so
+     * what a client reaches is the engine itself rather than a forwarder in
+     * front of it. That is WhiteDNS's shape, and it is what lets the engine's
+     * UDP ASSOCIATE (DNS only) work: a republishing front answered the UDP
+     * request itself and could not carry it through.
      *
-     * The front is [ShardSocksFront] rather than a bare TCP forwarder because
-     * apps answer a published SOCKS port with UDP ASSOCIATE (QUIC, calls) and a
-     * forwarder cannot carry that. The front's udpgw translation now runs on
-     * this path too; whether a flow gets real UDP depends on the tunnel exit
-     * exposing udpgw, which the DNS servers do not (see the report for 3.4.59).
+     * An HTTP bridge rides on 10887 for clients that only speak HTTP proxies —
+     * Windows takes one system-wide while SOCKS has to be configured per
+     * application. It dials the same engine listener, so the byte path is the
+     * same one.
+     *
+     * SlipNet is the exception and keeps [ShardSocksFront]: its engine's
+     * listener is not SOCKS (the local bridge is what turns daggo into SOCKS5),
+     * so without the front there would be nothing to publish on the user's port.
      */
     private fun startMasterDnsProxy(config: MasterDnsConfigs.Config, slipnet: Boolean, key: String) {
         val host = CoreConfig.proxyBindHost(this)
         val port = CoreConfig.proxyListenPort(this)
-        val upstream = DnsProxyPlan.upstreamPort(slipnet)
         TunnelStatus.isProxyMode = true
         TunnelStatus.isNativeTunMode = false
         // Never a VPN session: a stale true here would arm the kill switch over a
         // device that never had a TUN, and the notification would claim routing.
         vpnModeActive.set(false)
         ConnectionLog.record(
-            "MasterDNS proxy: ${MasterDnsConfigs.engineLabel(config)} — publishing SOCKS on $host:$port " +
-                "from the engine's listener on 127.0.0.1:$upstream"
+            if (slipnet) {
+                "MasterDNS proxy: ${MasterDnsConfigs.engineLabel(config)} — publishing SOCKS on " +
+                    "$host:$port from the SlipNet bridge on 127.0.0.1:${SlipNetEngine.BRIDGE_PORT}"
+            } else {
+                "MasterDNS proxy: ${MasterDnsConfigs.engineLabel(config)} — the engine's own SOCKS5 " +
+                    "listener binds $host:$port (no front)"
+            }
         )
 
         sendStatus(
             STATUS_CONNECTING,
             Strings.tf("Starting the %s engine…", MasterDnsConfigs.engineLabel(config)),
             20
-        )
-        // Stated at connect, not only when a flow is refused: this proxy is TCP,
-        // and saying so up front is the difference between an honest proxy and a
-        // silent one that appears to break QUIC and calls.
-        ConnectionLog.record(
-            "MasterDNS proxy: this transport carries TCP over DNS — UDP ASSOCIATE is refused " +
-                "(QUIC/calls fall back to TCP)"
         )
         if (slipnet) {
             if (!SlipNetEngine.start(this, config)) {
@@ -3918,15 +3986,18 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             // after the engine is up, so it can never delay it.
             DnsDisplayScan.start(this, config)
         } else {
-            MasterDnsEngine.start(this, config, key)
+            // 3.4.75 (work 8): the engine binds the USER's port. There is no
+            // second listener, so there is no front to remove and nothing that
+            // can silently answer for the engine.
+            MasterDnsEngine.start(this, config, key, listenHost = host, listenPort = port)
         }
         publishProgress(50)
 
-        if (!ShardSocksFront.start(upstream, host, port)) {
+        if (slipnet && !ShardSocksFront.start(SlipNetEngine.BRIDGE_PORT, host, port)) {
             error("Could not publish the SOCKS proxy on $host:$port")
         }
         // Both the outbound-IP check and the watchdog read this: the published
-        // port is the session's SOCKS face in proxy mode, not the engine's.
+        // port is the session's SOCKS face in proxy mode.
         activeSocksPort = port
         socksListenerPortForWatchdog = port
         publishProgress(70)
@@ -3934,125 +4005,69 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // Reuses an existing string on purpose: this release adds no keys, so
         // the four-language tables and their count pins stay untouched.
         sendStatus(STATUS_CONNECTING, Strings.t("Verifying…"), 80)
-        if (!awaitSocksHandshake(host, port)) {
-            error("The SOCKS proxy on $host:$port did not answer")
+        // 3.4.75 (work 8): readiness is one TCP accept, 300 ms — not a full
+        // SOCKS5 greeting. The engine opened this listener only after its own
+        // session came up, so an accept proves as much as a handshake did, and
+        // the client's first bytes remain the real test once it connects.
+        if (!awaitTcpListener(host, port)) {
+            error("The SOCKS proxy on $host:$port did not accept a connection")
+        }
+        if (!slipnet && !MasterDnsHttpBridge.start(host, port)) {
+            // Part of this mode's promise: a client that was told 10887 exists
+            // must find it. A port that cannot be bound fails the connect.
+            error("Could not open the HTTP proxy on $host:${MasterDnsHttpBridge.PORT}")
         }
 
         currentVpnIp = ""
         connected.set(true)
+        // 3.4.75 (work 4): a session that came up resets the restart backoff to
+        // its floor — the doubling only ever measures consecutive failures.
+        dnsRestartDelayMs = 0L
         sendStatus(STATUS_CONNECTED, Strings.tf("MasterDNS connected via %s", config.domain))
         ConnectionLog.record(
-            "MasterDNS proxy: connected — SOCKS on $host:$port → " +
-                "${MasterDnsConfigs.engineLabel(config)} on $upstream"
+            "MasterDNS proxy: connected — SOCKS on $host:$port" +
+                if (slipnet) " (via the SlipNet bridge)" else " (the engine's own listener)"
         )
         repostNotification()
         startMasterDnsTrafficPolling()
         startWatchdog()
-        startResolverCacheRefresh(config, key)
-        // 3.4.74: WhiteDNS's app-side keepalive, on the engine's own listener
-        // (the front republishes to it). After Connected, never delaying it, and
-        // a failed probe is only ever a log line.
-        DnsKeepalive.start(upstream)
+        // 3.4.74: WhiteDNS's app-side keepalive, against the published listener.
+        // After Connected, never delaying it, and a failed probe is only a log.
+        DnsKeepalive.start(port)
     }
 
     /**
-     * Proves the published port speaks SOCKS5 before the UI says Connected.
+     * 3.4.75 (work 8): proves the published port is listening, and nothing more.
      *
-     * A bare TCP accept is not enough: a listener that accepts and then stalls
-     * (or answers HTTP) would show a green tunnel and fail every app. The probe
-     * sends the real greeting and needs the real reply — the same thing every
-     * client does as its first two bytes. Retried for a short budget because the
-     * front starts its accept loop on a fresh thread.
+     * This used to send a SOCKS5 greeting and require a SOCKS5 answer, on the
+     * theory that a front could accept and then stall. With no front, the
+     * listener IS the engine's own — and the engine opened it only after its
+     * MTU tests, its session handshake and its bind all succeeded, so an accept
+     * is already the strong signal. A full greeting adds a round-trip on a
+     * transport where every round-trip is the expensive part, and it is what
+     * made a working session wait.
+     *
+     * 300 ms per attempt, retried within [DNS_PROXY_READY_BUDGET_MS].
      */
-    private fun awaitSocksHandshake(host: String, port: Int): Boolean {
+    private fun awaitTcpListener(host: String, port: Int): Boolean {
+        val probeHost = if (host == "0.0.0.0" || host == "::" || host.isBlank()) "127.0.0.1" else host
         val deadline = SystemClock.elapsedRealtime() + DNS_PROXY_READY_BUDGET_MS
-        val greeting = DnsProxyPlan.greeting()
         while (SystemClock.elapsedRealtime() < deadline) {
             if (stopRequested.get() || userInitiatedStop.get()) return false
-            try {
+            val accepted = runCatching {
                 java.net.Socket().use { probe ->
-                    probe.connect(java.net.InetSocketAddress(host, port), SOCKS_READY_PROBE_MS)
-                    probe.soTimeout = SOCKS_READY_PROBE_MS
-                    probe.getOutputStream().write(greeting)
-                    probe.getOutputStream().flush()
-                    val input = probe.getInputStream()
-                    val reply = ByteArray(2)
-                    var read = 0
-                    while (read < reply.size) {
-                        val n = input.read(reply, read, reply.size - read)
-                        if (n < 0) break
-                        read += n
-                    }
-                    if (DnsProxyPlan.accepted(reply, read)) return true
+                    probe.connect(java.net.InetSocketAddress(probeHost, port), TCP_READY_PROBE_MS)
                 }
-            } catch (_: Exception) {
-                // Not up yet, or refused mid-handshake: sleep and retry.
-            }
+            }.isSuccess
+            if (accepted) return true
             try {
                 Thread.sleep(100)
             } catch (_: InterruptedException) {
                 return false
             }
         }
-        ConnectionLog.record("MasterDNS proxy: no SOCKS5 answer on $host:$port within ${DNS_PROXY_READY_BUDGET_MS}ms")
+        ConnectionLog.record("MasterDNS proxy: nothing accepted on $host:$port within ${DNS_PROXY_READY_BUDGET_MS}ms")
         return false
-    }
-
-    /** 3.4.61: true while the background resolver-cache refresh may keep going. */
-    @Volatile private var resolverRefreshAllowed = false
-
-    /**
-     * 3.4.61: keeps the Fast-start cache honest.
-     *
-     * Fast mode boots the engine from the proven-resolver log and skips its own
-     * MTU scan — which is exactly why that list can rot: the 3.4.60 field log
-     * showed nine of twelve cached resolvers dead while every reconnect kept
-     * trusting them. So after a Fast connect, the same engine runs once more
-     * with `--scan-only` over the config's FULL list ([EngineScanner]), and only
-     * its finished output replaces the cache. The running session is untouched:
-     * the scan works in its own tree and the swap happens on disk, where the
-     * next connect reads.
-     *
-     * Not started when Fast is off (the engine already full-scans on connect) or
-     * when the cache was not fresh (same reason).
-     */
-    private fun startResolverCacheRefresh(config: MasterDnsConfigs.Config, key: String) {
-        if (!config.fastMode) return
-        if (!MasterDnsEngine.hasFreshResolverCache(MasterDnsEngine.configRoot(this, config))) return
-        resolverRefreshAllowed = true
-        val list = config.resolvers.takeIf { it.isNotBlank() }
-            ?: MasterDnsResolvers.read(this, config.resolverSource)
-        val total = EngineScanner.resolverCount(list)
-        Thread({
-            if (!EngineScanner.tryAcquire()) {
-                ConnectionLog.record("Resolver cache refresh: a scan is already running — cache left as it is")
-                return@Thread
-            }
-            try {
-                ConnectionLog.record(
-                    "Resolver cache refresh: fast start used the cached list; re-probing all $total resolvers in the background"
-                )
-                val replaced = EngineScanner.refreshCache(
-                    this, config, key, list,
-                    onProgress = { /* The scan logs its own progress under
-                        EngineScanner.REFRESH_LOG_LABEL; a second line here
-                        would double every entry in the log ring. */ },
-                    cancelled = { !resolverRefreshAllowed },
-                )
-                when {
-                    !resolverRefreshAllowed ->
-                        ConnectionLog.record("Resolver cache refresh: stopped before finishing — the cache was left as it was")
-                    replaced ->
-                        ConnectionLog.record("Resolver cache refresh: cache replaced with this scan's proven resolvers")
-                    else ->
-                        ConnectionLog.record("Resolver cache refresh: scan did not complete — the cache was left as it was")
-                }
-            } catch (e: Exception) {
-                ConnectionLog.record("Resolver cache refresh failed: ${e.message} — the cache was left as it was")
-            } finally {
-                EngineScanner.release()
-            }
-        }, "resolver-cache-refresh").start()
     }
 
     /**
@@ -4075,6 +4090,19 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             try {
                 // 3.4.51: the SlipNet engines feed the same uid counters.
                 if (!MasterDnsEngine.isRunning && !SlipNetEngine.isRunning) return@scheduleAtFixedRate
+                // 3.4.75 (work 9): the engine reports its own tunnel totals once
+                // a second, so the numbers on screen are the tunnel's — not every
+                // byte this process sent, resolver probes included. Nothing is
+                // sampled here: the line itself is the 1 s beat, and it keeps
+                // arriving with the screen off.
+                val engine = MasterDnsStats.traffic()
+                if (engine != null) {
+                    updateTrafficNotification(engine.upTotal, engine.downTotal)
+                    return@scheduleAtFixedRate
+                }
+                // No stats yet (a session less than a second old) or a SlipNet
+                // session, which does not print them: the uid counter, sampled
+                // as before so a screen-off session costs what it always did.
                 if (!shouldSampleTraffic()) return@scheduleAtFixedRate
                 val tx = android.net.TrafficStats.getUidTxBytes(android.os.Process.myUid())
                 val rx = android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())
@@ -4366,9 +4394,17 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
     private fun startWatchdog() {
         watchdogTask?.cancel(false)
         reconnectAttempts = 0
+        watchdogTick = 0
         watchdogTask = ladderScheduler.scheduleWithFixedDelay({
             try {
                 if (stopRequested.get() || userInitiatedStop.get()) return@scheduleWithFixedDelay
+                // 3.4.75 (work 4): this scheduler now ticks every second for the
+                // DNS path. Everything else is checked on the same 30 s beat it
+                // always had — see WATCHDOG_SLOW_EVERY.
+                if (!currentProtocol.contains("MASTERDNS")) {
+                    watchdogTick++
+                    if (watchdogTick % WATCHDOG_SLOW_EVERY != 0) return@scheduleWithFixedDelay
+                }
                 // A slow aether connect (identity provisioning over a dead UDP
                 // path can take minutes) outlives waitForSocksReady's deadline
                 // with the listener still down. That is not a dead tunnel — it
@@ -4399,6 +4435,20 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 }
                 if (!connected.get()) return@scheduleWithFixedDelay
                 val dead = tunnelIsDead() ?: return@scheduleWithFixedDelay
+                // 3.4.75 (work 4): WhiteDNS's two rules for a DNS session.
+                //   VPN: the engine's or tun2proxy's death ENDS the session —
+                //        no reconnect loop behind the user's back.
+                //   Proxy: the listener is the product, so it is rebuilt, with a
+                //        delay that doubles from 2 s to 30 s; the first failure
+                //        that cannot be rebuilt at all ends the session.
+                if (currentProtocol.contains("MASTERDNS")) {
+                    if (proxyMode) {
+                        restartMasterDnsProxy(dead)
+                    } else {
+                        endMasterDnsSession(dead)
+                    }
+                    return@scheduleWithFixedDelay
+                }
                 // SHARD can usually be repaired without a disconnect: the pool has
                 // other nodes and the TUN, tun2socks and the front-end are all still
                 // healthy, so only the process behind the port needs replacing. This
@@ -4469,6 +4519,71 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // its own listener and sets the flag itself, so leaving it set here
         // would make a fresh session's watchdog announce a connect it never had.
         socksConnectPending.set(false)
+    }
+
+    /**
+     * 3.4.75 (work 4): end a DNS session whose data path died, without a
+     * reconnect.
+     *
+     * WhiteDNS has no auto-reconnect on this transport: the engine process IS
+     * the session, and a dead one means the user dials again. This is the same
+     * teardown the "auto reconnect is off" branch performs — status first, then
+     * the tunnel down, then the kill switch if it is armed, then the service —
+     * so a DNS drop leaves nothing behind to leak.
+     */
+    private fun endMasterDnsSession(reason: String) {
+        val armed = killSwitchArmed()
+        ConnectionLog.record("MasterDNS: $reason — session ended (no auto-reconnect on this transport)")
+        stopWatchdog()
+        connected.set(false)
+        sendStatus(STATUS_FAILED, reason)
+        stopTunnel(notify = false)
+        if (sealWithKillSwitch(armed)) {
+            sendStatus(STATUS_FAILED, Strings.t("Kill switch active — tunnel dropped"))
+            return
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    /**
+     * 3.4.75 (work 4): rebuild a proxy-mode DNS listener after it died.
+     *
+     * Proxy mode has no TUN and no kill switch: the listener is the whole
+     * product, so a dead engine is rebuilt instead of ending the session — with
+     * the delay doubling from [DNS_RESTART_MIN_MS] to [DNS_RESTART_MAX_MS] so a
+     * broken carrier cannot turn into a hot restart loop. The delay returns to
+     * its floor on the next successful connect (startMasterDnsProxy), and a
+     * restart that cannot come up fails the session through the ordinary start
+     * path, which is the "never started successfully" end of the rule.
+     */
+    private fun restartMasterDnsProxy(reason: String) {
+        if (dnsRestartArmed) return
+        val config = storedConfig ?: return
+        dnsRestartArmed = true
+        dnsRestartDelayMs = if (dnsRestartDelayMs < DNS_RESTART_MIN_MS) {
+            DNS_RESTART_MIN_MS
+        } else {
+            (dnsRestartDelayMs * 2).coerceAtMost(DNS_RESTART_MAX_MS)
+        }
+        val delay = dnsRestartDelayMs
+        ConnectionLog.record(
+            "MasterDNS proxy: $reason — restarting in ${delay / 1000}s " +
+                "(backoff ${DNS_RESTART_MIN_MS / 1000}s..${DNS_RESTART_MAX_MS / 1000}s)"
+        )
+        stopWatchdog()
+        connected.set(false)
+        stopTunnel(notify = false, teardownService = false)
+        ladderScheduler.schedule({
+            try {
+                if (userInitiatedStop.get()) return@schedule
+                startTunnel(config)
+            } catch (e: Exception) {
+                ConnectionLog.record("MasterDNS proxy restart failed: ${e.message}")
+            } finally {
+                dnsRestartArmed = false
+            }
+        }, delay, TimeUnit.MILLISECONDS)
     }
 
     /**
@@ -4693,6 +4808,12 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             if (!MasterDnsEngine.isRunning && !SlipNetEngine.isRunning) {
                 return "the DNS engine exited"
             }
+            // 3.4.75 (work 4): the tunnel engine is part of the data path now, so
+            // its death is the session's. The flag keeps SlipNet — still on Hev —
+            // out of a test that was never about it.
+            if (dnsTunnelIsTun2Proxy && !Tun2ProxyEngine.isRunning) {
+                return "the tun2proxy engine stopped"
+            }
             return null
         }
         // 3.4.59: a DNS transport in proxy mode has no core, no TUN and no
@@ -4703,7 +4824,12 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             if (!MasterDnsEngine.isRunning && !SlipNetEngine.isRunning) {
                 return "the DNS engine exited"
             }
-            if (!ShardSocksFront.isRunning) return "the SOCKS front-end stopped"
+            // 3.4.75 (work 8): the MasterDNS engines publish themselves — there
+            // is no front to check any more. SlipNet still needs one, and only
+            // while SlipNet is the running engine.
+            if (SlipNetEngine.isRunning && !ShardSocksFront.isRunning) {
+                return "the SOCKS front-end stopped"
+            }
             return null
         }
         // A core-backed SOCKS session (MASQUE/WireGuard/WoW in proxy mode) has no Go
@@ -6566,9 +6692,6 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         }
 
         if (currentProtocol.contains("MASTERDNS")) {
-            // 3.4.61: the cache refresh belongs to this session — stopping it
-            // first keeps it from swapping a cache under the next connect.
-            resolverRefreshAllowed = false
             // 3.4.59: in proxy mode the published front holds the user's port;
             // stopping it first means a reconnect can bind again immediately,
             // and the UDP relay threads die with it. Idempotent on the VPN path.
@@ -8373,9 +8496,16 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             ranges.add(1, "172.16.0.0/12")
         }
         val tunCidr = tun?.let { "${it.subnet}/${it.prefixLength}" }
+        val tunAddress = tun?.ipAddress
         var skipped = false
         ranges.forEach { cidr ->
-            if (cidr == tunCidr) {
+            // 3.4.75: an exact match was the only case that was kept on the
+            // tunnel. The DNS transport's interface is 172.19.0.1/30 — inside
+            // the 172.16.0.0/12 range below, but not equal to it — so the old
+            // test would have excluded the tunnel's own address and left a
+            // device with a VPN interface nothing could reach. Any range that
+            // CONTAINS the interface address is the same case, and is kept.
+            if (cidr == tunCidr || (tunAddress != null && cidrContains(cidr, tunAddress))) {
                 skipped = true
                 return@forEach
             }
@@ -8405,6 +8535,30 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
 
     /** "Bypass Iran" toggle. Profiled: a routing choice is per-profile settings. */
     private fun iranBypassEnabled(): Boolean = profiled().getBoolean(IRAN_BYPASS_PREF, false)
+
+    /**
+     * True when [address] falls inside [cidr] ("10.0.0.0/8").
+     *
+     * Bit-wise rather than string-wise: the question is only ever asked about
+     * the TUN's own address, and a wrong answer here silently cuts the tunnel
+     * out of its own routing table. A malformed CIDR answers false, which keeps
+     * the route exclusion (the conservative side).
+     */
+    private fun cidrContains(cidr: String, address: String): Boolean = runCatching {
+        val network = cidr.substringBefore('/')
+        val prefix = cidr.substringAfter('/', "0").toInt()
+        val net = java.net.InetAddress.getByName(network).address
+        val host = java.net.InetAddress.getByName(address).address
+        if (net.size != host.size || prefix !in 0..(net.size * 8)) return@runCatching false
+        val whole = prefix / 8
+        for (i in 0 until whole) {
+            if (net[i] != host[i]) return@runCatching false
+        }
+        val rest = prefix % 8
+        if (rest == 0) return@runCatching true
+        val mask = (0xFF shl (8 - rest)) and 0xFF
+        (net[whole].toInt() and mask) == (host[whole].toInt() and mask)
+    }.getOrDefault(false)
 
     /**
      * "Bypass Iran" — send Iranian destinations around the tunnel entirely.
