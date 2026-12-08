@@ -1272,6 +1272,14 @@ object Strings {
         "Enter the server's 64-character hex public key" to Triple("Enter the server's 64-character hex public key", "کلید عمومی ۶۴ کاراکتری هگز سرور را وارد کن", "请输入服务器的 64 位十六进制公钥"),
         "SSH username is required" to Triple("SSH username is required", "نام کاربری SSH لازم است", "必须填写 SSH 用户名"),
         "\"%s\" is not an IP address" to Triple("\"%s\" is not an IP address", "آدرس IP نامعتبر است: %s", "\"%s\" 不是 IP 地址"),
+        // ── MASQUE SNI (3.4.67) ───────────────────────────────────────────
+        "MASQUE SNI" to Triple("MASQUE SNI", "MASQUE SNI", "MASQUE SNI"),
+        "The TLS name MASQUE sends in its ClientHello. Filtering blocks some of them — test one before you connect." to Triple("The TLS name MASQUE sends in its ClientHello. Filtering blocks some of them — test one before you connect.", "نامی که MASQUE در ClientHello می‌فرستد. فیلترینگ بعضی از این نام‌ها را می‌بندد؛ قبل از اتصال یکی را تست کن.", "MASQUE 在 ClientHello 中发送的 TLS 名称。部分名称会被封锁，连接前请先测试。"),
+        "Current" to Triple("Current", "فعلی", "当前"),
+        "Custom SNI" to Triple("Custom SNI", "SNI دلخواه", "自定义 SNI"),
+        "Healthy" to Triple("Healthy", "سالم", "可用"),
+        "Blocked" to Triple("Blocked", "مسدود", "已封锁"),
+        "Invalid domain name" to Triple("Invalid domain name", "نام دامنه نامعتبر است", "域名无效"),
     )
 
     /** Translate [key] into the active language, falling back to English. */

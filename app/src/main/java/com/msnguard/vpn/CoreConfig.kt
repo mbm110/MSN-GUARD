@@ -229,6 +229,117 @@ object CoreConfig {
     // use in env() and WG_PORTS falls back to the engine built-ins.
     const val PTECH_WG_PORTS = "2408,500,1701,4500"
 
+    // ── MASQUE SNI (3.4.67) ───────────────────────────────────────────────
+    // The TLS name a MASQUE handshake puts in its ClientHello. Only the name
+    // changes: the HTTP :authority of the CONNECT request stays
+    // cloudflareaccess.com (the engine's own contract, quic.rs).
+    //
+    // It is a per-connect value, so it rides the env map — no engine change and
+    // no new engine flag. `www.cloudflare.com`, what every build before this
+    // one sent, is blocked for masque-h2 on Iranian carriers, which is why the
+    // shipped default is the name that answered there.
+    const val MASQUE_SNI_PREF = "masque_sni"
+    const val MASQUE_SNI_DEFAULT = "chatgpt.com"
+
+    /**
+     * The preset TLS names, in the order the Warp Setting page shows them.
+     *
+     * The first entry is [MASQUE_SNI_DEFAULT]. Duplicates were dropped when the
+     * list was drawn up, so every name here is unique and every one is a domain
+     * — the page can render them without re-validating.
+     *
+     * `www.cloudflare.com` is deliberately absent: it is the blocked one. It
+     * stays reachable through the custom field, one tap away.
+     */
+    val MASQUE_SNI_PRESETS: List<String> = listOf(
+        "chatgpt.com",
+        "www.chatgpt.com",
+        "chat.openai.com",
+        "ws.chatgpt.com",
+        "android.chat.openai.com",
+        "tcr9i.chat.openai.com",
+        "chess.com",
+        "cloudflareinsights.com",
+        "grok.com",
+        "elsevier.com",
+        "qaraati.ir",
+        "iranva.ir",
+        "app.hubspot.com",
+        "masterwow.ir",
+        "ilovepdf.com",
+        "tgju.org",
+        "hcaptcha.com",
+        "github.com",
+        "sciencedirect.com",
+        "researchgate.net",
+        "hyundai.com",
+        "verizon.com",
+        "scopus.com",
+        "sourceforge.net",
+        "speedtest.net",
+        "npmjs.com",
+        "tandfonline.com",
+        "speedtest.org",
+        "yahoo.com",
+    )
+
+    /**
+     * [raw] as the TLS name a MASQUE handshake may send, or null when it is not
+     * one.
+     *
+     * Mirrors the engine's own `masque_sni_of` (core/aether/src/quic.rs) step
+     * for step, because anything this lets through is handed to the core
+     * verbatim and a value the core refuses fails the whole connect instead of
+     * showing a settings error: trim, drop ONE trailing dot, then reject a name
+     * that is empty, still ends in a dot, parses as an IP, or is not a domain by
+     * `valid_domain` — labels of 1..63 ASCII letters/digits/`-`/`_`, 253 bytes
+     * in all.
+     */
+    fun masqueSniOf(raw: String): String? {
+        val value = raw.trim()
+        if (value.isEmpty()) return null
+        val name = value.removeSuffix(".")
+        if (name.endsWith('.') || isIpLiteral(name) || !isDomainName(name)) return null
+        return name
+    }
+
+    /**
+     * Four dot-separated numbers.
+     *
+     * `valid_domain` cannot tell `1.2.3.4` from a domain — it is four valid
+     * labels — so the engine checks `parse::<IpAddr>` first and so must we,
+     * or an address would reach the ClientHello. IPv6 needs no branch: its
+     * colons already fail the label check.
+     */
+    private fun isIpLiteral(value: String): Boolean {
+        val parts = value.split('.')
+        return parts.size == 4 && parts.all { part ->
+            part.isNotEmpty() && part.length <= 3 && part.all { it in '0'..'9' }
+        }
+    }
+
+    /** The engine's `valid_domain`, spelled out: ASCII letters/digits/`-`/`_`. */
+    private fun isDomainName(value: String): Boolean {
+        if (value.isEmpty() || value.length > 253) return false
+        return value.split('.').all { label ->
+            label.isNotEmpty() && label.length <= 63 && label.all { char ->
+                char in 'a'..'z' || char in 'A'..'Z' || char in '0'..'9' || char == '-' || char == '_'
+            }
+        }
+    }
+
+    /**
+     * The TLS name to send right now: the stored one when the engine would
+     * accept it, else [MASQUE_SNI_DEFAULT].
+     *
+     * Never returns an invalid name — a stored value can go stale (older build,
+     * synced prefs, hand-edited file) and the fallback is silent on purpose: the
+     * user's next connect must work, not fail on a settings value.
+     */
+    fun masqueSni(context: Context): String =
+        masqueSniOf(context.profiled().getString(MASQUE_SNI_PREF, MASQUE_SNI_DEFAULT).orEmpty())
+            ?: MASQUE_SNI_DEFAULT
+
     fun warpTransportOf(protocol: String): WarpTransport? = when (protocol.trim().lowercase()) {
         "masque", "mim" -> WarpTransport.MASQUE
         "wireguard", "wg" -> WarpTransport.WIREGUARD
@@ -702,8 +813,13 @@ object CoreConfig {
         // MASQUE handshakes (H2 + H3). PattNG 512726 changed default from
         // consumer-masque.cloudflareclient.com to www.cloudflare.com; set explicitly, only for
         // masque/mim — and for gool over MASQUE, whose outer hop is the same H2 handshake.
+        //
+        // 3.4.67: the name comes from the user's Warp Setting pick, validated the
+        // way the engine validates it; an unusable stored value falls back to
+        // the default instead of failing the connect. One name covers all three
+        // MASQUE-shaped carries — they all run this handshake.
         if (isMasqueForEnv) {
-            out["AETHER_MASQUE_SNI"] = "www.cloudflare.com"
+            out["AETHER_MASQUE_SNI"] = masqueSniOf(text(MASQUE_SNI_PREF, MASQUE_SNI_DEFAULT)) ?: MASQUE_SNI_DEFAULT
         }
 
         // Traffic counters for the WARP path: socks.rs add_up/add_down is

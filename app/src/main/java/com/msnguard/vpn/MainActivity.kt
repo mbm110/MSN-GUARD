@@ -12509,6 +12509,11 @@ class MainActivity : Activity() {
             })
         }
         content.addView(rail, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10); bottomMargin = dp(14) })
+        // 3.4.67: the MASQUE SNI box lives on the two MASQUE rails only. It is
+        // declared here, above refreshRail, because a local function may not
+        // reference one declared below it — and the rail's repaint is the single
+        // place that knows which transport is on screen.
+        var masqueSniBox: LinearLayout? = null
         fun refreshRail() {
             for (i in chipViews.indices) {
                 val proto = chipProtos[i]
@@ -12522,6 +12527,9 @@ class MainActivity : Activity() {
                     chip.setTextColor(MUTED)
                 }
             }
+            // MASQUE and MiM are the two rails that run this TLS handshake; WoW
+            // and WireGuard have no name to choose.
+            masqueSniBox?.visibility = if (railSelected == "masque" || railSelected == "mim") View.VISIBLE else View.GONE
         }
         refreshRail()
 
@@ -12770,6 +12778,161 @@ class MainActivity : Activity() {
         scannerBox.addView(label(Strings.t("Revert: switch back to Normal — no CIDR override is sent, the engine scans its own prefixes + Scan Mode IP version."), 10f, MUTED))
         content.addView(scannerBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
         refreshScannerRow()
+
+        // ── Box 1c: MASQUE SNI — Warp Setting only (3.4.67)
+        // Which TLS name the MASQUE ClientHello carries. The engine reads it from
+        // AETHER_MASQUE_SNI on every connect (CoreConfig.env), so picking here IS
+        // the mechanism: no engine change, no restart, no extra transport.
+        //
+        // The list wraps instead of scrolling: 29 names of very different widths
+        // have to be readable at a glance, and a horizontal strip would hide all
+        // but the first two. Every pill carries its own Test, because which name
+        // survives filtering is a property of the NAME, not of the transport — on
+        // one carrier chatgpt.com answers and www.cloudflare.com does not.
+        val masqueSniPills = ArrayList<Pair<String, LinearLayout>>()
+        var masqueSniSelected = CoreConfig.masqueSni(this@MainActivity)
+        var masqueSniTesting = false
+        lateinit var masqueSniCustomPill: LinearLayout
+        lateinit var masqueSniCurrentLine: TextView
+        /** Repaints every pill against [masqueSniSelected]; the custom pill appears only off-list. */
+        fun paintMasqueSni() {
+            fun dress(pill: LinearLayout, name: String) {
+                val selected = name == masqueSniSelected
+                pill.background = if (selected) roundedBackground(selectedSurface, 14, palette.violet)
+                else roundedBackground(SURFACE, 14, DIVIDER)
+                (pill.getChildAt(0) as? TextView)?.apply {
+                    text = name
+                    setTextColor(if (selected) palette.violet else MUTED)
+                }
+            }
+            for ((name, pill) in masqueSniPills) dress(pill, name)
+            val offList = masqueSniPills.none { it.first == masqueSniSelected }
+            masqueSniCustomPill.visibility = if (offList) View.VISIBLE else View.GONE
+            if (offList) {
+                dress(masqueSniCustomPill, masqueSniSelected)
+                // The custom pill tests whatever is selected — it has no fixed name.
+                (masqueSniCustomPill.getChildAt(0) as? TextView)?.text = masqueSniSelected
+            }
+            masqueSniCurrentLine.text = Strings.t("Current") + ": " + masqueSniSelected
+        }
+        fun selectMasqueSni(name: String) {
+            preferences().edit().putString(CoreConfig.MASQUE_SNI_PREF, name).commit()
+            masqueSniSelected = name
+            ConnectionLog.record("Warp Setting: MASQUE SNI → $name")
+            paintMasqueSni()
+        }
+        /**
+         * One pill: [name] · its verdict · Test.
+         *
+         * The Test button is a child of the pill, so a tap on it never falls
+         * through to the pill's own select handler.
+         */
+        fun masqueSniPill(nameOf: () -> String): LinearLayout {
+            val domain = label("", 10.5f, MUTED, TypefaceStyle.MEDIUM)
+            val status = label("", 11f, MUTED)
+            val test = label(Strings.t("Test"), 9.5f, MUTED, TypefaceStyle.MEDIUM).apply {
+                setPadding(dp(7), dp(3), dp(7), dp(3))
+                background = roundedBackground(SURFACE_VARIANT, 9, DIVIDER)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    val name = nameOf()
+                    // A probe inside a live tunnel measures the tunnel, not the
+                    // filter, so it would call a blocked name healthy. The page
+                    // already asks the same way for the scanner row.
+                    if (TunnelStatus.isActive()) {
+                        toastShort(Strings.t("Disconnect first to change"))
+                        return@setOnClickListener
+                    }
+                    if (masqueSniTesting) return@setOnClickListener
+                    masqueSniTesting = true
+                    status.setTextColor(MUTED)
+                    status.text = "\u2026"
+                    Thread {
+                        val outcome = MasqueSniProbe.probe(MasqueSniProbe.target(filesDir), name)
+                        ConnectionLog.record(
+                            "MASQUE SNI: $name " + (if (outcome.healthy) "healthy" else "blocked") +
+                                " (${outcome.millis} ms) — ${outcome.detail}"
+                        )
+                        runOnUiThread {
+                            masqueSniTesting = false
+                            status.text = if (outcome.healthy) "\u2713" else "\u2717"
+                            status.setTextColor(if (outcome.healthy) connected else 0xFFFF5F56.toInt())
+                        }
+                    }.start()
+                }
+            }
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(8), dp(8), dp(8))
+                background = roundedBackground(SURFACE, 14, DIVIDER)
+                isClickable = true
+                isFocusable = true
+                addView(domain)
+                addView(status, LinearLayout.LayoutParams(dp(14), ViewGroup.LayoutParams.WRAP_CONTENT))
+                addView(test, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+                setOnClickListener { selectMasqueSni(nameOf()) }
+            }
+        }
+        val masqueSniWrap = WrapLayout(this).apply { horizontalGap = dp(6); verticalGap = dp(6) }
+        for (name in CoreConfig.MASQUE_SNI_PRESETS) {
+            val pill = masqueSniPill { name }
+            masqueSniPills.add(name to pill)
+            masqueSniWrap.addView(pill)
+        }
+        masqueSniCustomPill = masqueSniPill { masqueSniSelected }
+        masqueSniCustomPill.visibility = View.GONE
+        masqueSniWrap.addView(masqueSniCustomPill)
+        masqueSniCurrentLine = label("", 11f, MUTED)
+
+        val sniBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+        }
+        sniBox.addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(TextView(this@MainActivity).apply { text = "\u25CF"; textSize = 7f; setTextColor(0xFFFF5F56.toInt()); setPadding(0, 0, dp(4), 0) })
+                addView(TextView(this@MainActivity).apply { text = "\u25CF"; textSize = 7f; setTextColor(0xFF27C93F.toInt()); setPadding(0, 0, dp(4), 0) })
+                addView(TextView(this@MainActivity).apply { text = "\u25CF"; textSize = 7f; setTextColor(0xFFFFBD2E.toInt()) })
+            })
+            addView(label("\u25B8 " + Strings.t("MASQUE SNI"), 11f, primary, TypefaceStyle.MEDIUM).apply { setPadding(dp(10), 0, 0, 0); letterSpacing = 0.06f })
+        })
+        sniBox.addView(label(Strings.t("The TLS name MASQUE sends in its ClientHello. Filtering blocks some of them — test one before you connect."), 11.5f, MUTED), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(12) })
+        sniBox.addView(masqueSniWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        sniBox.addView(masqueSniCurrentLine, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+        val masqueSniField = settingsField(value = "", hintText = "example.com")
+        val masqueSniCustomLabel = label(Strings.t("Custom SNI"), 10f, MUTED)
+        sniBox.addView(masqueSniCustomLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+        sniBox.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(masqueSniField, LinearLayout.LayoutParams(0, dp(46), 1f))
+            addView(
+                createSettingsButton(Strings.t("Apply")) {
+                    val typed = masqueSniField.text.toString()
+                    val valid = CoreConfig.masqueSniOf(typed)
+                    if (valid == null) {
+                        // The engine's own rule: an address, an empty box or a
+                        // name it would refuse. Keep the previous pick.
+                        toastShort(Strings.t("Invalid domain name"))
+                        return@createSettingsButton
+                    }
+                    masqueSniField.setText("")
+                    masqueSniField.clearFocus()
+                    selectMasqueSni(valid)
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(46)).apply { marginStart = dp(8) },
+            )
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        content.addView(sniBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
+        masqueSniBox = sniBox
+        paintMasqueSni()
+        sniBox.visibility = if (railSelected == "masque" || railSelected == "mim") View.VISIBLE else View.GONE
+
 
         // ── Box 2: Identity Vault — 2x2 grid + method row + START + terminal
         val vaultBox = LinearLayout(this).apply {

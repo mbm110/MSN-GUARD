@@ -1161,6 +1161,14 @@ internal object RussianStrings {
         "Enter the server's 64-character hex public key" to "Введите 64-символьный hex-ключ сервера",
         "SSH username is required" to "Требуется имя пользователя SSH",
         "\"%s\" is not an IP address" to "\"%s\" не является IP-адресом",
+        // ── MASQUE SNI (3.4.67) ───────────────────────────────────────────
+        "MASQUE SNI" to "MASQUE SNI",
+        "The TLS name MASQUE sends in its ClientHello. Filtering blocks some of them — test one before you connect." to "Имя TLS, которое MASQUE отправляет в ClientHello. Часть имён блокируется — проверьте перед подключением.",
+        "Current" to "Текущий",
+        "Custom SNI" to "Свой SNI",
+        "Healthy" to "Доступен",
+        "Blocked" to "Заблокирован",
+        "Invalid domain name" to "Недопустимое доменное имя",
     )
 
     fun t(english: String): String = table[english]?.ifBlank { english } ?: english
