@@ -576,6 +576,17 @@ object SlipNetResolverScan {
         val probed = java.util.concurrent.atomic.AtomicInteger(0)
         val aliveCount = java.util.concurrent.atomic.AtomicInteger(0)
         val healthyCount = java.util.concurrent.atomic.AtomicInteger(0)
+        // 3.4.84: every counter update AND its onProgress emission happen under
+        // this one lock.
+        //
+        // Without it the two are independent reads: the probe that makes
+        // `probed` reach the total can be the FIRST of its batch to increment
+        // `aliveCount`, so a listener may never see (probed=2, alive=2) — the
+        // numbers on screen then contradict each other and
+        // SlipNetResolverScanTest.progress_reports_probed_alive_and_healthy
+        // fails on a coin flip. The same race in phase 2 lets the last callback
+        // carry healthy=1 while the scan finished with 2.
+        val progressLock = Any()
         // Insertion-ordered under one lock, so the output keeps probe order.
         val alive = java.util.Collections.synchronizedList(ArrayList<Target>())
         val healthy = java.util.Collections.synchronizedList(ArrayList<String>())
@@ -597,14 +608,19 @@ object SlipNetResolverScan {
                 pool.submit {
                     if (cancelled()) return@submit
                     val live = isAlive(transportOf(target), domain, random)
-                    if (!live) scanned.add(target.token)
-                    val p = probed.incrementAndGet()
-                    val a = if (live) aliveCount.incrementAndGet() else aliveCount.get()
-                    if (live) alive.add(target)
-                    onProgress(Progress(p, total, scanned.size, a, healthyCount.get()))
-                    if (p % PROGRESS_LOG_EVERY == 0) {
+                    val snapshot = synchronized(progressLock) {
+                        if (!live) scanned.add(target.token)
+                        val p = probed.incrementAndGet()
+                        val a = if (live) aliveCount.incrementAndGet() else aliveCount.get()
+                        if (live) alive.add(target)
+                        val progress = Progress(p, total, scanned.size, a, healthyCount.get())
+                        onProgress(progress)
+                        progress
+                    }
+                    if (snapshot.probed % PROGRESS_LOG_EVERY == 0) {
                         ConnectionLog.record(
-                            "$logLabel: $p / $total probed, $a alive, ${healthyCount.get()} healthy so far"
+                            "$logLabel: ${snapshot.probed} / $total probed, ${snapshot.alive} alive, " +
+                                "${snapshot.healthy} healthy so far"
                         )
                     }
                 }
@@ -625,24 +641,30 @@ object SlipNetResolverScan {
                 pool.submit {
                     if (cancelled()) return@submit
                     val checks = tunnelChecks(transportOf(target), domain, querySize, random)
-                    scanned.add(target.token)
-                    if (checks.isCompatible) {
-                        healthy.add(target.token)
-                        healthyCount.incrementAndGet()
-                    }
-                    // The final-verdict count keeps climbing here, and the
-                    // alive count falls by the same step: a resolver leaves
-                    // the alive set exactly when it takes its verdict.
-                    val finished = phase2Finished.incrementAndGet()
-                    onProgress(
-                        Progress(
-                            probed = total,
-                            total = total,
-                            settled = scanned.size,
-                            alive = (aliveCount.get() - finished).coerceAtLeast(0),
-                            healthy = healthyCount.get(),
+                    // 3.4.84: the verdict, its counters and the emission are one
+                    // step under the shared lock (see progressLock), so the last
+                    // callback always carries the scan's final healthy count and
+                    // the alive figure never disagrees with the settled one.
+                    synchronized(progressLock) {
+                        scanned.add(target.token)
+                        if (checks.isCompatible) {
+                            healthy.add(target.token)
+                            healthyCount.incrementAndGet()
+                        }
+                        // The final-verdict count keeps climbing here, and the
+                        // alive count falls by the same step: a resolver leaves
+                        // the alive set exactly when it takes its verdict.
+                        val finished = phase2Finished.incrementAndGet()
+                        onProgress(
+                            Progress(
+                                probed = total,
+                                total = total,
+                                settled = scanned.size,
+                                alive = (aliveCount.get() - finished).coerceAtLeast(0),
+                                healthy = healthyCount.get(),
+                            )
                         )
-                    )
+                    }
                 }
             }
         }

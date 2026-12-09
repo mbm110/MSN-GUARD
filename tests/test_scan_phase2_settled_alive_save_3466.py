@@ -104,7 +104,11 @@ class Item1FinalVerdicts(unittest.TestCase):
     def test_phase_one_reports_what_it_has_settled(self):
         # Dead candidates settle where they are rejected; the alive ones do not
         # settle until phase 2 has run them.
-        self.assertTrue("onProgress(Progress(p, total, scanned.size, a, healthyCount.get()))" in SCAN, "")
+        # 3.4.84: the report is built inside the progress lock and emitted from
+        # that one snapshot, so the numbers it carries cannot disagree with each
+        # other (see tests/test_scan_progress_race_3484.py).
+        self.assertTrue("val progress = Progress(p, total, scanned.size, a, healthyCount.get())" in SCAN, "")
+        self.assertTrue("onProgress(progress)" in SCAN, "")
 
     def test_phase_two_reports_the_same_list_not_the_total(self):
         # The whole bug: phase 2 used to send `Progress(total, total, ...)`.

@@ -390,7 +390,8 @@ class Item4SameForBoth(unittest.TestCase):
 
     def test_slipnet_logs_start_progress_and_reason(self):
         self.assertIn('"$logLabel: started — SlipNet two-phase scan, domain $domain, $total resolvers"', SLIPNET_SCAN)
-        self.assertIn("p % PROGRESS_LOG_EVERY == 0", code_only(SLIPNET_SCAN))
+        # 3.4.84: the log line reads the same snapshot the progress did.
+        self.assertIn("snapshot.probed % PROGRESS_LOG_EVERY == 0", code_only(SLIPNET_SCAN))
         self.assertIn('const val LOG_LABEL = "SlipNet resolver scan"', SLIPNET)
         self.assertIn('"$logLabel: complete — $total probed, ${aliveCount.get()} alive, ${healthy.size} healthy"', SLIPNET_SCAN)
         self.assertIn('"$logLabel: stopped — cancelled (', SLIPNET_SCAN)
@@ -402,7 +403,11 @@ class Item4SameForBoth(unittest.TestCase):
     def test_the_slipnet_scan_marks_a_candidate_scanned_only_with_a_final_verdict(self):
         # Dead in phase 1, or run through phase 2 — never merely alive.
         self.assertIn("if (!live) scanned.add(target.token)", code_only(SLIPNET_SCAN))
-        self.assertIn("scanned.add(target.token)\n                    if (checks.isCompatible) {", code_only(SLIPNET_SCAN))
+        # 3.4.84: the verdict and the counters share one lock, so the sequence
+        # is now inside synchronized(progressLock) — same rule, one indent deeper.
+        self.assertIn("synchronized(progressLock) {", code_only(SLIPNET_SCAN))
+        self.assertIn("scanned.add(target.token)", code_only(SLIPNET_SCAN))
+        self.assertIn("if (checks.isCompatible) {", code_only(SLIPNET_SCAN))
 
 
 class Version(unittest.TestCase):
