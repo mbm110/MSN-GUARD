@@ -1582,6 +1582,39 @@ class MainActivity : Activity() {
         // up and its own local SOCKS listener accepts TCP. The HTTP probe stays
         // a latency figure and a status label; it cannot end the session.
         if (isDnsSession()) {
+            // ==== 3.4.85: a proxy-mode DNS session has no listener to poll ====
+            //
+            // The 3.4.84 field log (18:04:04) shows the session fully up — the
+            // s0 listener bound on loopback, the HTTP proxy chained to it, and
+            // `MasterDNS proxy: connected — s0 on <port> (the engine's own
+            // listener)` — and the dial still sat on Verifying at 80% forever.
+            // (The log's concrete ports are left out on purpose: the DNS page
+            // contracts forbid a UI literal for the HTTP proxy port.)
+            //
+            // The gate was asking the wrong port. [dnsSocksPort] answers with the
+            // engine's own constant (MasterDNS/StormDNS 10886, SlipNet's bridge)
+            // because in TUN mode that is where the engine listens. In proxy mode
+            // the engine takes the port the user chose (10808 by default), and
+            // the service's `startMasterDnsProxy` already proved it BEFORE it
+            // broadcast CONNECTED: `awaitTcpListener` refuses to return until
+            // something accepts TCP there, with a 10 s ceiling. Polling 10886
+            // here can only ever time out.
+            //
+            // VPN-mode DNS keeps its gate exactly as it was: there the engine
+            // really does listen on its own port, the service's probe is skipped
+            // (`Probe: skipped for MASTERDNS — proxy mode, nothing is tunneled to
+            // test`), and this listener check is the one that proves the session.
+            // MAIN's own transports above and below are untouched.
+            if (TunnelStatus.isProxyMode) {
+                ConnectionLog.record(
+                    "Verification skipped — DNS in SOCKS proxy mode: the service " +
+                        "already proved its s0 listener before CONNECTED"
+                )
+                showVerifying()
+                showConnected()
+                verifyInFlight = false
+                return
+            }
             verifyDnsListener(request)
             return
         }
@@ -2716,7 +2749,7 @@ class MainActivity : Activity() {
                 isHintEnabled = false
                 boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                 setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-                boxStrokeColor = DIVIDER
+                boxStrokeColor = frameStroke(DIVIDER)
             }
 
         // Lock Password — mandatory; the eye is the TextInputLayout's own toggle.
@@ -3530,7 +3563,7 @@ class MainActivity : Activity() {
                 isHintEnabled = false
                 boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                 setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-                boxStrokeColor = DIVIDER
+                boxStrokeColor = frameStroke(DIVIDER)
             }
 
         /**
@@ -4598,7 +4631,7 @@ class MainActivity : Activity() {
                 isHintEnabled = false
                 boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                 setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-                boxStrokeColor = DIVIDER
+                boxStrokeColor = frameStroke(DIVIDER)
             }
         fun numberInput(key: String, title: String, value: Int): LinearLayout {
             val range = cottenNumberRanges[key]
@@ -5024,7 +5057,7 @@ class MainActivity : Activity() {
                 isHintEnabled = false
                 boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                 setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-                boxStrokeColor = dnsStroke
+                boxStrokeColor = frameStroke(dnsStroke)
             }
 
         /** Free-text field; [onChange] sees every keystroke. */
@@ -5962,7 +5995,7 @@ class MainActivity : Activity() {
             isHintEnabled = false
             boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
             setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-            boxStrokeColor = dnsPageStroke
+            boxStrokeColor = frameStroke(dnsPageStroke)
             endIconMode = com.google.android.material.textfield.TextInputLayout.END_ICON_DROPDOWN_MENU
             setEndIconTintList(android.content.res.ColorStateList.valueOf(dnsPageMuted))
         }
@@ -6146,7 +6179,7 @@ class MainActivity : Activity() {
                     isHintEnabled = false
                     boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                     setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-                    boxStrokeColor = DIVIDER
+                    boxStrokeColor = frameStroke(DIVIDER)
                 }
                 // The switch alone: dnsSwitch() scales the whole view around its
                 // centre, so a label carried beside it inside the row is what
@@ -6201,7 +6234,7 @@ class MainActivity : Activity() {
                         isHintEnabled = false
                         boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                         setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-                        boxStrokeColor = DIVIDER
+                        boxStrokeColor = frameStroke(DIVIDER)
                     }
                     val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
                         setText(value)
@@ -8546,22 +8579,6 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(10) })
-
-            // 3.4.61: the id the Export dialog has always told the user to find
-            // "in Settings" — and that nothing in Settings ever showed. It is
-            // SlipNetLock.deviceId() and nothing else: the same value the device
-            // lock compares against, so what is copied here is exactly what a
-            // profile bound to this phone will accept.
-            val deviceId = SlipNetLock.deviceId(this)
-            body.addView(navRow(Strings.t("Device ID"), deviceId.ifBlank { "—" }) {
-                if (deviceId.isBlank()) return@navRow
-                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("Device ID", deviceId))
-                toastShort(Strings.t("Copied to clipboard"))
-            }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(6) })
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -8735,6 +8752,7 @@ class MainActivity : Activity() {
                 Strings.t("Share over LAN"),
                 lanSharingSubtitle(),
                 lanSharingEnabled() && lanSharingCapable(),
+                frameAccent = frameAccent(),
             ) { on ->
                 preferences().edit().putBoolean(CoreConfig.LAN_SHARING_PREF, on).apply()
                 ConnectionLog.record(
@@ -8854,6 +8872,7 @@ class MainActivity : Activity() {
                 // greyed, so it read as "off". Displaying the effective value makes the
                 // two agree.
                 chainArmed(Protocol.PSIPHON) && selectedProtocol == Protocol.PSIPHON,
+                frameAccent = frameAccent(),
             ) { armed ->
                 setChainArmed(armed, Protocol.PSIPHON)
                 renderChainCard()
@@ -8943,6 +8962,7 @@ class MainActivity : Activity() {
                 // two states — show the stored one and grey availability
                 // instead, which names the real reason.
                 chainArmed(Protocol.TOR),
+                frameAccent = frameAccent(),
             ) { armed ->
                 setChainArmed(armed, Protocol.TOR)
                 renderChainCard()
@@ -9210,6 +9230,7 @@ class MainActivity : Activity() {
                 Strings.t("Smart Split"),
                 SmartSplit.summary(this),
                 SmartSplit.enabled(this),
+                frameAccent = frameAccent(),
             ) { on ->
                 setSmartSplitEnabled(on)
                 smartSplitRow?.setSubtitle(SmartSplit.summary(this))
@@ -9292,6 +9313,22 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(10) })
             body.addView(navRow(Strings.t("Source on GitHub"), iconRes = R.drawable.ic_github) {
                 openLink("https://github.com/mbm110/MSN-GUARD")
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) })
+            // 3.4.85: moved here from PROFILE. It is the id the Export dialog has
+            // always told the user to find "in Settings", and the row is the only
+            // place it is shown: SlipNetLock.deviceId() and nothing else — the same
+            // value the device lock compares against, so what is copied here is
+            // exactly what a profile bound to this phone will accept. Nothing else
+            // about the row changed; only the section it lives in.
+            val deviceId = SlipNetLock.deviceId(this)
+            body.addView(navRow(Strings.t("Device ID"), deviceId.ifBlank { "—" }) {
+                if (deviceId.isBlank()) return@navRow
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Device ID", deviceId))
+                toastShort(Strings.t("Copied to clipboard"))
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -10480,7 +10517,7 @@ class MainActivity : Activity() {
             setLines(4)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             setPadding(dp(18), dp(12), dp(18), dp(12))
-            background = roundedBackground(SURFACE_VARIANT, 16, SURFACE_VARIANT)
+            background = roundedBackground(SURFACE_VARIANT, 16, frameStroke(SURFACE_VARIANT))
         }
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -11743,7 +11780,7 @@ class MainActivity : Activity() {
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT
             setPadding(dp(18), 0, dp(18), 0)
-            background = roundedBackground(SURFACE_VARIANT, 16, SURFACE_VARIANT)
+            background = roundedBackground(SURFACE_VARIANT, 16, frameStroke(SURFACE_VARIANT))
         }
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -11812,7 +11849,7 @@ class MainActivity : Activity() {
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT
             setPadding(dp(18), 0, dp(18), 0)
-            background = roundedBackground(SURFACE_VARIANT, 16, SURFACE_VARIANT)
+            background = roundedBackground(SURFACE_VARIANT, 16, frameStroke(SURFACE_VARIANT))
         }
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -11882,7 +11919,7 @@ class MainActivity : Activity() {
         setSingleLine(!multiline)
         gravity = if (multiline) Gravity.TOP else Gravity.CENTER_VERTICAL
         setPadding(dp(18), if (multiline) dp(14) else 0, dp(18), if (multiline) dp(14) else 0)
-        background = roundedBackground(SURFACE_VARIANT, 16, SURFACE_VARIANT)
+        background = roundedBackground(SURFACE_VARIANT, 16, frameStroke(SURFACE_VARIANT))
     }
 
     private fun showTextSettingsSheet(
@@ -12421,7 +12458,7 @@ class MainActivity : Activity() {
                 resources.displayMetrics.density,
                 SURFACE_VARIANT,
                 18,
-                stroke = DIVIDER,
+                stroke = frameStroke(DIVIDER),
             )
             addView(OrbitSectionHeader(this@MainActivity, palette, title))
             addView(value, LinearLayout.LayoutParams(
@@ -12609,7 +12646,7 @@ class MainActivity : Activity() {
 
         val coffeeCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = frameStroke(DIVIDER))
             setPadding(dp(16), dp(14), dp(16), dp(16))
         }
 
@@ -13027,7 +13064,7 @@ class MainActivity : Activity() {
         val scannerBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = frameStroke(DIVIDER))
         }
         scannerBox.addView(LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             addView(LinearLayout(this@MainActivity).apply {
@@ -13353,7 +13390,7 @@ class MainActivity : Activity() {
         val sniBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = frameStroke(DIVIDER))
         }
         sniBox.addView(LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -13378,7 +13415,7 @@ class MainActivity : Activity() {
         val vaultBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = frameStroke(DIVIDER))
         }
         val vaultHeader = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         vaultHeader.addView(LinearLayout(this@MainActivity).apply {
@@ -13790,7 +13827,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(15), dp(18), dp(15))
             background = Sculpt.sculptedBackground(
-                resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+                resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = frameStroke(DIVIDER))
         }.apply {
             addView(OrbitSectionHeader(this@MainActivity, palette, Strings.t(chain)))
             addView(label(address, 13.5f, INK).apply {
@@ -13843,7 +13880,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(15), dp(18), dp(15))
             background = Sculpt.sculptedBackground(
-                resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = DIVIDER)
+                resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = frameStroke(DIVIDER))
         }
         card.addView(OrbitSectionHeader(this, palette, title))
         card.addView(label(description, 13f, MUTED), LinearLayout.LayoutParams(
@@ -16143,6 +16180,26 @@ class MainActivity : Activity() {
     private fun appVersion(): String =
         packageManager.getPackageInfo(packageName, 0).versionName ?: "Unknown"
 
+    /**
+     * 3.4.85: the Foxy frame, one counter per settings page.
+     *
+     * The light theme draws a real frame around its surfaces, in the ramp
+     * violet → blue → green → amber that the Foxy page uses for its own rows.
+     * The counter lives on the activity and is read as each surface is built,
+     * so the colours vary down a page and start over on the next one.
+     *
+     * In the dark theme [frameAccent] answers null and every call site keeps
+     * the stroke it had — [frameStroke] hands the fallback straight back.
+     */
+    private var frameCursor = 0
+
+    /** The next frame colour, or null when this is the dark theme. */
+    private fun frameAccent(): Int? =
+        if (palette.isLight) palette.frameRamp[frameCursor++ % 4] else null
+
+    /** A settings surface's stroke: the frame colour in Light, [fallback] in Dark. */
+    private fun frameStroke(fallback: Int): Int = frameAccent() ?: fallback
+
     private fun createSettingsButton(
         text: String,
         icon: Int? = null,
@@ -16153,11 +16210,15 @@ class MainActivity : Activity() {
     ): TextView = label(text, 15f, textColorOverride ?: INK, TypefaceStyle.MEDIUM).apply {
         gravity = Gravity.CENTER
         setPadding(dp(18), 0, dp(18), 0)
-        background = roundedBackground(backgroundOverride ?: SURFACE_VARIANT, 16, backgroundOverride ?: SURFACE_VARIANT)
+        val buttonFill = backgroundOverride ?: SURFACE_VARIANT
+        // 3.4.85: a pill with an explicit fill (START) keeps its own stroke; every
+        // other one is frameless today, and in the light theme gets a frame.
+        val buttonStroke = backgroundOverride ?: frameStroke(buttonFill)
+        background = roundedBackground(buttonFill, 16, buttonStroke)
         isClickable = true
         isFocusable = true
         contentDescription = text
-        highlightOnFocus(16, backgroundOverride ?: SURFACE_VARIANT, backgroundOverride ?: SURFACE_VARIANT)
+        highlightOnFocus(16, buttonFill, buttonStroke)
         icon?.let {
             setCompoundDrawablesRelativeWithIntrinsicBounds(it, 0, 0, 0)
             compoundDrawablePadding = dp(12)
@@ -16372,7 +16433,7 @@ class MainActivity : Activity() {
      * every existing call site is unchanged.
      */
     private fun createToggleRow(title: String, subtitle: String, checked: Boolean, onToggle: (Boolean) -> Unit): LinearLayout =
-        OrbitToggleRow(this, palette, title, subtitle, checked, onToggle)
+        OrbitToggleRow(this, palette, title, subtitle, checked, frameAccent = frameAccent(), onToggle = onToggle)
 
     /** Section caption with a neon tick, for the settings pages. */
     private fun sectionLabel(text: String): View = OrbitSectionHeader(this, palette, text)
@@ -16433,7 +16494,13 @@ class MainActivity : Activity() {
         value: String? = null,
         iconRes: Int? = null,
         onClick: () -> Unit,
-    ): OrbitSettingsRow = OrbitSettingsRow(this, palette, title, value, iconRes = iconRes, onClick = onClick)
+    ): OrbitSettingsRow = OrbitSettingsRow(
+        this, palette, title, value,
+        iconRes = iconRes,
+        // 3.4.85: the light theme frames every settings row, one accent at a time.
+        frameAccent = frameAccent(),
+        onClick = onClick,
+    )
 
     private fun logLevel(): LogLevel = preferences()
         .getString(LOG_LEVEL, LogLevel.INFO.coreName)

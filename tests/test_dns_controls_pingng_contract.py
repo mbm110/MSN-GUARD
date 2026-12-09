@@ -153,7 +153,12 @@ class BlastRadius(unittest.TestCase):
         # Its 15sp label and 18dp padding still size every other button.
         self.assertIn("label(text, 15f, textColorOverride ?: INK, TypefaceStyle.MEDIUM)", SHARED)
         self.assertIn("setPadding(dp(18), 0, dp(18), 0)", SHARED)
-        self.assertIn("roundedBackground(backgroundOverride ?: SURFACE_VARIANT, 16,", SHARED)
+        # 3.4.85: an explicit fill (START) keeps its own stroke; the default fill
+        # is stroked with itself in dark and framed in light — still 16dp, still
+        # the one helper.
+        self.assertIn("val buttonFill = backgroundOverride ?: SURFACE_VARIANT", SHARED)
+        self.assertIn("val buttonStroke = backgroundOverride ?: frameStroke(buttonFill)", SHARED)
+        self.assertIn("roundedBackground(buttonFill, 16, buttonStroke)", SHARED)
 
     def test_switches_still_go_through_the_one_helper(self):
         self.assertIn("dnsSwitch(checked)", UI)
@@ -280,8 +285,8 @@ class OneSwitchEverywhere(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_single_step_bump(self):
-        self.assertIn("versionCode = 592", GRADLE)
-        self.assertIn('versionName = "3.4.84"', GRADLE)
+        self.assertIn("versionCode = 593", GRADLE)
+        self.assertIn('versionName = "3.4.85"', GRADLE)
 
 
 if __name__ == "__main__":

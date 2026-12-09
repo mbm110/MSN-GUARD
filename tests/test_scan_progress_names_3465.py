@@ -194,9 +194,8 @@ class Item2SwitchRow(unittest.TestCase):
         self.assertNotIn("setPadding(", BOOL_ROW)
         # Every box in this row is the same bare outline as the numeric fields':
         # one boxBackgroundMode, one stroke, no padding between them.
-        self.assertEqual(ADVANCE_ROW.count("boxBackgroundMode = "), ADVANCE_ROW.count("boxStrokeColor = DIVIDER"))
         boxes = ADVANCE_ROW
-        self.assertEqual(boxes.count("boxStrokeColor = DIVIDER"), boxes.count("boxBackgroundMode = "))
+        self.assertEqual(boxes.count("boxStrokeColor = frameStroke(DIVIDER)"), boxes.count("boxBackgroundMode = "))
 
     def test_the_switch_sits_alone_at_the_end_of_the_box(self):
         self.assertIn("gravity = Gravity.CENTER_VERTICAL or Gravity.END", BOOL_ROW)
@@ -285,8 +284,8 @@ class Item4Plural(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 592", GRADLE)
-        self.assertIn('versionName = "3.4.84"', GRADLE)
+        self.assertIn("versionCode = 593", GRADLE)
+        self.assertIn('versionName = "3.4.85"', GRADLE)
 
 
 if __name__ == "__main__":

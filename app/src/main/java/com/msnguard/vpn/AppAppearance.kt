@@ -265,3 +265,18 @@ object AppAppearance {
     fun isDark(color: Int): Boolean =
         (Color.red(color) * 299 + Color.green(color) * 587 + Color.blue(color) * 114) / 1000 < 140
 }
+
+/**
+ * 3.4.85: which palette this is.
+ *
+ * The light one is the only one whose cards cast a drop shadow —
+ * [Sculpt.LIGHT_LIGHTING] carries `elevationDp = 6f`, the dark one 0f — so this
+ * is the same test Sculpt itself uses to decide how to draw, not a second
+ * opinion about brightness. Declared at file level rather than inside
+ * [AppAppearance] so a settings row can ask the palette it already holds,
+ * without the object having to be in scope.
+ */
+val AppAppearance.Palette.isLight: Boolean get() = lighting.elevationDp > 0f
+
+/** The Foxy frame ramp, in the order a page walks it. */
+val AppAppearance.Palette.frameRamp: List<Int> get() = listOf(neonViolet, neonBlue, mint, amber)

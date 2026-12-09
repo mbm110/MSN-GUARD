@@ -118,6 +118,15 @@ class OrbitSettingsRow(
     value: String? = null,
     private val destructive: Boolean = false,
     iconRes: Int? = null,
+    /**
+     * 3.4.85: the light theme's frame colour for this row, or null.
+     *
+     * [MainActivity.navRow] hands each row the next accent off the page's own
+     * ramp; the row only draws it, and every state that already owned a stroke
+     * (pressed, focused) keeps owning one. Null is the dark theme, where the
+     * row draws `palette.divider` exactly as before.
+     */
+    private val frameAccent: Int? = null,
     onClick: () -> Unit,
 ) : LinearLayout(context) {
 
@@ -137,7 +146,7 @@ class OrbitSettingsRow(
             density,
             palette.surfaceVariant,
             16,
-            stroke = palette.divider,
+            stroke = frameAccent ?: palette.divider,
         )
 
         iconRes?.let { res ->
@@ -245,7 +254,8 @@ class OrbitSettingsRow(
                 palette.surfaceVariant
             },
             16,
-            stroke = if (pressed) Sculpt.withAlpha(palette.primary, 0.55f) else palette.divider,
+            stroke = if (pressed) Sculpt.withAlpha(palette.primary, 0.55f)
+                else frameAccent ?: palette.divider,
             pressed = pressed,
         )
     }
@@ -256,7 +266,7 @@ class OrbitSettingsRow(
             density,
             palette.surfaceVariant,
             16,
-            stroke = if (gainFocus) palette.primary else palette.divider,
+            stroke = if (gainFocus) palette.primary else frameAccent ?: palette.divider,
             strokeWidth = if (gainFocus) 2 else 1,
         )
     }
@@ -346,6 +356,8 @@ class OrbitToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    /** 3.4.85: the light theme's frame colour for this row, or null. */
+    private val frameAccent: Int? = null,
     private val onToggle: (Boolean) -> Unit,
 ) : LinearLayout(context) {
 
@@ -363,7 +375,7 @@ class OrbitToggleRow(
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(16), dp(12), dp(14), dp(12))
-        background = Sculpt.sculptedBackground(density, palette.surfaceVariant, 16, stroke = palette.divider)
+        background = Sculpt.sculptedBackground(density, palette.surfaceVariant, 16, stroke = frameAccent ?: palette.divider)
 
         subtitleView = TextView(context).apply {
             text = subtitle
@@ -441,6 +453,31 @@ class OrbitToggleRow(
     }
 
     private fun renderSwitch() {
+        // 3.4.85: on the light theme this is the DNS page's switch.
+        //
+        // The dark neon track is right on a near-black card and wrong on a white
+        // one: `primary` there is the teal, and the lit thumb is
+        // `primaryContainer` — near-black — so "on" read as a dirty black pill.
+        // [DnsControlStyle] pins the four colours the DNS pages already use
+        // (light-blue track with a dark thumb for on, the platform pair plus a
+        // real outline for off), so both states say what they are on white.
+        // The dark theme falls through to the code it has always had.
+        if (palette.isLight) {
+            track.background = Sculpt.sculptedBackground(
+                density,
+                if (isOn) DnsControlStyle.SWITCH_TRACK_ON else DnsControlStyle.SWITCH_TRACK_OFF,
+                999,
+                stroke = if (isOn) Sculpt.lighten(palette.primary, 0.25f)
+                    else Sculpt.blend(palette.divider, palette.muted, 0.55f),
+            )
+            thumb.background = Sculpt.sculptedBackground(
+                density,
+                if (isOn) DnsControlStyle.SWITCH_THUMB_ON else DnsControlStyle.SWITCH_THUMB_OFF,
+                999,
+                stroke = null,
+            )
+            return
+        }
         track.background = Sculpt.sculptedBackground(
             density,
             if (isOn) palette.primary else Sculpt.withAlpha(palette.canvas, 0.85f),
