@@ -7,6 +7,20 @@ import (
 	"stormdns-go/internal/config"
 )
 
+// TestFinalizeValidResolversKeepsAllValidResolversActive pins two things that
+// survived 3.4.84 and one that did not.
+//
+// Survived: every valid resolver stays active (nothing is dropped for being
+// smaller than another), and the balancer agrees.
+//
+// Changed on purpose (3.4.84, work 1): the pair finalizeValidResolvers returns is
+// no longer the pool's MINIMUM in both directions. Upload is the largest the pool
+// can do — a fragment is only offered to a resolver that measured it can carry it
+// (resolverCanCarryPayload), so a big size is never forced onto a small path.
+// Download stays the size the whole cohort can carry, because the server
+// fragments every response at the one download MTU the client announces at
+// session init and cannot know which resolver carries the next query: with three
+// resolvers the cohort is all three, so that is still the smallest of them.
 func TestFinalizeValidResolversKeepsAllValidResolversActive(t *testing.T) {
 	c := buildTestClientWithResolvers(config.ClientConfig{}, "fast", "wide", "slow")
 	for idx := range c.connections {
@@ -18,13 +32,16 @@ func TestFinalizeValidResolversKeepsAllValidResolversActive(t *testing.T) {
 	c.balancer.RefreshValidConnections()
 
 	valid, _, _, _ := summarizeValidMTUConnections(c.connections)
-	selected, minUpload, minDownload, _ := c.finalizeValidResolvers(valid)
+	selected, uploadMTU, downloadMTU, _ := c.finalizeValidResolvers(valid)
 
 	if len(selected) != 3 {
 		t.Fatalf("expected all valid resolvers to remain active, got %d", len(selected))
 	}
-	if minUpload != 100 || minDownload != 180 {
-		t.Fatalf("expected MTU minima from all valid resolvers, got up=%d down=%d", minUpload, minDownload)
+	if uploadMTU != 102 {
+		t.Fatalf("expected the largest upload MTU the pool can do (102), got %d", uploadMTU)
+	}
+	if downloadMTU != 180 {
+		t.Fatalf("expected the download MTU all three resolvers can carry (180), got %d", downloadMTU)
 	}
 	if c.balancer.ValidCount() != 3 {
 		t.Fatalf("expected all resolvers active in balancer, got %d", c.balancer.ValidCount())
