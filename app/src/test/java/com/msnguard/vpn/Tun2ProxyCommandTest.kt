@@ -15,7 +15,7 @@ import org.junit.Test
  */
 class Tun2ProxyCommandTest {
 
-    private val expected = "--proxy socks5://127.0.0.1:10886" +
+    private val expected = "tun2proxy-bin --proxy socks5://127.0.0.1:10886" +
         " --dns virtual" +
         " --tun-fd 12" +
         " --close-fd-on-drop false" +
@@ -24,6 +24,13 @@ class Tun2ProxyCommandTest {
         " --max-sessions 1024" +
         " --verbosity warn" +
         " --ipv6-enabled"
+
+    @Test
+    fun the_program_name_is_the_first_token_and_proxy_the_second() {
+        val tokens = Tun2ProxyEngine.command(10886, 12).split(" ")
+        assertEquals("tun2proxy-bin", tokens[0])
+        assertEquals("--proxy", tokens[1])
+    }
 
     @Test
     fun the_command_is_exactly_the_reference_command() {
@@ -55,7 +62,7 @@ class Tun2ProxyCommandTest {
 
     @Test
     fun the_published_port_is_the_one_handed_in() {
-        assertTrue(Tun2ProxyEngine.command(10886, 3).startsWith("--proxy socks5://127.0.0.1:10886 "))
+        assertTrue(Tun2ProxyEngine.command(10886, 3).startsWith("tun2proxy-bin --proxy socks5://127.0.0.1:10886 "))
         assertTrue(Tun2ProxyEngine.command(10885, 3).contains("socks5://127.0.0.1:10885"))
     }
 

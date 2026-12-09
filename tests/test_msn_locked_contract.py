@@ -333,8 +333,8 @@ class TestCatalogs(unittest.TestCase):
 
     def test_28_version_is_not_bumped(self):
         """28. Same release: 3.4.58 / 566."""
-        self.assertIn('versionName = "3.4.78"', GRADLE)
-        self.assertIn("versionCode = 586", GRADLE)
+        self.assertIn('versionName = "3.4.79"', GRADLE)
+        self.assertIn("versionCode = 587", GRADLE)
 
 
 if __name__ == "__main__":

@@ -3905,6 +3905,15 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     if (!Tun2ProxyEngine.start(tun!!, dnsSocksPort)) {
                         error("Could not start the tun2proxy engine: ${Tun2ProxyEngine.lastError()}")
                     }
+                    // 3.4.79: a started thread is not a started loop. The native
+                    // argv is parsed by clap inside the library, and a rejection
+                    // there returned before the loop ever ran while 3.4.78 still
+                    // went on to publish CONNECTED. Wait for the loop to be
+                    // inside run for 100 ms straight — WhiteDNS's rule — and if
+                    // it never gets there, break the start instead of lying.
+                    if (!Tun2ProxyEngine.awaitEntered()) {
+                        error("tun2proxy exited before VPN routing became ready")
+                    }
                     dnsTunnelIsTun2Proxy = true
                 }
                 publishProgress(90) // engine + tun engine running — verification remains
@@ -6718,6 +6727,14 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             // stopping it first means a reconnect can bind again immediately,
             // and the UDP relay threads die with it. Idempotent on the VPN path.
             ShardSocksFront.stop()
+            // 3.4.79: tun2proxy before the engine, the order WhiteDNS stops in.
+            // It was never stopped on this path at all, so the second connect in
+            // the same process met a worker still owning the TUN fd and, because
+            // the old start() answered `true` to a live loop, believed it had
+            // started a new one. The flag goes with it: leaving it set makes the
+            // watchdog ask a dead session's engine whether it is up.
+            Tun2ProxyEngine.stop()
+            dnsTunnelIsTun2Proxy = false
             // The Go child process dies here — the EXIT-STOP rule: after
             // disconnect nothing of this transport may keep running, and the
             // engine's background resolver health loop is exactly the kind of

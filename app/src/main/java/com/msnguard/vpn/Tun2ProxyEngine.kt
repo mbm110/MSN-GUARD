@@ -73,13 +73,29 @@ object Tun2ProxyEngine {
     /** How many of its lines the app log keeps; enough for a cause, bounded for the ring. */
     private const val NATIVE_TAIL_LINES = 6
 
-    private val running = AtomicBoolean(false)
+    /** How long the session waits for the native loop to prove it entered (WhiteDNS: 2 s). */
+    const val ENTRY_TIMEOUT_MS = 2_000
+
+    /** How long it must stay entered before the session counts as up (WhiteDNS: 100 ms). */
+    const val ENTRY_STABLE_MS = 100
+
+    /** How often [awaitEntered] looks at the flag. */
+    private const val ENTRY_POLL_MS = 10L
+
+    /**
+     * True from the instant the native run loop is entered until it returns.
+     *
+     * 3.4.79: this is the loop's flag, not the thread's. It used to be set by
+     * [start] before the worker even existed, so a run loop that never started
+     * still looked live and the watchdog had nothing to see but silence.
+     */
+    private val entered = AtomicBoolean(false)
 
     @Volatile private var thread: Thread? = null
 
     @Volatile private var lastError: String = ""
 
-    val isRunning: Boolean get() = running.get()
+    val isRunning: Boolean get() = entered.get()
 
     fun lastError(): String = lastError
 
@@ -92,7 +108,13 @@ object Tun2ProxyEngine {
      * [MsnGuardVpnService] and the TUN must survive a tun2proxy restart.
      */
     fun command(socksPort: Int, tunFd: Int): String = buildString {
-        append("--proxy socks5://127.0.0.1:").append(socksPort)
+        // 3.4.79: the clone's argv begins with the program name, exactly as
+        // WhiteDNS passes it. Without it clap takes the first token as the
+        // binary's own name and consumes `--proxy`, the parse fails, and the
+        // native entry point returns 0 without ever starting the loop — which is
+        // what 3.4.78's phone log showed as "run loop returned 0" a second in.
+        append("tun2proxy-bin")
+        append(" --proxy socks5://127.0.0.1:").append(socksPort)
         // Virtual DNS: tun2proxy answers UDP/53 itself and forwards the NAME.
         // 3.4.77: no --virtual-dns-pool and no --mtu — WhiteDNS's command has
         // neither, and both were ours. The pool falls back to tun2proxy's own
@@ -120,12 +142,25 @@ object Tun2ProxyEngine {
      * stays that side's job. The 3.4.77 dup existed only to give the engine a
      * fd it could close itself, and it never did.
      *
-     * Returns false only when the fd cannot be read or the run loop refuses to
-     * start; a later native death surfaces through [isRunning] and [lastError],
-     * which the 1 s watchdog reads.
+     * Returns false when the fd cannot be read, when a previous run loop will not
+     * let go, or when the run loop refuses to start; a later native death
+     * surfaces through [isRunning] and [lastError], which the 1 s watchdog reads.
      */
     fun start(tun: ParcelFileDescriptor, socksPort: Int): Boolean {
-        if (running.get()) return true
+        // 3.4.79: a previous worker that still owns the loop must go first. The
+        // old code answered `true` to any second call while the first loop was
+        // alive, so the reconnect looked started and then fought the old loop
+        // for the same fd. Never return true while another thread owns it.
+        val previous = thread
+        if (previous != null && previous.isAlive) {
+            ConnectionLog.record("Tun2Proxy: a previous run loop is still alive — stopping it first")
+            stop()
+            if (previous.isAlive) {
+                lastError = "the previous run loop would not stop"
+                ConnectionLog.record("Tun2Proxy: $lastError")
+                return false
+            }
+        }
         lastError = ""
         val rawFd = try {
             tun.fd
@@ -136,9 +171,13 @@ object Tun2ProxyEngine {
         }
         val cli = command(socksPort, rawFd)
         ConnectionLog.record("Tun2Proxy: starting — $cli")
-        running.set(true)
         val worker = Thread({
             try {
+                // 3.4.79: raised immediately before the library is entered, and
+                // cleared the instant it returns, so the flag can only ever mean
+                // "the native loop is inside run". The service waits on it
+                // ([awaitEntered]) before it will believe the tunnel is up.
+                entered.set(true)
                 val rc = Tun2proxy.run(cli, MTU.toChar())
                 // 3.4.78: always, zero included. A clean exit used to write
                 // nothing at all, which is why 3.4.77's phone log shows the
@@ -152,15 +191,54 @@ object Tun2ProxyEngine {
                 lastError = "${t.javaClass.simpleName}: ${t.message}"
                 ConnectionLog.record("Tun2Proxy: failed — $lastError")
             } finally {
+                // Cleared before the logcat read below, which can take up to two
+                // seconds: while the tail is being collected the loop is already
+                // gone, and a waiter must not read that window as "still up".
+                entered.set(false)
                 // 3.4.78: the library's own logcat lines carry the native
                 // reason for a return; pull the tail before the thread dies.
                 recordNativeTail()
-                running.set(false)
             }
         }, "Tun2Proxy").apply { isDaemon = true }
         thread = worker
         worker.start()
         return true
+    }
+
+    /**
+     * Waits until the native loop has been entered for [stableMs] without a gap.
+     *
+     * 3.4.79: what WhiteDNS does before it calls a session ready, and what MSN
+     * lacked entirely — it sent CONNECTED as soon as the thread object existed,
+     * so a loop that refused to start still produced a "connected" UI. Returns
+     * false at [timeoutMs], or early once the worker is gone, which is the
+     * parse-failure case: the library returned before it ever entered.
+     */
+    fun awaitEntered(
+        timeoutMs: Int = ENTRY_TIMEOUT_MS,
+        stableMs: Int = ENTRY_STABLE_MS,
+    ): Boolean {
+        val startedAt = System.nanoTime()
+        var enteredAt = -1L
+        while ((System.nanoTime() - startedAt) / 1_000_000L < timeoutMs) {
+            if (entered.get()) {
+                val now = System.nanoTime()
+                if (enteredAt < 0) enteredAt = now
+                if ((now - enteredAt) / 1_000_000L >= stableMs) return true
+            } else {
+                enteredAt = -1L
+                // No loop and no worker left to enter one: fail now instead of
+                // burning the rest of the timeout on a thread that is already dead.
+                if (thread?.isAlive != true) return false
+            }
+            try {
+                Thread.sleep(ENTRY_POLL_MS)
+            } catch (t: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+        return false
     }
 
     /**
@@ -184,7 +262,7 @@ object Tun2ProxyEngine {
             }
         }
         thread = null
-        running.set(false)
+        entered.set(false)
     }
 
     /**

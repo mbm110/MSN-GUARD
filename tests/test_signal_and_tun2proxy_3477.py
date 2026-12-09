@@ -127,7 +127,7 @@ class TheTun2ProxyCommand(unittest.TestCase):
 
     def test_the_values_are_the_reference_values(self):
         code = code_only(self.command)
-        self.assertIn('append("--proxy socks5://127.0.0.1:").append(socksPort)', code)
+        self.assertIn('append(" --proxy socks5://127.0.0.1:").append(socksPort)', code)
         self.assertIn('append(" --dns virtual")', code)
         self.assertIn('append(" --tun-fd ").append(tunFd)', code)
         self.assertIn('append(" --close-fd-on-drop false")', code)
@@ -174,8 +174,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("Hev (mapdns", region)
 
     def test_the_build_is_3_4_77(self):
-        self.assertIn("versionCode = 586", GRADLE)
-        self.assertIn('versionName = "3.4.78"', GRADLE)
+        self.assertIn("versionCode = 587", GRADLE)
+        self.assertIn('versionName = "3.4.79"', GRADLE)
 
 
 if __name__ == "__main__":

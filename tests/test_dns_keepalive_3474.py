@@ -146,8 +146,8 @@ CURRENT = dict(pairs(BASE))
 
 class Version(unittest.TestCase):
     def test_the_build_is_3_4_74(self):
-        self.assertIn("versionCode = 586", GRADLE)
-        self.assertIn('versionName = "3.4.78"', GRADLE)
+        self.assertIn("versionCode = 587", GRADLE)
+        self.assertIn('versionName = "3.4.79"', GRADLE)
 
 
 class Item2TheFourValues(unittest.TestCase):
