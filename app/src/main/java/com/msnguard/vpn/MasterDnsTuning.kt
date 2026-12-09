@@ -27,6 +27,17 @@ object MasterDnsTuning {
      */
     const val MTU_PARALLELISM_KEY = "MTU_TEST_PARALLELISM_RESOLVERS"
 
+    /**
+     * 3.4.81: the one number the editor field writes and the base asset ships.
+     *
+     * parse() deliberately skips [MTU_PARALLELISM_KEY], so the field list never
+     * carries it and every reader needs a default of its own. Keeping that
+     * default here — instead of a literal 50 in three places and a base that
+     * said 32 — is what makes an empty or invalid box land on the same value the
+     * engine runs with.
+     */
+    const val DEFAULT_MTU_PARALLELISM = 50
+
     enum class Kind { BOOL, INT, FLOAT, TEXT, BALANCING, COMPRESSION }
 
     /** One editable key, with the value the base file ships. */

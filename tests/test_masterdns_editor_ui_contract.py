@@ -173,16 +173,27 @@ class KeptBehaviour(unittest.TestCase):
     def test_fast_mode_wiring_is_intact(self):
         self.assertIn("masterDnsFastValue = fastSwitch.isChecked", UI)
         self.assertIn("fastMode = masterDnsFastValue,", UI)
-        self.assertIn("if (config.fastMode && hasFreshResolverCache(root))", ENGINE)
+        # 3.4.81: the switch still exists and still reaches the config; what it
+        # no longer does is choose the startup mode (see test_boot_from_logs_3476).
+        self.assertNotIn("if (config.fastMode && hasFreshResolverCache(root))", ENGINE)
 
     def test_validation_order_and_messages_survive(self):
         save = UI[UI.index("private fun saveMasterDnsConfig("):]
         save = save[:save.index("MasterDnsConfigs.upsert")]
         order = ["Name is required", "Domain is required", "Domain must not contain spaces",
-                 "Key is required", "Method must be 0 to 5", "Enter at least one resolver",
-                 "MTU_TEST_PARALLELISM must be between 1 and 10000"]
+                 "Key is required", "Method must be 0 to 5", "Enter at least one resolver"]
         positions = [save.index(m) for m in order]
         self.assertEqual(positions, sorted(positions), "error messages left their original order")
+
+    def test_an_empty_parallelism_box_falls_back_instead_of_refusing(self):
+        # 3.4.81: the editor's own save no longer blocks on this field — an empty
+        # or out-of-range box is clamped to DEFAULT_MTU_PARALLELISM, so the other
+        # edits on the page are not lost. The old toast is gone with the block.
+        save = UI[UI.index("private fun saveLockedProfileEdits("):]
+        save = save[:save.index("MasterDnsConfigs.upsert")]
+        self.assertIn("?.takeIf { it in 1..10000 }", save)
+        self.assertIn("?: MasterDnsTuning.DEFAULT_MTU_PARALLELISM", save)
+        self.assertNotIn("MTU_TEST_PARALLELISM must be between 1 and 10000", save)
 
 
 class Scope(unittest.TestCase):

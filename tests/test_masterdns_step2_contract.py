@@ -64,7 +64,8 @@ class MasterDnsStep2Contract(unittest.TestCase):
         # 3.4.75: readiness is the listener, not a log marker. The engine only
         # opens SOCKS after its MTU tests and its handshake, and a printed
         # verdict is a failure — so the wait is portOpen() plus START_FAILURES.
-        self.assertIn("if (portOpen(probeHost, listenPort)) {", ENGINE)
+        # 3.4.81: the wait moved into attempt(); the test is unchanged.
+        self.assertIn("if (portOpen(probeHost, listenPort)) return true", ENGINE)
         self.assertIn("private val START_FAILURES = listOf(", ENGINE)
         self.assertIn('"MTU tests failed"', ENGINE)
         self.assertIn("destroyForcibly", ENGINE)

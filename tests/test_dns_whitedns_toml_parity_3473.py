@@ -118,7 +118,9 @@ EXPECTED = {
     "MAX_DOWNLOAD_MTU": "4000",
     "MTU_TEST_RETRIES_RESOLVERS": "3",
     "MTU_TEST_TIMEOUT_RESOLVERS": "1.5",
-    "MTU_TEST_PARALLELISM_RESOLVERS": "32",
+    # 3.4.81: 50, the number the editor field and WhiteDNS's page both show;
+    # 3.4.73 shipped 32 and the base disagreed with its own editor.
+    "MTU_TEST_PARALLELISM_RESOLVERS": "50",
     "MTU_TEST_RETRIES_LOGS": "3",
     "MTU_TEST_TIMEOUT_LOGS": "1.5",
     "MTU_TEST_PARALLELISM_LOGS": "32",
@@ -215,8 +217,8 @@ class TheTable(unittest.TestCase):
         self.assertIn('"300"', profiles)
 
     def test_the_version_is_3_4_73(self):
-        self.assertIn("versionCode = 588", GRADLE)
-        self.assertIn('versionName = "3.4.80"', GRADLE)
+        self.assertIn("versionCode = 589", GRADLE)
+        self.assertIn('versionName = "3.4.81"', GRADLE)
 
 
 class TheEngineSide(unittest.TestCase):

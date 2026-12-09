@@ -20,7 +20,7 @@ PROV = (ROOT / "app/src/main/jniLibs/MASTERDNS_PROVENANCE.txt").read_text()
 
 # 1) the decisive knobs — the user's values on StormDNS keys
 for needle in (
-    "MTU_TEST_PARALLELISM_RESOLVERS = 32",
+    "MTU_TEST_PARALLELISM_RESOLVERS = 50",
     "MTU_TEST_RETRIES_RESOLVERS = 3",
     "MTU_TEST_TIMEOUT_RESOLVERS = 1.5",
     "MTU_TEST_RETRIES_LOGS = 3",
@@ -82,8 +82,12 @@ assert 'assets.open("masterdns_tuning_base.toml")' in ENGINE, \
     "engine no longer reads the tuning base asset"
 assert "hasFreshResolverCache(root)" in ENGINE, \
     "engine lost the fresh-cache check that picks the startup mode"
-assert '"logs" else "resolvers"' in ENGINE, \
-    "startup mode no longer degrades to the full scan without a cache"
+#    3.4.81: the boot is always "resolvers"; the fresh cache is the FALLBACK
+#    attempt after 60 s, not the default.
+assert "STARTUP_RESOLVERS = \"resolvers\"" in ENGINE, \
+    "the full-scan mode constant is gone"
+assert "attempt(STARTUP_RESOLVERS, RESOLVERS_READY_WAIT_MS" in ENGINE, \
+    "the connect no longer boots from the full roster first"
 assert '"STARTUP_MODE",' in ENGINE, \
     "STARTUP_MODE left the reserved-key set — user TOML could flip the fork into interactive mode"
 assert "LOG_TO_FILE = true" in BASE, \

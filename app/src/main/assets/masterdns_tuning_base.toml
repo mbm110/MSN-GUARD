@@ -55,7 +55,10 @@ MAX_DOWNLOAD_MTU = 4000
 # --- Resolver MTU scan (first connection) ---
 MTU_TEST_RETRIES_RESOLVERS = 3
 MTU_TEST_TIMEOUT_RESOLVERS = 1.5
-MTU_TEST_PARALLELISM_RESOLVERS = 32
+# 3.4.81: 50, not 32. The editor's own field has always defaulted to 50 and
+# WhiteDNS shows 50; a 32 here meant the base and the editor disagreed, and an
+# unsaved config scanned slower than the one the user was promised.
+MTU_TEST_PARALLELISM_RESOLVERS = 50
 
 # --- Logs MTU scan (fast start from scan logs) ---
 MTU_TEST_RETRIES_LOGS = 3

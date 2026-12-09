@@ -125,11 +125,15 @@ class Work4TheFastLabelTellsTheTruth(unittest.TestCase):
 
     def test_a_config_without_overrides_uses_the_live_parallelism(self):
         body = self.state_function()
-        self.assertIn("fields.firstOrNull { it.key == MasterDnsProfiles.PARALLELISM_KEY }?.defaultRaw", body)
+        # 3.4.81: the default moved into MasterDnsTuning.DEFAULT_MTU_PARALLELISM
+        # (parse() skips the key, so reading it from the field list was dead code).
+        self.assertIn("userOverrides[MasterDnsProfiles.PARALLELISM_KEY]\n            ?: MasterDnsTuning.DEFAULT_MTU_PARALLELISM.toString()", body)
         self.assertNotIn("userOverrides[MasterDnsProfiles.PARALLELISM_KEY] ?: MasterDnsProfiles.FAST_PARALLELISM", body)
 
-    def test_the_base_default_parallelism_is_not_fast_s(self):
-        self.assertIn("MTU_TEST_PARALLELISM_RESOLVERS = 32", BASE)
+    def test_the_base_default_parallelism_is_fast_s_number(self):
+        # 3.4.81: the base now ships the editor's own 50, so a config with no
+        # overrides derives as Fast exactly when the Fast switch is on.
+        self.assertIn("MTU_TEST_PARALLELISM_RESOLVERS = 50", BASE)
         self.assertIn('const val FAST_PARALLELISM = "50"', (APP / "MasterDnsProfiles.kt").read_text(encoding="utf-8"))
 
     def test_the_switch_gates_the_label_both_ways(self):
@@ -178,9 +182,11 @@ class Work5TheKeepaliveIsBackOnTheVpnPath(unittest.TestCase):
 
 
 class NothingElseMoved(unittest.TestCase):
-    def test_the_boot_mode_is_still_boot_from_the_log(self):
+    def test_the_boot_mode_is_the_full_roster_with_a_log_fallback(self):
+        # 3.4.81 reversed 3.4.76 on purpose (see test_boot_from_logs_3476).
         engine = (APP / "MasterDnsEngine.kt").read_text(encoding="utf-8")
-        self.assertIn('startupMode = if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"', engine)
+        self.assertIn("attempt(STARTUP_RESOLVERS, RESOLVERS_READY_WAIT_MS", engine)
+        self.assertIn("attempt(STARTUP_LOGS, LOGS_READY_WAIT_MS,", engine)
 
     def test_the_connected_signal_is_still_after_publish_progress_90(self):
         at = SVC.index("publishProgress(90)")
@@ -201,8 +207,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("TunEngineManager.start(this, tun!!, dnsSocksPort, mtu = mtu)", region)
 
     def test_the_version_is_3_4_80(self):
-        self.assertIn("versionCode = 588", GRADLE)
-        self.assertIn('versionName = "3.4.80"', GRADLE)
+        self.assertIn("versionCode = 589", GRADLE)
+        self.assertIn('versionName = "3.4.81"', GRADLE)
 
 
 if __name__ == "__main__":

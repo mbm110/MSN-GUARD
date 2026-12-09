@@ -146,8 +146,8 @@ CURRENT = dict(pairs(BASE))
 
 class Version(unittest.TestCase):
     def test_the_build_is_3_4_74(self):
-        self.assertIn("versionCode = 588", GRADLE)
-        self.assertIn('versionName = "3.4.80"', GRADLE)
+        self.assertIn("versionCode = 589", GRADLE)
+        self.assertIn('versionName = "3.4.81"', GRADLE)
 
 
 class Item2TheFourValues(unittest.TestCase):
@@ -166,7 +166,11 @@ class Item2TheFourValues(unittest.TestCase):
         # it, so the engine's own default (100) applies instead of 120 — the value
         # that switched upload compression off at exactly a 120-byte upload MTU.
         dropped_3480 = {"COMPRESSION_MIN_SIZE"}
-        self.assertEqual(set(THE_FOUR) | dropped | dropped_3480, set(changed),
+        # 3.4.81 raised the resolver MTU scan's parallelism from 32 to 50: the
+        # editor field has always defaulted to 50 and WhiteDNS shows 50, so a 32
+        # in the base made an unsaved config scan slower than the promise.
+        raised_3481 = {"MTU_TEST_PARALLELISM_RESOLVERS"}
+        self.assertEqual(set(THE_FOUR) | dropped | dropped_3480 | raised_3481, set(changed),
                          f"unexpected base changes: {changed}")
         self.assertEqual(set(), dropped & set(CURRENT), "the ARQ keys came back")
         self.assertEqual(set(), dropped_3480 & set(CURRENT), "COMPRESSION_MIN_SIZE came back")

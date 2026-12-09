@@ -1,21 +1,31 @@
 #!/usr/bin/env python3
-"""3.4.76 — the boot-from-log mode comes back for Fast.
+"""3.4.81 — the boot is always the full roster, with a bounded fallback.
 
-3.4.75 pinned STARTUP_MODE to "resolvers" and deleted the freshness check, so a
-Fast connect paid for a full MTU sweep of all 7629 resolvers (~30 min at ~4/s)
-while the UI waited on CONNECTING. The engine only opens its SOCKS port after
-that sweep, so the app never connected at all.
+History this file has to keep straight:
 
-This file pins the restored behaviour and nothing else:
+  3.4.75  pinned STARTUP_MODE to "resolvers" and dropped the freshness check, so
+          a stalled sweep left the app on CONNECTING with no exit.
+  3.4.76  sent Fast + a fresh cache to "logs". The field log for 3.4.80 showed
+          why that is unsafe: BootstrapFromLogs accepts any cached entry with a
+          positive MTU, so one session that measured 320 wrote 320 and every
+          later boots — and the live MTU — inherited it (Synced MTU 125/320).
 
-  * Fast + a fresh cache  -> "logs"     (bootstrap from the cached roster)
-  * Fast off / stale cache -> "resolvers" (full scan, the honest fallback)
-  * a fresh cache is a non-empty `resolver_cache_*.log` younger than 7 days,
-    under the config's STABLE logs directory (never the per-start run dir)
-  * "logs" tests at most LOG_SCAN_MAX_RESOLVERS (128) cached resolvers, so the
-    port opens in seconds instead of after the whole roster
-  * the 3.4.75 work that must stay: no background refresh, ARQ keys gone,
-    tun2proxy, the 1 s watchdog, the SOCKS port on 10886
+3.4.81 therefore boots from the roster like WhiteDNS's live TOML, and keeps
+3.4.76's speed as a FALLBACK rather than a default: if the full sweep has not
+opened its SOCKS listener in 60 s, the app stops that engine and starts the
+cached roster instead of waiting forever.
+
+What is pinned here:
+
+  * the mode argument is always STARTUP_RESOLVERS — no fastMode in that decision
+  * each attempt writes its own TOML and its own resolver file (stop() wipes the
+    run directory, so the second attempt must recreate both)
+  * the first attempt has a 60 s deadline; the second has none
+  * a stalled sweep with no fresh cache fails with a message, not a hang
+  * the freshness rules themselves are unchanged (7 days, non-empty cache log,
+    stable logs dir)
+  * 3.4.75's work stays: no background refresh, ARQ keys gone, tun2proxy, the
+    SOCKS port on 10886
 """
 
 import pathlib
@@ -51,49 +61,86 @@ def code_only(text):
 
 
 class Version(unittest.TestCase):
-    def test_the_build_is_3_4_76(self):
-        self.assertIn("versionCode = 588", GRADLE)
-        self.assertIn('versionName = "3.4.80"', GRADLE)
+    def test_the_build_is_3_4_81(self):
+        self.assertIn("versionCode = 589", GRADLE)
+        self.assertIn('versionName = "3.4.81"', GRADLE)
 
 
 class TheModeSelection(unittest.TestCase):
     def setUp(self):
         self.call = code_only(body_of(ENGINE, "fun start("))
+        self.attempt = code_only(body_of(ENGINE, "fun attempt("))
 
-    def test_fast_and_a_fresh_cache_boot_from_the_log(self):
-        # Exactly one line decides it, and it reads both facts.
-        self.assertIn(
-            'startupMode = if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"',
-            ENGINE,
-        )
+    def test_the_first_attempt_is_always_the_full_roster(self):
+        self.assertIn("attempt(STARTUP_RESOLVERS, RESOLVERS_READY_WAIT_MS", self.call)
 
-    def test_fast_alone_is_not_enough(self):
-        # The ternary's condition, not a bare fastMode check: a stale cache must
-        # still take the full scan.
-        cond = 'if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"'
+    def test_fast_mode_no_longer_picks_the_mode(self):
+        # The bug 3.4.81 removes: a fast toggle that decided where MTU numbers
+        # came from. The toggle itself stays; it just does not gate the roster.
+        self.assertNotIn('if (config.fastMode && hasFreshResolverCache(root)) "logs"', ENGINE)
         self.assertNotIn('if (config.fastMode) "logs"', ENGINE)
-        self.assertIn(cond, self.call)
+
+    def test_both_modes_are_spelled_once(self):
+        self.assertIn('internal const val STARTUP_RESOLVERS = "resolvers"', ENGINE)
+        self.assertIn('internal const val STARTUP_LOGS = "logs"', ENGINE)
 
     def test_the_mode_reaches_the_toml_as_identity(self):
         self.assertIn("startupMode: String,", ENGINE)
-        self.assertIn("startupMode = if (config.fastMode && hasFreshResolverCache(root))", self.call)
+        self.assertIn("startupMode = mode,", self.attempt)
         # Written in the identity block, which the base cannot override.
         self.assertIn(r'appendLine("STARTUP_MODE = \"$startupMode\"")', ENGINE)
         self.assertNotIn("STARTUP_MODE", re.sub(r"(?m)^#.*$", "", BASE))
         self.assertIn('"STARTUP_MODE",', ENGINE)  # reserved key
 
-    def test_fast_mode_itself_is_untouched(self):
-        # The toggle stays; only the mode selection came back.
-        self.assertIn("fastMode", CONFIGS)
-        self.assertIn("config.fastMode", ENGINE)
+
+class TheFallback(unittest.TestCase):
+    def setUp(self):
+        self.call = code_only(body_of(ENGINE, "fun start("))
+        self.attempt = code_only(body_of(ENGINE, "fun attempt("))
+
+    def test_the_first_attempt_has_a_sixty_second_budget(self):
+        self.assertIn("internal const val RESOLVERS_READY_WAIT_MS = 60_000L", ENGINE)
+
+    def test_the_second_attempt_is_bounded_too(self):
+        # Neither attempt may become the open CONNECTING wait of 3.4.75.
+        self.assertIn("internal const val LOGS_READY_WAIT_MS = 60_000L", ENGINE)
+        self.assertIn("attempt(STARTUP_LOGS, LOGS_READY_WAIT_MS,", self.call)
+        self.assertIn("val deadline = waitMs?.let { System.currentTimeMillis() + it }", self.attempt)
+        self.assertIn("neither mode opened a SOCKS listener", self.call)
+
+    def test_a_timed_out_first_attempt_is_stopped_before_the_second(self):
+        at = self.call.index("if (!freshCache)")
+        before = self.call[:at]
+        self.assertIn("stop()", before)
+        self.assertLess(before.index("stop()"), at)
+
+    def test_no_fresh_cache_means_an_error_not_a_hang(self):
+        at = self.call.index("if (!freshCache)")
+        window = self.call[at:at + 600]
+        self.assertIn("error(", window)
+        self.assertIn("no fresh resolver cache", window)
+
+    def test_each_attempt_rebuilds_what_stop_deleted(self):
+        # stop() deletes the run directory, so attempt() must re-create it and
+        # rewrite the roster file before the engine is spawned.
+        self.assertIn("runDir.mkdirs()", self.attempt)
+        self.assertIn("runtimeDir = runDir", self.attempt)
+        self.assertIn("writeText(resolvers)", self.attempt)
+        self.assertIn('File(runDir, "client_config.toml")', self.attempt)
+
+    def test_both_attempts_are_visible_in_the_log(self):
+        self.assertIn('record("Startup mode: $mode — $what")', self.attempt)
+        self.assertIn("startup: $STARTUP_RESOLVERS", self.call)
+        self.assertIn("startup: $STARTUP_LOGS", self.call)
+
+    def test_the_old_single_launch_is_gone(self):
+        # One ProcessBuilder in the whole module: inside attempt().
+        self.assertEqual(1, code_only(ENGINE).count("= ProcessBuilder("))
 
 
 class TheFreshness(unittest.TestCase):
     def setUp(self):
         self.fn = body_of(ENGINE, "internal fun hasFreshResolverCache(")
-
-    def test_it_is_restored_at_all(self):
-        self.assertIn("internal fun hasFreshResolverCache(configRoot: File): Boolean", ENGINE)
 
     def test_the_window_is_seven_days(self):
         self.assertIn("internal const val RESOLVER_CACHE_FRESH_MS = 7L * 24 * 60 * 60 * 1000", ENGINE)
@@ -104,15 +151,8 @@ class TheFreshness(unittest.TestCase):
         self.assertIn("it.lastModified() >= cutoff && it.length() > 0", self.fn)
 
     def test_it_reads_the_stable_logs_directory_not_the_run_directory(self):
-        # LOG_DIR is pinned to <configRoot>/logs so the cache outlives each
-        # per-start runtime directory; the freshness check must read the same
-        # place, or it would always answer false.
         self.assertIn('val logs = File(configRoot, "logs")', self.fn)
         self.assertIn('File(root, "logs").mkdirs()', ENGINE)
-        self.assertIn('val logOverride = if (logDir == null) "" else "LOG_DIR = ${tomlString(logDir)}"',
-                      ENGINE)
-        # The run dir is per-start and is wiped at every start; the check must
-        # not mention it.
         self.assertNotIn("runDir", self.fn)
 
     def test_the_root_it_is_asked_about_is_the_configs_own_root(self):
@@ -122,26 +162,15 @@ class TheFreshness(unittest.TestCase):
 
 class LogsModeStaysBounded(unittest.TestCase):
     def test_the_cached_roster_is_capped_at_128(self):
-        # The engine's own cap, from the base asset — this is why "logs" opens
-        # the port in seconds while "resolvers" sweeps all 7629.
         self.assertIn("LOG_SCAN_MAX_RESOLVERS = 128", BASE)
         self.assertIn("LOG_SCAN_MAX_DAYS = 14", BASE)
         self.assertIn("LOG_TO_FILE = true", BASE)
 
-    def test_the_full_roster_is_still_passed_for_the_resolvers_mode(self):
-        # "logs" is a shortcut over the engine's cache, not a replacement of the
-        # roster: the file the full scan reads is still written every start.
+    def test_the_full_roster_is_still_passed_to_the_engine(self):
         self.assertIn('val resolversFile = File(runDir, "client_resolvers.txt").apply { writeText(resolvers) }',
                       ENGINE)
         self.assertIn('"--resolvers", resolversFile.absolutePath', ENGINE)
         self.assertIn("SOURCE_7629", (APP / "MasterDnsResolvers.kt").read_text(encoding="utf-8"))
-
-    def test_the_code_says_why_logs_is_the_shortcut(self):
-        # A future reader must not "simplify" the branch back to a full scan.
-        at = ENGINE.index('startupMode = if (config.fastMode')
-        window = ENGINE[max(0, at - 900):at]
-        self.assertIn("128", window)
-        self.assertIn("7629", window)
 
 
 class TheWorkOf3475IsUntouched(unittest.TestCase):
@@ -155,7 +184,7 @@ class TheWorkOf3475IsUntouched(unittest.TestCase):
                      "ARQ_DATA_NACK_INITIAL_DELAY_SECONDS"):
             self.assertNotIn(gone, BASE)
         self.assertIn("Tun2ProxyEngine", SERVICE)
-        self.assertIn("const val PORT = 10886", (APP / "MasterDnsEngine.kt").read_text(encoding="utf-8"))
+        self.assertIn("const val PORT = 10886", ENGINE)
 
     def test_slipnet_and_the_advanced_settings_are_untouched(self):
         self.assertIn("BRIDGE_PORT = 10886", (APP / "SlipNetEngine.kt").read_text(encoding="utf-8"))

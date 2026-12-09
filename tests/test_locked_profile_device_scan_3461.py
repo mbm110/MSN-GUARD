@@ -236,7 +236,8 @@ class Item4FirstConnect(unittest.TestCase):
         self.assertIn('fields["total"]', SCANNER)
         self.assertIn('event=complete total=', SCANNER)  # documented contract
         # Every engine line (including that complete line) reaches the app log.
-        self.assertIn("forEachLine { line ->\n                    record(line)", ENGINE)
+        # 3.4.81: the reader moved into attempt(), one indent deeper.
+        self.assertIn("forEachLine { line ->\n                        record(line)", ENGINE)
 
 
 class Item5FastBoot(unittest.TestCase):
@@ -248,10 +249,11 @@ class Item5FastBoot(unittest.TestCase):
         self.assertNotIn("startResolverCacheRefresh", SVC)
 
     def test_the_boot_mode_reads_the_cache_freshness(self):
-        self.assertIn(
-            'startupMode = if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"',
-            ENGINE,
-        )
+        # 3.4.81: the freshness no longer picks the FIRST mode — the roster does —
+        # but it still decides whether a stalled sweep may fall back to the log,
+        # so the check and its window stay pinned.
+        self.assertIn("val freshCache = hasFreshResolverCache(root)", ENGINE)
+        self.assertIn("if (!freshCache) {", ENGINE)
         self.assertIn("internal fun hasFreshResolverCache(configRoot: File): Boolean", ENGINE)
         self.assertIn("RESOLVER_CACHE_FRESH_MS", ENGINE)
 
@@ -278,8 +280,8 @@ class Item5FastBoot(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 588", GRADLE)
-        self.assertIn('versionName = "3.4.80"', GRADLE)
+        self.assertIn("versionCode = 589", GRADLE)
+        self.assertIn('versionName = "3.4.81"', GRADLE)
 
 
 if __name__ == "__main__":

@@ -8947,8 +8947,24 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
 // ── ConnectionLog ──
 
 object ConnectionLog {
-    private const val MAX_ENTRIES = 100
-    private const val MAX_FILE_BYTES = 256 * 1024L
+    /**
+     * 3.4.81: 1,000, not 100. The log page is the only place a user can see what
+     * a connect did, and 100 entries covered seconds of a MasterDNS session —
+     * before the 3.4.81 summary a single pool line could fill five of them. A
+     * thousand holds a whole connect, and the renderer still builds one plain
+     * TextView — the engine's per-line clamp is what keeps that affordable, and
+     * it stays where it is.
+     */
+    private const val MAX_ENTRIES = 1000
+
+    /**
+     * 3.4.81: 2 MB, not 256 KB. A five-minute session's export was arriving as
+     * its last 16 seconds because the mirror filled and the rotation kept only
+     * the newer half. 2 MB holds a long session including the boot lines the
+     * diagnosis needs — the beginning of the connect, which was exactly what was
+     * missing from the 3.4.80 log.
+     */
+    private const val MAX_FILE_BYTES = 2L * 1024 * 1024
     private val entries = ArrayDeque<String>()
     private var sink: java.io.File? = null
 

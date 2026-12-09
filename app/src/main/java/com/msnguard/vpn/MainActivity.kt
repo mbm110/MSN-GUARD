@@ -2515,11 +2515,14 @@ class MainActivity : Activity() {
      */
     private fun saveLockedProfileEdits(existing: MasterDnsConfigs.Config?) {
         existing ?: return
+        // 3.4.81: an empty or out-of-range box falls back to the default instead
+        // of refusing the save. The field is the only writer of
+        // MTU_TEST_PARALLELISM_RESOLVERS, so a value the engine cannot honour
+        // must never reach the TOML — and a save that silently keeps 50 is a
+        // better answer than one that drops every other edit on the page.
         val parallelism = masterDnsEditorFields["mtuParallel"]?.text?.toString()?.trim()?.toIntOrNull()
-        if (parallelism == null || parallelism !in 1..10000) {
-            toastShort(Strings.t("MTU_TEST_PARALLELISM must be between 1 and 10000"))
-            return
-        }
+            ?.takeIf { it in 1..10000 }
+            ?: MasterDnsTuning.DEFAULT_MTU_PARALLELISM
         MasterDnsTuning.firstInvalid(masterDnsTuningFields, masterDnsAdvanceValues)?.let { bad ->
             toastShort(Strings.tf("Invalid value for %s", bad.key))
             return
@@ -3636,9 +3639,14 @@ class MainActivity : Activity() {
             },
         ))
 
-        // Parallel MTU tests: integer 1..10000, default 50. Owned by Basic.
+        // Parallel MTU tests: integer 1..10000, default 50 (owned by Basic).
+        // 3.4.81: shows the saved number, and 50 whenever the config has none —
+        // the old `?: "50"` sat behind a let that could still hand back a blank
+        // or a saved value the range check would later refuse.
+        val savedParallelism = existing?.let { masterDnsAdvanceOf(it)[MasterDnsTuning.MTU_PARALLELISM_KEY] }
+            ?.trim()?.toIntOrNull()?.takeIf { it in 1..10000 }
         field("mtuParallel", Strings.t("Parallel MTU tests"),
-            (existing?.let { masterDnsAdvanceOf(it)[MasterDnsTuning.MTU_PARALLELISM_KEY] } ?: "50"),
+            (savedParallelism ?: MasterDnsTuning.DEFAULT_MTU_PARALLELISM).toString(),
             InputType.TYPE_CLASS_NUMBER, ltr = true)
         val mtuCaptionRow = label(
             Strings.t("More parallel MTU tests can make the first connection faster, but may put pressure on the phone."),
@@ -5939,9 +5947,11 @@ class MainActivity : Activity() {
         userOverrides: Map<String, String>,
     ): MasterDnsProfiles.Kind {
         if (!masterDnsFastValue) return MasterDnsProfiles.Kind.CUSTOM
+        // 3.4.81: the middle term used to read the parallelism key out of the
+        // field list, but MasterDnsTuning.parse() skips that key on purpose, so
+        // it could only ever answer the constant. One source for the default.
         val liveParallelism = userOverrides[MasterDnsProfiles.PARALLELISM_KEY]
-            ?: fields.firstOrNull { it.key == MasterDnsProfiles.PARALLELISM_KEY }?.defaultRaw
-            ?: MasterDnsProfiles.FAST_PARALLELISM
+            ?: MasterDnsTuning.DEFAULT_MTU_PARALLELISM.toString()
         return MasterDnsProfiles.derive(
             fields,
             fields.associate { f -> f.key to (userOverrides[f.key] ?: f.defaultRaw) },

@@ -193,10 +193,12 @@ class Item2VerdictLimits(unittest.TestCase):
         self.assertNotIn("scanOverrides", refresh_call)
         # The connect's own call — the first one, in the function that starts
         # the engine — passes none.
+        # 3.4.81: the config file is written inside attempt(), so the connect's
+        # TOML is that function's buildConfigToml call.
         start_at = ENGINE.index('val configFile = File(runDir, "client_config.toml")')
         connect_call = ENGINE[start_at:start_at + 1200]
         connect_call = connect_call[:connect_call.index("logDir = ")]
-        self.assertIn("startupMode = if (config.fastMode", connect_call)
+        self.assertIn("startupMode = mode,", connect_call)
         self.assertNotIn("scanOverrides", connect_call, "a connect passes scanOverrides")
 
     def test_a_connect_toml_is_unchanged_when_no_overrides_are_passed(self):
@@ -390,8 +392,8 @@ class Item6StringsAndVersion(unittest.TestCase):
         self.assertEqual(len(russian_rows), 1160)
 
     def test_version(self):
-        self.assertIn("versionCode = 588", GRADLE)
-        self.assertIn('versionName = "3.4.80"', GRADLE)
+        self.assertIn("versionCode = 589", GRADLE)
+        self.assertIn('versionName = "3.4.81"', GRADLE)
 
 
 if __name__ == "__main__":

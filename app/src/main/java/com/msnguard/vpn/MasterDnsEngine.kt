@@ -47,6 +47,31 @@ object MasterDnsEngine {
     private const val READY_POLL_MS = 150L
 
     /**
+     * 3.4.81: how long the full-roster attempt gets before the log fallback.
+     *
+     * 60 s is not a guess about scan speed — it is the deadline past which the
+     * connect stops waiting to find out. The engine opens its listener after its
+     * first healthy resolvers, which is seconds at 50 parallel MTU tests; a
+     * sweep that has not reached that point in a minute is stalled, and the
+     * cached roster is the better bet. The fallback has its own budget
+     * ([LOGS_READY_WAIT_MS]) so it cannot become an open-ended wait either.
+     */
+    internal const val RESOLVERS_READY_WAIT_MS = 60_000L
+
+    /**
+     * 3.4.81: the fallback's own budget, so a second attempt cannot become the
+     * old open-ended CONNECTING wait. "logs" tests at most
+     * LOG_SCAN_MAX_RESOLVERS (128) cached resolvers at MTU_TEST_PARALLELISM_LOGS
+     * (32) with a 1.5 s timeout and 3 retries — ~20 s worst case plus the
+     * handshake — so a minute means the engine is stuck, not busy.
+     */
+    internal const val LOGS_READY_WAIT_MS = 60_000L
+
+    /** STARTUP_MODE values; the engine's own two spellings. */
+    internal const val STARTUP_RESOLVERS = "resolvers"
+    internal const val STARTUP_LOGS = "logs"
+
+    /**
      * 3.4.75: how long a start waits for a previous session's listener to let go
      * of the port. The engine's own bind failure is a one-line message buried in
      * a log nobody reads at that moment; failing here names the real cause.
@@ -147,9 +172,20 @@ object MasterDnsEngine {
         // machine list this size is ~zero — the count matters, the roster
         // does not — so clamp every engine line to a small budget before it
         // reaches either buffer. Only MasterDNS output passes through here.
-        val clamped = if (line.length > MAX_LOG_LINE) {
-            line.substring(0, MAX_LOG_LINE) + "…(+" + (line.length - MAX_LOG_LINE) + " chars)"
-        } else line
+        // 3.4.81 (work 2): before the clamp, and before anything is written, the
+        // pool roster is reduced to its counts. The field log for 3.4.80 was 16
+        // seconds of a five-minute session: each WD_RESOLVERS line carries the
+        // whole pool (~2,000 chars after the clamp), the engine prints about six
+        // a second while the pool churns, and the 256 KB mirror filled in ~20 s —
+        // so the rotation kept the newest half and the connect's own beginning
+        // was gone. IPs are coded in the export anyway and the diagnostic value
+        // is the count, so the log gets counts and nothing else. The raw line has
+        // already been offered to the three readers above, so no number on screen
+        // or in the stats changes.
+        val logged = summarizePool(line)
+        val clamped = if (logged.length > MAX_LOG_LINE) {
+            logged.substring(0, MAX_LOG_LINE) + "…(+" + (logged.length - MAX_LOG_LINE) + " chars)"
+        } else logged
         ConnectionLog.record("MasterDNS: $clamped")
         synchronized(logLock) {
             logLines.addLast(clamped)
@@ -165,6 +201,40 @@ object MasterDnsEngine {
      * summarized to their head + count. See [record].
      */
     internal const val MAX_LOG_LINE = 2_000
+
+    /**
+     * The engine's pool roster, as [MasterDnsStats] reads it.
+     *
+     * standby is optional here on purpose: the shipped binaries print all three
+     * cells, but a build that drops standby still has counts worth logging.
+     */
+    private val POOL_LINE = Regex("""WD_RESOLVERS\s+active=(\S+)(?:\s+standby=(\S+))?\s+valid=(\S+)""")
+
+    /**
+     * 3.4.81 (work 2): `WD_RESOLVERS active=<ips> standby=<ips> valid=<ips>` →
+     * `WD_RESOLVERS active=<n> standby=<n> valid=<n>`.
+     *
+     * Counts only, and counted exactly as [MasterDnsStats] counts them (markup
+     * stripped, `-` and blanks are zero, commas separate), so the line in the log
+     * and the numbers on the MAIN screen can never disagree. Every other line is
+     * returned untouched — this is the only summary in the log.
+     */
+    private fun summarizePool(line: String): String {
+        if (!line.contains("WD_RESOLVERS")) return line
+        val text = MARKUP.replace(ANSI.replace(line, ""), "")
+        val m = POOL_LINE.find(text) ?: return line
+        val active = countLabels(m.groupValues[1])
+        val standby = countLabels(m.groupValues[2])
+        val valid = countLabels(m.groupValues[3])
+        return buildString {
+            append("WD_RESOLVERS active=").append(active)
+            if (m.groupValues[2].isNotEmpty()) append(" standby=").append(standby)
+            append(" valid=").append(valid)
+        }
+    }
+
+    private fun countLabels(list: String): Int =
+        list.split(',').count { it.isNotBlank() && it != "-" }
 
     /** Stop an in-flight startup immediately (user cancelled the connect). */
     fun cancelStartup() {
@@ -251,26 +321,9 @@ object MasterDnsEngine {
         // a scan can never drift apart in shape. 3.4.64: the editor's scan
         // deliberately judges at easier limits than this connect (see
         // buildConfigToml); a connect passes no overrides and keeps its own.
-        val configFile = File(runDir, "client_config.toml").apply {
-            writeText(
-                buildConfigToml(
-                    context, config, key,
-                    // 3.4.76: boot from the log again. 3.4.75 pinned this to
-                    // "resolvers" for every start, so a Fast connect waited on a
-                    // full 7629-resolver MTU scan (~30 min at ~4/s) before the
-                    // listener ever opened; the app sat on CONNECTING until the
-                    // user gave up. A fresh cache is a roster this carrier has
-                    // already proved, and the engine tests at most
-                    // LOG_SCAN_MAX_RESOLVERS (128) of them, so the port opens in
-                    // seconds. Fast off, or a stale/empty cache, still asks for
-                    // the full scan — the mode is a choice, not a default.
-                    startupMode = if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers",
-                    listenHost = listenHost,
-                    listenPort = listenPort,
-                    logDir = File(root, "logs").absolutePath,
-                )
-            )
-        }
+        // 3.4.81: the config TOML is written per ATTEMPT, not once here — a
+        // fallback from the full scan to the log roster is a different
+        // STARTUP_MODE in the same file. See attempt() below.
 
         // 3.4.75 (work 7): a previous session's listener must let go of the port
         // before ours can have it. 3 s at 100 ms, then this connect fails with
@@ -290,59 +343,134 @@ object MasterDnsEngine {
                 "method=${config.method}, listen=$listenHost:$listenPort"
         )
 
-        val proc = ProcessBuilder(
-            binary.absolutePath,
-            "--config", configFile.absolutePath,
-            "--resolvers", resolversFile.absolutePath,
-        ).apply {
-            directory(runDir)
-            redirectErrorStream(true)
-            redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
-        }.start()
-        process = proc
-        activeId = config.id
-        activeEngine = engine
+        // 3.4.81: boot from the full roster, always.
+        //
+        // 3.4.76 sent a Fast connect with a fresh cache to "logs", and the field
+        // log for 3.4.80 is why that is now wrong: the cache's numbers were
+        // accepted with no minimum check (BootstrapFromLogs marks any entry with
+        // a positive MTU valid), so a session that measured a 320-byte resolver
+        // wrote 320 into the cache and every later boot inherited it — a 125/320
+        // pair, downloads at 0–2.4 KB/s, and no Telegram. A fresh install took
+        // the full scan and still landed on the same pair, so the mode was not
+        // the only cause; the mode is still the one thing that can carry a bad
+        // number forward, and the engine's own "resolvers" boot is what
+        // WhiteDNS's live TOML does.
+        //
+        // The fallback below exists because 3.4.75's always-"resolvers" build
+        // hung on CONNECTING when that scan never opened its listener (3.4.75
+        // field log): a full sweep that stalls must not be the end of the
+        // connect. 60 s is the budget; past it the mode changes, not the wait.
+        val freshCache = hasFreshResolverCache(root)
 
-        // Reader thread: mirror output into the bounded log. No readiness
-        // marker is watched for any more — the listener is the readiness.
-        val pipe = Thread({
-            try {
-                proc.inputStream.bufferedReader().forEachLine { line ->
-                    record(line)
+        /**
+         * One launch: writes this attempt's TOML, starts the engine, waits for
+         * the SOCKS listener. True when it opened; false only on [waitMs]
+         * running out with the engine still alive — every other ending throws.
+         */
+        fun attempt(mode: String, waitMs: Long?, what: String): Boolean {
+            // stop() removed the previous attempt's runtime directory, so both
+            // files are written here rather than reused.
+            runDir.mkdirs()
+            runtimeDir = runDir
+            File(runDir, "client_resolvers.txt").writeText(resolvers)
+            val configFile = File(runDir, "client_config.toml").apply {
+                writeText(
+                    buildConfigToml(
+                        context, config, key,
+                        startupMode = mode,
+                        listenHost = listenHost,
+                        listenPort = listenPort,
+                        logDir = File(root, "logs").absolutePath,
+                    )
+                )
+            }
+            record("Startup mode: $mode — $what")
+            val proc = ProcessBuilder(
+                binary.absolutePath,
+                "--config", configFile.absolutePath,
+                "--resolvers", resolversFile.absolutePath,
+            ).apply {
+                directory(runDir)
+                redirectErrorStream(true)
+                redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+            }.start()
+            process = proc
+            activeId = config.id
+            activeEngine = engine
+
+            // Reader thread: mirror output into the bounded log. No readiness
+            // marker is watched for any more — the listener is the readiness.
+            val pipe = Thread({
+                try {
+                    proc.inputStream.bufferedReader().forEachLine { line ->
+                        record(line)
+                    }
+                } catch (_: Exception) {
+                    // The pipe closes on stop(); that is the normal exit.
                 }
-            } catch (_: Exception) {
-                // The pipe closes on stop(); that is the normal exit.
-            }
-        }, "MasterDnsLogReader").apply { isDaemon = true }
-        reader = pipe
-        pipe.start()
+            }, "MasterDnsLogReader").apply { isDaemon = true }
+            reader = pipe
+            pipe.start()
 
-        // 3.4.75 (work 7): wait for the listener while the engine lives, with no
-        // deadline of our own. The engine only opens it after its MTU tests and
-        // its session handshake, so answering proves the session; and an engine
-        // that prints one of START_FAILURES is done trying, so waiting out the
-        // old 180 s only delayed an error message the engine had already given.
-        val probeHost = probeHost(listenHost)
-        while (proc.isAlive) {
-            if (cancelled.get()) {
-                stop()
-                error("MasterDNS startup cancelled")
+            // 3.4.75 (work 7): wait for the listener while the engine lives. An
+            // engine that prints one of START_FAILURES is done trying, so its
+            // verdict ends the wait at once; only the first attempt carries a
+            // deadline of its own ([waitMs]).
+            val probeHost = probeHost(listenHost)
+            val deadline = waitMs?.let { System.currentTimeMillis() + it }
+            while (proc.isAlive) {
+                if (cancelled.get()) {
+                    stop()
+                    error("MasterDNS startup cancelled")
+                }
+                startupFailure()?.let { message ->
+                    val code = exitCodeOf(proc)
+                    stop()
+                    error("MasterDNS refused to start: $message (exit code $code)")
+                }
+                if (portOpen(probeHost, listenPort)) return true
+                if (deadline != null && System.currentTimeMillis() >= deadline) return false
+                Thread.sleep(READY_POLL_MS)
             }
-            startupFailure()?.let { message ->
-                val code = exitCodeOf(proc)
-                stop()
-                error("MasterDNS refused to start: $message (exit code $code)")
-            }
-            if (portOpen(probeHost, listenPort)) {
-                record("Session ready — SOCKS listener on $listenHost:$listenPort")
-                return
-            }
-            Thread.sleep(READY_POLL_MS)
+            val code = exitCodeOf(proc)
+            val tail = synchronized(logLock) { (if (sessionLines.isEmpty()) logLines else sessionLines).takeLast(6).joinToString(" ") }
+            stop()
+            error("MasterDNS engine exited before its listener opened (exit code $code): $tail")
         }
-        val code = exitCodeOf(proc)
-        val tail = synchronized(logLock) { (if (sessionLines.isEmpty()) logLines else sessionLines).takeLast(6).joinToString(" ") }
+
+        if (attempt(STARTUP_RESOLVERS, RESOLVERS_READY_WAIT_MS, "full scan of the roster")) {
+            record("Session ready — SOCKS listener on $listenHost:$listenPort (startup: $STARTUP_RESOLVERS)")
+            return
+        }
+
+        // The scan stalled. Say so before touching anything, so the export shows
+        // both attempts even if the fallback fails too.
+        record(
+            "Startup mode: $STARTUP_RESOLVERS opened no SOCKS listener within " +
+                "${RESOLVERS_READY_WAIT_MS / 1000}s"
+        )
         stop()
-        error("MasterDNS engine exited before its listener opened (exit code $code): $tail")
+        if (!freshCache) {
+            // Nothing to fall back to: fail with the reason instead of sitting
+            // on CONNECTING until the user gives up.
+            error(
+                "MasterDNS: the full scan opened no SOCKS listener within " +
+                    "${RESOLVERS_READY_WAIT_MS / 1000}s and there is no fresh resolver cache to fall back to"
+            )
+        }
+        record("Startup mode: falling back to $STARTUP_LOGS — a fresh resolver cache this carrier already proved")
+        if (!attempt(STARTUP_LOGS, LOGS_READY_WAIT_MS, "cached roster")) {
+            record(
+                "Startup mode: $STARTUP_LOGS opened no SOCKS listener within " +
+                    "${LOGS_READY_WAIT_MS / 1000}s"
+            )
+            stop()
+            error(
+                "MasterDNS: neither mode opened a SOCKS listener (roster ${RESOLVERS_READY_WAIT_MS / 1000}s, " +
+                    "cached roster ${LOGS_READY_WAIT_MS / 1000}s)"
+            )
+        }
+        record("Session ready — SOCKS listener on $listenHost:$listenPort (startup: $STARTUP_LOGS)")
     }
 
     /**

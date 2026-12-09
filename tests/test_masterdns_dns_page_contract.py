@@ -274,10 +274,13 @@ class EveryFieldReachesTheEngine(unittest.TestCase):
         self.assertIn("MasterDnsTuning.MTU_PARALLELISM_KEY", UI)
         self.assertIn("parallelism !in 1..10000", UI)
 
-    def test_fast_switch_drives_startup_mode(self):
+    def test_fast_switch_no_longer_drives_the_startup_mode(self):
+        # 3.4.81: the switch keeps its wiring into the config, but the boot mode
+        # is always the full roster (test_boot_from_logs_3476).
         self.assertIn("masterDnsFastValue = fastSwitch.isChecked", UI)
         self.assertIn("fastMode = masterDnsFastValue,", UI)
-        self.assertIn('startupMode = if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"', ENGINE)
+        self.assertNotIn('if (config.fastMode && hasFreshResolverCache(root)) "logs"', ENGINE)
+        self.assertIn("attempt(STARTUP_RESOLVERS, RESOLVERS_READY_WAIT_MS", ENGINE)
         self.assertIn(r'appendLine("STARTUP_MODE = \"$startupMode\"")', ENGINE)
 
     def test_resolvers_land_in_the_file_the_engine_reads(self):
@@ -1192,8 +1195,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 588", GRADLE)
-        self.assertIn('versionName = "3.4.80"', GRADLE)
+        self.assertIn("versionCode = 589", GRADLE)
+        self.assertIn('versionName = "3.4.81"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

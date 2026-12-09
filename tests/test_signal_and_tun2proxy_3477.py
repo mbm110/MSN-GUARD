@@ -158,11 +158,10 @@ class TheTun2ProxyCommand(unittest.TestCase):
 
 
 class NothingElseMoved(unittest.TestCase):
-    def test_the_boot_mode_is_still_the_log_or_the_roster(self):
-        self.assertIn(
-            'startupMode = if (config.fastMode && hasFreshResolverCache(root)) "logs" else "resolvers"',
-            ENGINE,
-        )
+    def test_the_boot_mode_is_still_the_roster_then_the_log(self):
+        # 3.4.81 reversed the order: roster first, the cached log as fallback.
+        self.assertIn("attempt(STARTUP_RESOLVERS, RESOLVERS_READY_WAIT_MS", ENGINE)
+        self.assertIn("attempt(STARTUP_LOGS, LOGS_READY_WAIT_MS,", ENGINE)
 
     def test_the_port_and_the_watchdog_are_unchanged(self):
         self.assertIn("const val PORT = 10886", ENGINE)
@@ -177,8 +176,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("Hev (mapdns", region)
 
     def test_the_build_is_3_4_77(self):
-        self.assertIn("versionCode = 588", GRADLE)
-        self.assertIn('versionName = "3.4.80"', GRADLE)
+        self.assertIn("versionCode = 589", GRADLE)
+        self.assertIn('versionName = "3.4.81"', GRADLE)
 
 
 if __name__ == "__main__":

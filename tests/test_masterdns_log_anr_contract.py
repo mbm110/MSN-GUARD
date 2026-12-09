@@ -20,8 +20,12 @@ SERVICE = (ROOT / "app/src/main/java/com/msnguard/vpn/MsnGuardVpnService.kt").re
 
 # 1) record() clamps every engine line before both buffers
 assert "MAX_LOG_LINE" in ENGINE, "engine lost the per-line clamp constant"
-assert "line.length > MAX_LOG_LINE" in ENGINE, \
+assert "logged.length > MAX_LOG_LINE" in ENGINE, \
     "record() no longer tests the clamp before storing"
+# 3.4.81: the clamp now runs on the pooled summary (work 2), so the order is
+# summary -> clamp -> buffers, and the raw line still reaches the readers first.
+assert ENGINE.index("val logged = summarizePool(line)") < ENGINE.index("logged.length > MAX_LOG_LINE"), \
+    "the pool summary must run before the clamp"
 assert "ConnectionLog.record(\"MasterDNS: $clamped\")" in ENGINE, \
     "the unclamped line still reaches ConnectionLog"
 assert "logLines.addLast(clamped)" in ENGINE, \
