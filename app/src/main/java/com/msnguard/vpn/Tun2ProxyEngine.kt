@@ -67,12 +67,15 @@ object Tun2ProxyEngine {
     /** How long [stop] waits for the run loop to return before giving up. */
     private const val STOP_JOIN_MS = 1_500L
 
+    /** The logcat tag tun2proxy's own crate writes under. */
+    private const val NATIVE_LOG_TAG = "tun2proxy"
+
+    /** How many of its lines the app log keeps; enough for a cause, bounded for the ring. */
+    private const val NATIVE_TAIL_LINES = 6
+
     private val running = AtomicBoolean(false)
 
     @Volatile private var thread: Thread? = null
-
-    /** The dup'ed fd the native side was given; -1 until a start owns one. */
-    @Volatile private var ownedFd: Int = -1
 
     @Volatile private var lastError: String = ""
 
@@ -110,33 +113,38 @@ object Tun2ProxyEngine {
     /**
      * Hands [tun]'s fd to tun2proxy and starts its run loop on a thread.
      *
-     * Returns false only when the library cannot be loaded for this ABI or the
-     * run loop refuses to start; a later native death surfaces through
-     * [isRunning] and [lastError], which the 1 s watchdog reads.
+     * 3.4.78: the fd is the interface's own ([ParcelFileDescriptor.getFd]),
+     * exactly as WhiteDNS passes `tun.fd`. No dup and no detach — with
+     * `--close-fd-on-drop false` the library never closes it, so
+     * [MsnGuardVpnService] keeps sole ownership of the interface and closing it
+     * stays that side's job. The 3.4.77 dup existed only to give the engine a
+     * fd it could close itself, and it never did.
+     *
+     * Returns false only when the fd cannot be read or the run loop refuses to
+     * start; a later native death surfaces through [isRunning] and [lastError],
+     * which the 1 s watchdog reads.
      */
     fun start(tun: ParcelFileDescriptor, socksPort: Int): Boolean {
         if (running.get()) return true
         lastError = ""
         val rawFd = try {
-            // dup, so the service still owns the fd it will close on disconnect
-            val dup = ParcelFileDescriptor.dup(tun.fileDescriptor)
-            dup.detachFd()
+            tun.fd
         } catch (t: Throwable) {
-            lastError = "could not duplicate the TUN fd: ${t.message}"
+            lastError = "could not read the TUN fd: ${t.message}"
             ConnectionLog.record("Tun2Proxy: $lastError")
             return false
         }
-        ownedFd = rawFd
         val cli = command(socksPort, rawFd)
         ConnectionLog.record("Tun2Proxy: starting — $cli")
         running.set(true)
         val worker = Thread({
             try {
                 val rc = Tun2proxy.run(cli, MTU.toChar())
-                if (rc != 0) {
-                    lastError = "the run loop exited with code $rc"
-                    ConnectionLog.record("Tun2Proxy: $lastError")
-                }
+                // 3.4.78: always, zero included. A clean exit used to write
+                // nothing at all, which is why 3.4.77's phone log shows the
+                // watchdog's "engine stopped" with no cause above it.
+                ConnectionLog.record("Tun2Proxy: run loop returned $rc")
+                if (rc != 0) lastError = "the run loop exited with code $rc"
             } catch (t: Throwable) {
                 // UnsatisfiedLinkError is an Error, not an Exception: this is
                 // exactly the ABI-mismatch case, and it must be reported, not
@@ -144,8 +152,10 @@ object Tun2ProxyEngine {
                 lastError = "${t.javaClass.simpleName}: ${t.message}"
                 ConnectionLog.record("Tun2Proxy: failed — $lastError")
             } finally {
+                // 3.4.78: the library's own logcat lines carry the native
+                // reason for a return; pull the tail before the thread dies.
+                recordNativeTail()
                 running.set(false)
-                closeOwnedFd()
             }
         }, "Tun2Proxy").apply { isDaemon = true }
         thread = worker
@@ -154,11 +164,15 @@ object Tun2ProxyEngine {
     }
 
     /**
-     * Cancels the run loop and waits for it, then releases the fd.
+     * Cancels the run loop and waits for it, then releases the thread.
      *
      * The join matters: the run loop owns threads that touch the fd, and the
      * service closes the TUN right after this returns. A loop that ignores the
      * cancel is reported and left to its own exit — never blocked on forever.
+     *
+     * 3.4.78: nothing is closed here. The fd is the service's own TUN fd, not a
+     * copy this object adopted, so releasing it is [MsnGuardVpnService]'s job
+     * and doing it here would close the interface out from under it.
      */
     fun stop() {
         val worker = thread
@@ -171,14 +185,37 @@ object Tun2ProxyEngine {
         }
         thread = null
         running.set(false)
-        closeOwnedFd()
     }
 
-    /** Closes the dup'ed fd exactly once; -1 means nothing to close. */
-    private fun closeOwnedFd() {
-        val fd = ownedFd
-        if (fd < 0) return
-        ownedFd = -1
-        runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+    /**
+     * Copies the tail of tun2proxy's own logcat lines into the app log.
+     *
+     * The library writes through the `tun2proxy` tag and nothing carried those
+     * lines into our ring, which is why the 3.4.77 phone log shows a clean
+     * return with no native reason anywhere. `-d` dumps the buffer and quits
+     * (no reader thread to own or stop), `-t` bounds how much comes back, and
+     * `-s <tag>:W` limits it to this one tag at warn and above.
+     *
+     * Best effort by construction: a missing binary, a refused exec or a
+     * logcat that never answers must never affect the tunnel, only the log.
+     */
+    private fun recordNativeTail(tag: String = NATIVE_LOG_TAG) {
+        runCatching {
+            val proc = ProcessBuilder(
+                "logcat", "-d", "-t", NATIVE_TAIL_LINES.toString(), "-s", "$tag:W"
+            ).redirectErrorStream(true).start()
+            val lines = proc.inputStream.bufferedReader().use { it.readLines() }
+            if (!proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) proc.destroy()
+            val kept = lines.filter { it.isNotBlank() && !it.startsWith("---------") }
+            if (kept.isEmpty()) {
+                ConnectionLog.record("Tun2Proxy: no native logcat lines for tag $tag")
+                return@runCatching
+            }
+            for (line in kept) ConnectionLog.record("Tun2Proxy[native]: $line")
+        }.onFailure { t ->
+            ConnectionLog.record(
+                "Tun2Proxy: native log unreadable (${t.javaClass.simpleName}: ${t.message})"
+            )
+        }
     }
 }
