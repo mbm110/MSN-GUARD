@@ -367,12 +367,46 @@ class MainActivity : Activity() {
      */
     private val dnsScanHandler = android.os.Handler(android.os.Looper.getMainLooper())
     @Volatile private var dnsScanTickerOn = false
+    /**
+     * 3.4.86: the line [showConnected] wrote, kept so the proxy-mode scan can
+     * hand it back when the engine's scan settles. Nothing else writes the
+     * detail line while a session is connected, so this is the only owner.
+     */
+    private var connectedDetailText: String? = null
     private val dnsScanRunnable = object : Runnable {
         override fun run() {
             if (!dnsScanTickerOn || isFinishing || isDestroyed) return
+            // 3.4.85 took the Verifying gate out of a proxy-mode DNS connect, and
+            // that gate was where this ticker started — so the scan numbers the
+            // engine keeps printing never reached either surface. The engine
+            // scans AFTER the session is proven here (the service waits for the
+            // s0 listener, not for the scan), so the numbers ride the connected
+            // line until the scan settles, then the line goes back to its own
+            // text. VPN mode keeps the window it always had: while Connecting.
+            val proxyScan = TunnelStatus.isProxyMode && isDnsSession()
+            if (proxyScan) {
+                if (dnsScanFinished() || visualState != OrbitDialView.State.CONNECTED) {
+                    if (visualState == OrbitDialView.State.CONNECTED) {
+                        connectedDetailText?.let { connectionDetail.text = it }
+                    }
+                    stopDnsScanTicker()
+                    renderMasterDnsBar()
+                    return
+                }
+                dnsScanLabelLine()?.let {
+                    connectionDetail.text = it
+                    renderMasterDnsBar()
+                }
+                dnsScanHandler.postDelayed(this, DNS_SCAN_REFRESH_MS)
+                return
+            }
+            if (visualState != OrbitDialView.State.CONNECTING) {
+                stopDnsScanTicker()
+                return
+            }
             val line = dnsScanLabelLine()
             if (line != null) {
-                if (visualState == OrbitDialView.State.CONNECTING) connectionDetail.text = line
+                connectionDetail.text = line
                 renderMasterDnsBar()
             }
             dnsScanHandler.postDelayed(this, DNS_SCAN_REFRESH_MS)
@@ -1527,8 +1561,23 @@ class MainActivity : Activity() {
     )
 
     /** The word the row and the MAIN line both start with, in the live phase. */
-    private fun dnsScanLabel(): String =
-        if (verifyInFlight) Strings.t("Verifying…") else Strings.t("Connecting…")
+    private fun dnsScanLabel(): String = when {
+        // 3.4.86: a proxy-mode DNS scan runs after the session is Connected, so
+        // the label has to agree with the dial rather than say Connecting.
+        visualState == OrbitDialView.State.CONNECTED -> Strings.t("Connected")
+        verifyInFlight -> Strings.t("Verifying…")
+        else -> Strings.t("Connecting…")
+    }
+
+    /**
+     * True once the engine has reported the scan it is running as finished.
+     * Until it reports any count at all this is false — a scan that has not
+     * started yet is not a scan that has settled.
+     */
+    private fun dnsScanFinished(): Boolean {
+        val s = DnsScanProgress.current() ?: return false
+        return s.total > 0 && s.done >= s.total
+    }
 
     /**
      * The one resolved line, shared by the DNS bar and MAIN so the two can never
@@ -3264,7 +3313,13 @@ class MainActivity : Activity() {
         // same row — `Connecting… · Scanning resolvers 16 / 7629 · 8 healthy` —
         // and MAIN prints the identical string. A session with no counts yet
         // keeps the plain word (never "0 / 0").
-        val shownLabel = if (verifying || connecting) (dnsScanLabelLine() ?: label) else label
+        // 3.4.86: in proxy mode the engine scans after the session is Connected,
+        // so the numbers stay on the Connected row until the scan settles
+        // instead of vanishing the moment the s0 listener answers.
+        val proxyScanLive =
+            sessionConnected && TunnelStatus.isProxyMode && !dnsScanFinished()
+        val shownLabel =
+            if (verifying || connecting || proxyScanLive) (dnsScanLabelLine() ?: label) else label
         val dotColor = row.dotColor
         val icon = row.icon
         val spinning = row.spinning
@@ -4633,7 +4688,7 @@ class MainActivity : Activity() {
                 isHintEnabled = false
                 boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                 setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-                boxStrokeColor = frameStroke(DIVIDER)
+                boxStrokeColor = dnsBoxStroke(DIVIDER)
             }
         fun numberInput(key: String, title: String, value: Int): LinearLayout {
             val range = cottenNumberRanges[key]
@@ -5059,7 +5114,7 @@ class MainActivity : Activity() {
                 isHintEnabled = false
                 boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                 setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-                boxStrokeColor = frameStroke(dnsStroke)
+                boxStrokeColor = dnsBoxStroke(dnsStroke)
             }
 
         /** Free-text field; [onChange] sees every keystroke. */
@@ -5997,7 +6052,7 @@ class MainActivity : Activity() {
             isHintEnabled = false
             boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
             setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-            boxStrokeColor = frameStroke(dnsPageStroke)
+            boxStrokeColor = dnsBoxStroke(dnsPageStroke)
             endIconMode = com.google.android.material.textfield.TextInputLayout.END_ICON_DROPDOWN_MENU
             setEndIconTintList(android.content.res.ColorStateList.valueOf(dnsPageMuted))
         }
@@ -15500,7 +15555,13 @@ class MainActivity : Activity() {
         // engine keeps scanning in the background (the early-connect case).
         // 3.4.72: a SlipNet display scan is also ended here — its numbers only
         // describe the connect, and it would otherwise keep probing after it.
-        stopDnsScanTicker()
+        // 3.4.86: except in proxy mode, where the session is proven by its s0
+        // listener while the engine is in the middle of its scan — there the
+        // numbers are the only thing that tells the user the connect is still
+        // working, so the ticker keeps running until the scan settles.
+        val proxyScanAfterConnect =
+            TunnelStatus.isProxyMode && isDnsSession() && !dnsScanFinished()
+        if (proxyScanAfterConnect) startDnsScanTicker() else stopDnsScanTicker()
         DnsDisplayScan.cancel()
         visualState = OrbitDialView.State.CONNECTED
         // The screen now claims the session — tell the row it may too. This
@@ -15536,6 +15597,10 @@ class MainActivity : Activity() {
             restored -> Strings.tf("%s tunnel recovered", transportLabel())
             else -> Strings.tf("%s tunnel is active", transportLabel())
         }
+        // 3.4.86: this line is what the proxy-mode scan hands back to when the
+        // engine's scan settles; cached here because nothing else rewrites it
+        // while the session stays connected.
+        connectedDetailText = connectionDetail.text?.toString()
         footerWave.setLit(true)
         chipLatency.text = Strings.t("Latency …")
         startSessionTimer(restored)

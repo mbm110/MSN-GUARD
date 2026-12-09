@@ -123,3 +123,6 @@ class EverythingElseInTheSheetIsWhereItWas(unittest.TestCase):
 
     def test_the_sheet_is_still_reachable_from_warp_setting(self):
         self.assertIn("showMasqueSniSheet()", SCREEN)
+
+if __name__ == "__main__":
+    unittest.main()

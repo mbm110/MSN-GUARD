@@ -77,3 +77,6 @@ class Item2TheVersionMovedOn(unittest.TestCase):
         gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
         self.assertIn("versionCode = 594", gradle)
         self.assertIn('versionName = "3.4.86"', gradle)
+
+if __name__ == "__main__":
+    unittest.main()

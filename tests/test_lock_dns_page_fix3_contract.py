@@ -414,12 +414,15 @@ class DnsPolishFix4(unittest.TestCase):
         self.assertNotIn("12f, MUTED", self.dns, "no DNS caption may stay on the dim palette value")
 
     def test_field_borders_are_visible(self):
-        # 3.4.85: the same stroke behind frameStroke, so the dark theme keeps the
-        # lifted `dnsStroke` edge and the light one gets the Foxy frame.
-        self.assertIn("boxStrokeColor = frameStroke(dnsStroke)", self.dns, "the section's outline boxes need a visible edge")
+        # 3.4.85 gave the section's outline boxes a stroke behind frameStroke.
+        # 3.4.86 work 3 moved every DNS page box to dnsBoxStroke, which is pure
+        # black in Light and hands back this same fallback in Dark — so the dark
+        # theme keeps the lifted `dnsStroke` edge it had, and Light gets the
+        # black frame instead of a cycling one.
+        self.assertIn("boxStrokeColor = dnsBoxStroke(dnsStroke)", self.dns, "the section's outline boxes need a visible edge")
         # The shared dropdown lives at class level and cannot see the section's
         # locals, so it carries the same ramp under its own name.
-        self.assertIn("boxStrokeColor = frameStroke(dnsPageStroke)", UI)
+        self.assertIn("boxStrokeColor = dnsBoxStroke(dnsPageStroke)", UI)
         self.assertNotIn("boxStrokeColor = DIVIDER", self.dns)
 
     def test_section_titles_use_the_accent(self):

@@ -275,3 +275,6 @@ class Item1TheTenStrings(unittest.TestCase):
         for key in TEN[3:5]:
             with self.subTest(key=key):
                 self.assertIn('Strings.t("%s")' % key, UI)
+
+if __name__ == "__main__":
+    unittest.main()
