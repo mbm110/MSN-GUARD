@@ -203,7 +203,9 @@ class OneSwitchEverywhere(unittest.TestCase):
         block = slice_between(UI, "val fastSwitch =", "masterDnsFastValue = fastSwitch.isChecked")
         self.assertIn("dnsSwitch(existing?.fastMode ?: true)", block)
         # The value it writes on toggle is the feature; the look is the fix.
-        self.assertIn("setOnCheckedChangeListener { _, on -> masterDnsFastValue = on }", block)
+        self.assertIn("masterDnsFastValue = on", block)
+        # 3.4.80: the profile label reads this switch, so the toggle re-derives it.
+        self.assertIn("masterDnsProfileRefresh?.invoke()", block)
 
     def test_advanced_bool_rows_use_the_helper(self):
         block = slice_between(
@@ -278,8 +280,8 @@ class OneSwitchEverywhere(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_single_step_bump(self):
-        self.assertIn("versionCode = 587", GRADLE)
-        self.assertIn('versionName = "3.4.79"', GRADLE)
+        self.assertIn("versionCode = 588", GRADLE)
+        self.assertIn('versionName = "3.4.80"', GRADLE)
 
 
 if __name__ == "__main__":

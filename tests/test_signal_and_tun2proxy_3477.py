@@ -97,10 +97,13 @@ class TheConnectedSignal(unittest.TestCase):
             self.assertIn(name, SERVICE, f"{name} disappeared")
 
     def test_nothing_else_came_back_with_it(self):
-        # The prompt restores six lines, not the 3.4.74 refresh or keepalive.
+        # The 3.4.77 prompt restored six lines, not the 3.4.74 refresh.
         self.assertNotIn("startResolverCacheRefresh", TUNNEL_CODE)
-        self.assertNotIn("DnsKeepalive.start", TUNNEL_CODE)
         self.assertNotIn("startResolverCacheRefresh", SERVICE)
+        # 3.4.80's correction put the app-side keepalive back on this path on
+        # purpose (WhiteDNS runs it in its VPN service), so it is no longer
+        # forbidden here — test_mtu_log_and_parity_3480 pins its position.
+        self.assertIn("DnsKeepalive.start(dnsSocksPort)", TUNNEL_CODE)
 
 
 class TheTun2ProxyCommand(unittest.TestCase):
@@ -174,8 +177,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("Hev (mapdns", region)
 
     def test_the_build_is_3_4_77(self):
-        self.assertIn("versionCode = 587", GRADLE)
-        self.assertIn('versionName = "3.4.79"', GRADLE)
+        self.assertIn("versionCode = 588", GRADLE)
+        self.assertIn('versionName = "3.4.80"', GRADLE)
 
 
 if __name__ == "__main__":

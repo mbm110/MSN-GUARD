@@ -3932,6 +3932,12 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 repostNotification()
                 startMasterDnsTrafficPolling()
                 startWatchdog()
+                // 3.4.80: the app-side keepalive, back on this path. 3.4.74 had
+                // it exactly here; 3.4.75's rebuild of the DNS path kept only the
+                // proxy-mode call, and WhiteDNS runs it in its VPN service too
+                // (behind trafficWarmupEnabled, which is on for this config).
+                // The probe itself is unchanged; stop() already runs on teardown.
+                DnsKeepalive.start(dnsSocksPort)
             } catch (e: Exception) {
                 // 3.4.36 (field log 11): the second connect failed and its
                 // engine output had already scrolled out of the exported
@@ -4115,10 +4121,22 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         torTrafficTask?.cancel(false)
         masterDnsTxBase = -1L
         masterDnsRxBase = -1L
+        // The first MTU beat is a minute after the session came up; the engine's
+        // own line has just been written, so an immediate repeat adds nothing.
+        lastSyncedMtuBeatAt = SystemClock.elapsedRealtime()
         torTrafficTask = ladderScheduler.scheduleAtFixedRate({
             try {
                 // 3.4.51: the SlipNet engines feed the same uid counters.
                 if (!MasterDnsEngine.isRunning && !SlipNetEngine.isRunning) return@scheduleAtFixedRate
+                // 3.4.80: the synced MTU, repeated every 60 s while the session
+                // is up. The engine prints the pair once, at the top of the
+                // session, so an export that starts mid-session used to carry no
+                // MTU at all. Read-only: the values are the engine's.
+                val beatNow = SystemClock.elapsedRealtime()
+                if (MasterDnsEngine.isRunning && beatNow - lastSyncedMtuBeatAt >= SYNCED_MTU_BEAT_MS) {
+                    lastSyncedMtuBeatAt = beatNow
+                    MasterDnsSyncedMtu.beat()?.let { ConnectionLog.record(it) }
+                }
                 // 3.4.75 (work 9): the engine reports its own tunnel totals once
                 // a second, so the numbers on screen are the tunnel's — not every
                 // byte this process sent, resolver probes included. Nothing is
@@ -4146,6 +4164,12 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
     /** Session baselines for the uid-counter read; -1 until the first sample. */
     private var masterDnsTxBase = -1L
     private var masterDnsRxBase = -1L
+
+    /** When the synced MTU was last written to the log (3.4.80). */
+    private var lastSyncedMtuBeatAt = 0L
+
+    /** 3.4.80: how often an up session repeats its synced MTU into the log. */
+    private val SYNCED_MTU_BEAT_MS = 60_000L
 
     /**
      * Feeds [ShardSocksFront]'s counters into the traffic pipeline.
@@ -7904,6 +7928,12 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         WarpExitManager.isRunning ->
             if (WarpUdpgwFront.isRunning) WarpUdpgwFront.LISTEN_PORT else WarpExitManager.SOCKS_PORT
         ShardSocksFront.isRunning -> ShardSocksFront.LISTEN_PORT
+        // 3.4.80: on the VPN path the DNS engines publish their own SOCKS
+        // listener (MasterDnsEngine.PORT, and SlipNet's bridge on the same
+        // number). This used to fall through to CoreConfig.SOCKS_PORT = 1819,
+        // where nothing listens on this transport, so all four probe attempts
+        // failed silently and the exit IP/country stayed blank.
+        currentProtocol.contains("MASTERDNS") && !TunnelStatus.isProxyMode -> MasterDnsEngine.PORT
         TunnelStatus.isProxyMode -> CoreConfig.proxyListenPort(this)
         else -> CoreConfig.SOCKS_PORT
     }

@@ -3668,7 +3668,12 @@ class MainActivity : Activity() {
         )
         fastRow.addView(fastText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val fastSwitch = dnsSwitch(existing?.fastMode ?: true).apply {
-            setOnCheckedChangeListener { _, on -> masterDnsFastValue = on }
+            setOnCheckedChangeListener { _, on ->
+                masterDnsFastValue = on
+                // 3.4.80: the profile label reads this switch, so it has to be
+                // re-derived the moment it moves, not at the next edit.
+                masterDnsProfileRefresh?.invoke()
+            }
         }
         masterDnsFastValue = fastSwitch.isChecked
         fastRow.addView(fastSwitch)
@@ -5922,17 +5927,27 @@ class MainActivity : Activity() {
     /**
      * Initial picker state: what the stored config is on, derived from its own
      * overrides. A new config has none, so it derives as FAST.
+     *
+     * 3.4.80: two corrections, both about the label agreeing with what will
+     * actually run. A config that never went through the editor has empty
+     * `advanced`, so its live parallelism is the base default (32) — falling back
+     * to FAST's 50 here labelled such a config Fast while it ran 32. And a config
+     * whose Fast switch is off never runs Fast, whatever its values say.
      */
     private fun masterDnsProfileState(
         fields: List<MasterDnsTuning.Field>,
         userOverrides: Map<String, String>,
-    ): MasterDnsProfiles.Kind = MasterDnsProfiles.derive(
-        fields,
-        fields.associate { f -> f.key to (userOverrides[f.key] ?: f.defaultRaw) },
-        // render() always writes the parallelism key, so a config that has one
-        // carries it in its overrides; a new config has none and is FAST.
-        userOverrides[MasterDnsProfiles.PARALLELISM_KEY] ?: MasterDnsProfiles.FAST_PARALLELISM,
-    )
+    ): MasterDnsProfiles.Kind {
+        if (!masterDnsFastValue) return MasterDnsProfiles.Kind.CUSTOM
+        val liveParallelism = userOverrides[MasterDnsProfiles.PARALLELISM_KEY]
+            ?: fields.firstOrNull { it.key == MasterDnsProfiles.PARALLELISM_KEY }?.defaultRaw
+            ?: MasterDnsProfiles.FAST_PARALLELISM
+        return MasterDnsProfiles.derive(
+            fields,
+            fields.associate { f -> f.key to (userOverrides[f.key] ?: f.defaultRaw) },
+            liveParallelism,
+        )
+    }
 
     /**
      * The profile picker row. It reuses the shared dropdown delegate, and it
@@ -5992,7 +6007,11 @@ class MainActivity : Activity() {
     /** Re-derives the label from the live values; called after every edit. */
     private fun refreshMasterDnsProfileLabel(fields: List<MasterDnsTuning.Field>) {
         val (values, parallelism) = masterDnsProfileValues()
-        val kind = MasterDnsProfiles.derive(fields, values, parallelism)
+        // 3.4.80: Fast is a claim about what will run. With the Fast switch off
+        // nothing runs Fast, so the label must not say it even when every value
+        // still matches the base.
+        val kind = if (!masterDnsFastValue) MasterDnsProfiles.Kind.CUSTOM
+        else MasterDnsProfiles.derive(fields, values, parallelism)
         val box = masterDnsProfileDropdown ?: return
         val shown = when (kind) {
             MasterDnsProfiles.Kind.FAST -> Strings.t("Fast — high speed, high data usage")

@@ -41,7 +41,10 @@ AUTO_TUNE_ENABLED = false
 # --- Compression (negotiated in session-init with the server) ---
 UPLOAD_COMPRESSION_TYPE = 3
 DOWNLOAD_COMPRESSION_TYPE = 3
-COMPRESSION_MIN_SIZE = 120
+# 3.4.80: COMPRESSION_MIN_SIZE is deliberately absent. WhiteDNS's live TOML
+# never writes it, so the engine's own default (100) applies; the value 120 we
+# used to write switched upload compression OFF at exactly a 120-byte synced
+# upload MTU, which the scan can produce.
 
 # --- MTU bounds ---
 MIN_UPLOAD_MTU = 120

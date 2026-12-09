@@ -134,6 +134,9 @@ object MasterDnsEngine {
         // 3.4.75: the same tap feeds the engine's own traffic and resolver
         // numbers (work 9, work 10). Offered raw, like the scan counts above.
         MasterDnsStats.offer(line)
+        // 3.4.80: and the synced MTU the engine applies at session start. Read
+        // only — the pair is repeated into the log so a later export carries it.
+        MasterDnsSyncedMtu.offer(line)
         // 3.4.36 (field log 11): the engine's WD_RESOLVERS lines carry the
         // FULL active pool — measured at 18,000 chars on a 700-resolver
         // session, eleven of them in one log export. Fed whole into
@@ -192,6 +195,9 @@ object MasterDnsEngine {
         // reported is not this one's progress.
         DnsScanProgress.reset()
         MasterDnsStats.reset()
+        // 3.4.80: neither is the previous session's synced MTU — the 60 s beat
+        // must not repeat a pair this connect has not measured.
+        MasterDnsSyncedMtu.reset()
         cancelled.set(false)
         require(config.domain.isNotBlank()) { "MasterDNS domain is empty" }
         require(key.isNotBlank()) { "MasterDNS encryption key is empty" }

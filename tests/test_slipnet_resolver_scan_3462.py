@@ -353,8 +353,8 @@ class UnitTestsExist(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 587", GRADLE)
-        self.assertIn('versionName = "3.4.79"', GRADLE)
+        self.assertIn("versionCode = 588", GRADLE)
+        self.assertIn('versionName = "3.4.80"', GRADLE)
 
 
 if __name__ == "__main__":
