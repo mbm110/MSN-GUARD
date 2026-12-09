@@ -195,7 +195,14 @@ class Item2SwitchRow(unittest.TestCase):
         # Every box in this row is the same bare outline as the numeric fields':
         # one boxBackgroundMode, one stroke, no padding between them.
         boxes = ADVANCE_ROW
-        self.assertEqual(boxes.count("boxStrokeColor = frameStroke(DIVIDER)"), boxes.count("boxBackgroundMode = "))
+        # 3.4.86: the stroke name changed — the two boxes are DNS input boxes, so
+        # they ask dnsBoxStroke (black in Light, the same divider in Dark). Still
+        # one stroke per box, and still no padding.
+        self.assertEqual(
+            boxes.count("boxStrokeColor = frameStroke(DIVIDER)")
+            + boxes.count("boxStrokeColor = dnsBoxStroke(DIVIDER)"),
+            boxes.count("boxBackgroundMode = "),
+        )
 
     def test_the_switch_sits_alone_at_the_end_of_the_box(self):
         self.assertIn("gravity = Gravity.CENTER_VERTICAL or Gravity.END", BOOL_ROW)
@@ -279,13 +286,13 @@ class Item4Plural(unittest.TestCase):
 
     def test_the_catalogue_size_did_not_change(self):
         # A rename, not an addition.
-        self.assertEqual(STRINGS.count(" to Triple("), 1162)
+        self.assertEqual(STRINGS.count(" to Triple("), 1164)
 
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 593", GRADLE)
-        self.assertIn('versionName = "3.4.85"', GRADLE)
+        self.assertIn("versionCode = 594", GRADLE)
+        self.assertIn('versionName = "3.4.86"', GRADLE)
 
 
 if __name__ == "__main__":

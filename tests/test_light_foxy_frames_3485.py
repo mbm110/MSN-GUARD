@@ -112,7 +112,13 @@ class Item2TheSharedBuildersCarryIt(unittest.TestCase):
         self.assertIn("frameStroke(SURFACE_VARIANT)", fn)
 
     def test_the_dns_outline_boxes_and_dropdowns(self):
-        self.assertEqual(MAIN.count("boxStrokeColor = frameStroke("), 7)
+        # 3.4.86 moved the DNS editor's input boxes off the frame: `outline()`
+        # and both Advance boxes now ask dnsBoxStroke (black in Light), so the
+        # frame count is 4 — the export dialog's box, the Cotten section's, the
+        # SlipNet section's and masterDnsDropdown. The three DNS boxes are pinned
+        # by tests/test_dns_black_boxes_3486.py.
+        self.assertEqual(MAIN.count("boxStrokeColor = frameStroke("), 4)
+        self.assertEqual(MAIN.count("boxStrokeColor = dnsBoxStroke("), 3)
 
     def test_the_page_cards(self):
         self.assertEqual(MAIN.count("stroke = frameStroke(DIVIDER)"), 7)
@@ -195,8 +201,8 @@ class VersionIdentity(unittest.TestCase):
 
     def test_the_pair(self):
         gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-        self.assertIn("versionCode = 593", gradle)
-        self.assertIn('versionName = "3.4.85"', gradle)
+        self.assertIn("versionCode = 594", gradle)
+        self.assertIn('versionName = "3.4.86"', gradle)
 
 
 if __name__ == "__main__":

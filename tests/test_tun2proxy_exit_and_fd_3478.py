@@ -152,8 +152,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("dnsSocksPort", SERVICE)
 
     def test_the_version_is_3_4_78(self):
-        self.assertIn("versionCode = 593", GRADLE)
-        self.assertIn('versionName = "3.4.85"', GRADLE)
+        self.assertIn("versionCode = 594", GRADLE)
+        self.assertIn('versionName = "3.4.86"', GRADLE)
 
 
 if __name__ == "__main__":

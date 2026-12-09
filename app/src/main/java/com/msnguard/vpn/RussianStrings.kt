@@ -146,7 +146,7 @@ internal object RussianStrings {
         "Ptech-ipv6" to "Ptech-ipv6",
         "Re-open this page to verify the saved value — tun0 updates once the new number is connected." to "Откройте эту страницу снова, чтобы проверить сохранённое значение — tun0 обновится после подключения с новым числом.",
         "Revert: switch back to Normal — no CIDR override is sent, the engine scans its own prefixes + Scan Mode IP version." to "Вернуться: переключиться на Normal — переопределение CIDR не отправляется, движок сканирует собственные префиксы и версию IP из режима сканирования.",
-        "START — GET IDENTITY" to "START — ПОЛУЧИТЬ ИДЕНТИФИКАТОР",
+        "START — GET IDENTITY" to "СТАРТ — ПОЛУЧИТЬ ИДЕНТИФИКАТОР",
         "Scan and apply the best MTU per method before every connect" to "Сканировать и применять оптимальный MTU для каждого метода перед каждым подключением",
         "Scanner: Normal" to "Сканер: Normal",
         "Scanner: Ptech-ipv4" to "Сканер: Ptech-ipv4",
@@ -894,6 +894,9 @@ internal object RussianStrings {
         "Connect with Lantern once, then pick a server here" to "Подключитесь к Lantern один раз, затем выберите сервер здесь",
         "Auto - Lantern picks and follows the fastest server" to "Автоматически — Lantern выбирает и отслеживает самый быстрый сервер",
         "no ping" to "нет задержки",
+        // 3.4.86: the two Lantern guards that had no key in either catalog.
+        "Lantern requires VPN mode — pick VPN to connect" to "Lantern требует режима VPN — выберите VPN для подключения",
+        "Lantern requires whole-device VPN mode; LAN proxy sharing is not available" to "Lantern требует режима VPN для всего устройства; общий доступ к прокси LAN недоступен",
         "current" to "текущий",
         // 3.4.31 (header-toggle): the MAIN/DNS pill and the DNS console page.
         // "DNS" already exists above — this block adds only the new keys.
@@ -1043,8 +1046,8 @@ internal object RussianStrings {
         "Max QNAME length" to "Макс. длина QNAME",
         "Max answer size" to "Макс. размер ответа",
         "Max path window" to "Макс. окно пути",
-        "Max in-flight packets" to "Макс. пакетов в полёте",
-        "Download FEC" to "FEC для загрузки",
+        "Download FEC" to "Загружать FEC",
+        "Max in-flight packets" to "Максимум пакетов в пути",
         "FEC data shards" to "Частей данных FEC",
         "FEC parity shards" to "Частей чётности FEC",
         "Session idle (ms)" to "Простой сессии (мс)",
@@ -1123,7 +1126,7 @@ internal object RussianStrings {
         "Discovery list" to "Список обнаружения",
         "DoH URL" to "URL-адрес DoH",
         "IP or IP:port, one per line. Hostnames are refused." to "IP или IP:port, по одному в строке. Имена хостов не принимаются.",
-        "IP or domain (host:port)" to "IP или домен (хост:порт)",
+        "IP or domain (host:port)" to "IP или домен (host:port)",
         "Idle timeout (s)" to "Таймаут простоя (с)",
         "Keepalive (s)" to "Keepalive (с)",
         "Key auth" to "Вход по ключу",

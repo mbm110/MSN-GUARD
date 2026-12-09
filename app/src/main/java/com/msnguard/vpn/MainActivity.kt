@@ -3563,7 +3563,9 @@ class MainActivity : Activity() {
                 isHintEnabled = false
                 boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                 setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-                boxStrokeColor = frameStroke(DIVIDER)
+                // 3.4.86: black in Light — this is the Basic-tab box and the box
+                // field() hands the editor here. Dark keeps the fallback.
+                boxStrokeColor = dnsBoxStroke(DIVIDER)
             }
 
         /**
@@ -6179,7 +6181,8 @@ class MainActivity : Activity() {
                     isHintEnabled = false
                     boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                     setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-                    boxStrokeColor = frameStroke(DIVIDER)
+                    // 3.4.86: an Advance-tab switch row's box — black in Light.
+                    boxStrokeColor = dnsBoxStroke(DIVIDER)
                 }
                 // The switch alone: dnsSwitch() scales the whole view around its
                 // centre, so a label carried beside it inside the row is what
@@ -6234,7 +6237,8 @@ class MainActivity : Activity() {
                         isHintEnabled = false
                         boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                         setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
-                        boxStrokeColor = frameStroke(DIVIDER)
+                        // 3.4.86: an Advance-tab number/text box — black in Light.
+                        boxStrokeColor = dnsBoxStroke(DIVIDER)
                     }
                     val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
                         setText(value)
@@ -9317,22 +9321,6 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(8) })
-            // 3.4.85: moved here from PROFILE. It is the id the Export dialog has
-            // always told the user to find "in Settings", and the row is the only
-            // place it is shown: SlipNetLock.deviceId() and nothing else — the same
-            // value the device lock compares against, so what is copied here is
-            // exactly what a profile bound to this phone will accept. Nothing else
-            // about the row changed; only the section it lives in.
-            val deviceId = SlipNetLock.deviceId(this)
-            body.addView(navRow(Strings.t("Device ID"), deviceId.ifBlank { "—" }) {
-                if (deviceId.isBlank()) return@navRow
-                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("Device ID", deviceId))
-                toastShort(Strings.t("Copied to clipboard"))
-            }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) })
             body.addView(navRow(Strings.t("Telegram Channel"), iconRes = R.drawable.ic_telegram) {
                 openLink("https://t.me/MSN_GUARD")
             }, LinearLayout.LayoutParams(
@@ -9352,6 +9340,21 @@ class MainActivity : Activity() {
             // every language (never routed through Strings.t), like the user asked.
             body.addView(navRow("یک فنجان قهوه ☕", iconRes = R.drawable.ic_heart) {
                 openCoffeeScreen()
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) })
+            // 3.4.86: the LAST row of ABOUT, after the coffee row and before the
+            // version label. Still the only place the id is shown, and still
+            // SlipNetLock.deviceId() — the same value the device lock compares
+            // against, so what is copied here is exactly what a profile bound to
+            // this phone accepts. Only the position changed.
+            val deviceId = SlipNetLock.deviceId(this)
+            body.addView(navRow(Strings.t("Device ID"), deviceId.ifBlank { "—" }) {
+                if (deviceId.isBlank()) return@navRow
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Device ID", deviceId))
+                toastShort(Strings.t("Copied to clipboard"))
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -13328,7 +13331,10 @@ class MainActivity : Activity() {
                 }
                 sniRows.addView(row)
             }
-            presets.forEachIndexed { i, preset -> addRow(i, preset, null, true) }
+            // 3.4.86: no Test button, verdict and gateway note on any preset row.
+            // The probe is not removed — only the way in from this dialog, so the
+            // rows are now name + radio exactly like the Custom row below.
+            presets.forEachIndexed { i, preset -> addRow(i, preset, null, false) }
             addRow(customIndex, Strings.t("Custom SNI"), customEdit, false)
             // The list scrolls; the sheet is not full screen, so all thirty names
             // are reachable without hiding the buttons under a finger.
@@ -16199,6 +16205,21 @@ class MainActivity : Activity() {
 
     /** A settings surface's stroke: the frame colour in Light, [fallback] in Dark. */
     private fun frameStroke(fallback: Int): Int = frameAccent() ?: fallback
+
+    /**
+     * 3.4.86: the stroke of an INPUT box inside the DNS editor.
+     *
+     * The frame stroke above is right for cards, rows and switches, but on the
+     * DNS Basic and Advance tabs a text box drawn in the same rotating colours
+     * disappeared against the card behind it — the user could not tell where the
+     * field started. Those boxes are plain black in the light theme and keep the
+     * [fallback] they always had in dark, where the frame is not drawn at all.
+     *
+     * Only the DNS input boxes call this; [frameStroke] is untouched, so every
+     * other surface keeps the 3.4.85 frame.
+     */
+    private fun dnsBoxStroke(fallback: Int): Int =
+        if (palette.isLight) 0xFF000000.toInt() else fallback
 
     private fun createSettingsButton(
         text: String,

@@ -247,12 +247,15 @@ class Item2WarpSettingBox(unittest.TestCase):
         self.assertTrue('.setPositiveButton(Strings.t("OK"), null)' in sheet, "")
         self.assertTrue("mirrorDialog(dialog)" in sheet, "")
 
-    def test_every_preset_row_carries_a_radio_its_name_and_its_test(self):
+    def test_every_preset_row_carries_a_radio_and_its_name_but_no_test(self):
+        # 3.4.86: the last argument flipped to false, so no preset row enters the
+        # withTest block that draws the Test button, its ✓/✗ verdict and the
+        # "gateway did not answer" note. The radio, the name and the row itself
+        # are untouched; the Custom row below was already false.
         sheet = body_of(SCREEN, "fun showMasqueSniSheet()")
-        self.assertTrue("presets.forEachIndexed { i, preset -> addRow(i, preset, null, true) }" in sheet, "")
+        self.assertTrue("presets.forEachIndexed { i, preset -> addRow(i, preset, null, false) }" in sheet, "")
+        self.assertNotIn("addRow(i, preset, null, true)", sheet)
         self.assertTrue("android.widget.RadioButton(this)" in sheet, "")
-        self.assertTrue('label(Strings.t("Test"), 9.5f' in sheet, "")
-        self.assertTrue("row.addView(verdict, LinearLayout.LayoutParams(dp(16), ViewGroup.LayoutParams.WRAP_CONTENT))" in sheet, "")
 
     def test_custom_is_the_last_row_of_the_same_list(self):
         sheet = body_of(SCREEN, "fun showMasqueSniSheet()")
@@ -426,8 +429,8 @@ class Strings(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 593" in GRADLE, "")
-        self.assertTrue('versionName = "3.4.85"' in GRADLE, "")
+        self.assertTrue("versionCode = 594" in GRADLE, "")
+        self.assertTrue('versionName = "3.4.86"' in GRADLE, "")
 
 
 if __name__ == "__main__":

@@ -62,10 +62,12 @@ class Item1TheRowMoved(unittest.TestCase):
         self.assertEqual(ABOUT.count('Strings.t("Device ID")'), 1)
         self.assertEqual(MAIN.count('Strings.t("Device ID")'), 1)
 
-    def test_the_row_sits_among_the_links(self):
-        # After the update check, before the version line at the bottom.
-        self.assertLess(ABOUT.index('Strings.t("Check for updates")'), ABOUT.index('Strings.t("Device ID")'))
-        self.assertLess(ABOUT.index('Strings.t("Device ID")'), ABOUT.index('Strings.t("Donate")'))
+    def test_the_row_sits_last_in_the_section(self):
+        # 3.4.86: below the coffee row, above the version label — the final row.
+        self.assertGreater(ABOUT.index('Strings.t("Device ID")'), ABOUT.index("یک فنجان قهوه"))
+        self.assertLess(ABOUT.index('Strings.t("Device ID")'), ABOUT.index('label("MSN-GUARD ${appVersion()}"'))
+        # And it is no longer between the update check and Donate.
+        self.assertGreater(ABOUT.index('Strings.t("Device ID")'), ABOUT.index('Strings.t("Donate")'))
 
 
 class Item2TheValueIsUnchanged(unittest.TestCase):
@@ -100,8 +102,8 @@ class VersionIdentity(unittest.TestCase):
 
     def test_the_pair(self):
         gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-        self.assertIn("versionCode = 593", gradle)
-        self.assertIn('versionName = "3.4.85"', gradle)
+        self.assertIn("versionCode = 594", gradle)
+        self.assertIn('versionName = "3.4.86"', gradle)
 
 
 if __name__ == "__main__":
