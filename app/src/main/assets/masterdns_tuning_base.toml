@@ -23,7 +23,10 @@ STREAM_RESOLVER_FAILOVER_RESEND_THRESHOLD = 1
 STREAM_RESOLVER_FAILOVER_COOLDOWN = 0.5
 RECHECK_INACTIVE_SERVERS_ENABLED = true
 AUTO_DISABLE_TIMEOUT_SERVERS = true
-AUTO_DISABLE_TIMEOUT_WINDOW_SECONDS = 20.0
+# 3.4.84 (work 5): back to 3.4.35's window — the version whose download kept up
+# with upload. 20 s disabled a resolver after a shorter run of timeouts, and the
+# 3.4.82/3.4.83 field logs show the pool churning 363 disables in 8 minutes.
+AUTO_DISABLE_TIMEOUT_WINDOW_SECONDS = 30.0
 BASE_ENCODE_DATA = false
 
 # --- HTTP proxy / traffic warm-up / auto-tune (3.4.73: WhiteDNS parity) ---
@@ -63,7 +66,13 @@ MTU_TEST_PARALLELISM_RESOLVERS = 50
 # --- Logs MTU scan (fast start from scan logs) ---
 MTU_TEST_RETRIES_LOGS = 3
 MTU_TEST_TIMEOUT_LOGS = 1.5
-MTU_TEST_PARALLELISM_LOGS = 32
+# 3.4.84 (work 2): MTU_TEST_PARALLELISM_LOGS is deliberately absent, like
+# COMPRESSION_MIN_SIZE. A fixed 32 here outranked the user's "Parallel MTU
+# tests" field on every boot-from-logs scan (the app wrote the field's value
+# under MTU_TEST_PARALLELISM_RESOLVERS only, the base then supplied 32 for the
+# logs scan). Both keys are now written from the user's one value at render
+# time — see MasterDnsTuning.render — and the engine's own default (32) applies
+# only when a config carries neither.
 
 # --- Background rechecks ---
 # 3.4.74: recheck/failover back on WhiteDNS's values (the engine's defaults).
@@ -83,7 +92,7 @@ STREAM_QUEUE_INITIAL_CAPACITY = 256
 ORPHAN_QUEUE_INITIAL_CAPACITY = 128
 DNS_RESPONSE_FRAGMENT_STORE_CAPACITY = 512
 MAX_ACTIVE_STREAMS = 2048
-LOCAL_HANDSHAKE_TIMEOUT_SECONDS = 5.0
+LOCAL_HANDSHAKE_TIMEOUT_SECONDS = 30.0
 SOCKS_UDP_ASSOCIATE_READ_TIMEOUT_SECONDS = 30.0
 CLIENT_TERMINAL_STREAM_RETENTION_SECONDS = 45.0
 CLIENT_CANCELLED_SETUP_RETENTION_SECONDS = 120.0

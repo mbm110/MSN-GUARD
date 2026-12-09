@@ -240,7 +240,10 @@ class The3_4_81FixesSurvive(unittest.TestCase):
 
     def test_the_parallelism_is_untouched(self):
         self.assertIn("MTU_TEST_PARALLELISM_RESOLVERS = 50", BASE)
-        self.assertIn("MTU_TEST_PARALLELISM_LOGS = 32", BASE)
+        # 3.4.84 (work 2): the logs-phase key left the base entirely — a fixed 32
+        # here overrode the user's field on every boot-from-logs scan. The app
+        # now writes both keys from that one value (MasterDnsTuning.render).
+        self.assertEqual([], re.findall(r"(?m)^MTU_TEST_PARALLELISM_LOGS\s*=", BASE))
 
     def test_the_floor_is_still_320(self):
         self.assertIn("MIN_DOWNLOAD_MTU = 320", BASE)
@@ -259,8 +262,8 @@ class The3_4_81FixesSurvive(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_the_build_is_3_4_83(self):
-        self.assertIn("versionCode = 591", GRADLE)
-        self.assertIn('versionName = "3.4.83"', GRADLE)
+        self.assertIn("versionCode = 592", GRADLE)
+        self.assertIn('versionName = "3.4.84"', GRADLE)
 
 
 if __name__ == "__main__":

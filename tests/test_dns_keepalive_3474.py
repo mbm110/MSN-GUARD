@@ -126,8 +126,15 @@ THE_FOUR = {
     "RECHECK_SERVER_INTERVAL_SECONDS": "1.0",
     "STREAM_RESOLVER_FAILOVER_RESEND_THRESHOLD": "1",
     "STREAM_RESOLVER_FAILOVER_COOLDOWN": "0.5",
-    "AUTO_DISABLE_TIMEOUT_WINDOW_SECONDS": "20.0",
+    # 3.4.84 (work 5): AUTO_DISABLE_TIMEOUT_WINDOW_SECONDS left this table. It was
+    # 20.0 here — shorter than 3.4.35's 30.0, and the field log shows what a
+    # short window does: 363 disables and 294 re-enables in 8 minutes, active
+    # falling to 3. Work 5 returns it to 3.4.35's 30.0 by explicit instruction,
+    # so it is pinned below instead of being counted as a WhiteDNS value.
 }
+
+# 3.4.84 (work 5): the two timeouts returned to 3.4.35's values.
+AUTO_DISABLE_WINDOW_3484 = "30.0"
 
 
 def pairs(text):
@@ -146,14 +153,19 @@ CURRENT = dict(pairs(BASE))
 
 class Version(unittest.TestCase):
     def test_the_build_is_3_4_74(self):
-        self.assertIn("versionCode = 591", GRADLE)
-        self.assertIn('versionName = "3.4.83"', GRADLE)
+        self.assertIn("versionCode = 592", GRADLE)
+        self.assertIn('versionName = "3.4.84"', GRADLE)
 
 
 class Item2TheFourValues(unittest.TestCase):
     def test_the_four_hold_white_dns_values(self):
         for key, want in THE_FOUR.items():
             self.assertEqual(want, CURRENT.get(key), key)
+
+    def test_the_disable_window_is_3_4_35s(self):
+        # 3.4.84 (work 5): see THE_FOUR's note — this one is not a WhiteDNS value
+        # any more; it is the 3.4.35 value the user asked for by name.
+        self.assertEqual(AUTO_DISABLE_WINDOW_3484, CURRENT.get("AUTO_DISABLE_TIMEOUT_WINDOW_SECONDS"))
 
     def test_only_the_four_changed_since_3_4_73(self):
         changed = {k: (BASE_3473.get(k), CURRENT.get(k)) for k in BASE_3473 if BASE_3473[k] != CURRENT.get(k)}
@@ -170,10 +182,24 @@ class Item2TheFourValues(unittest.TestCase):
         # editor field has always defaulted to 50 and WhiteDNS shows 50, so a 32
         # in the base made an unsaved config scan slower than the promise.
         raised_3481 = {"MTU_TEST_PARALLELISM_RESOLVERS"}
-        self.assertEqual(set(THE_FOUR) | dropped | dropped_3480 | raised_3481, set(changed),
-                         f"unexpected base changes: {changed}")
+        # 3.4.84 (work 2) dropped MTU_TEST_PARALLELISM_LOGS: the fixed 32 it
+        # carried outranked the user's "Parallel MTU tests" field on every
+        # boot-from-logs scan. Both keys are now written from that one value at
+        # render time, so neither may live in the base.
+        dropped_3484 = {"MTU_TEST_PARALLELISM_LOGS"}
+        # 3.4.84 (work 5) returned the handshake timeout to 3.4.35's 30 s: the
+        # 5 s value rejected slow resolvers. AUTO_DISABLE_TIMEOUT_WINDOW_SECONDS
+        # went back to 30.0 as well, which is what 3.4.73 already shipped — so it
+        # is identical to the baseline and is not in `changed`.
+        changed_3484 = {"LOCAL_HANDSHAKE_TIMEOUT_SECONDS"}
+        self.assertEqual(
+            set(THE_FOUR) | dropped | dropped_3480 | raised_3481 | dropped_3484 | changed_3484,
+            set(changed),
+            f"unexpected base changes: {changed}",
+        )
         self.assertEqual(set(), dropped & set(CURRENT), "the ARQ keys came back")
         self.assertEqual(set(), dropped_3480 & set(CURRENT), "COMPRESSION_MIN_SIZE came back")
+        self.assertEqual(set(), dropped_3484 & set(CURRENT), "MTU_TEST_PARALLELISM_LOGS came back")
         added = set(CURRENT) - set(BASE_3473)
         self.assertEqual(set(), added, f"keys added since 3.4.73: {added}")
 

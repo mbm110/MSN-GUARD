@@ -9,7 +9,9 @@ see until a pasted link fails to connect:
  4. a WhiteDNS Storm/Cotten link lands on the built-in resolver source;
  5. one blob can carry several links, embedded in prose;
  6. round trip keeps the key, Fast and the Advance overrides;
- 7. the rejections: schema, version, empty key, method range, soar://;
+ 7. the rejections: schema, version, empty key, method range;
+    (3.4.84 reversed two of them on request: soar:// is decoded, and a
+     profile's `resolvers` array is applied instead of refused.)
  8. the version pins 555 / 3.4.47.
 
 Static source pins, matching the rest of tests/: the Kotlin toolchain is not
@@ -140,8 +142,17 @@ class WhiteDnsEnvelope(unittest.TestCase):
         self.assertIn("if (port !in 1..65535) return null", CFG)
 
     def test_no_resolvers_means_the_builtin_source(self):
-        self.assertIn("resolverSource = MasterDnsResolvers.DEFAULT_SOURCE,", CFG)
-        self.assertIn('resolvers = "",', CFG)
+        # 3.4.84 (supplementary 2): the WhiteDNS arm no longer hard-codes the
+        # built-in source. It feeds whatever array the profile carried ("" when
+        # there is none) through the same normalize() the editor uses, which
+        # returns DEFAULT_SOURCE for an empty text and CUSTOM for a real list —
+        # so "no resolvers" still lands on the built-in list, and a list lands on
+        # Custom instead of being refused.
+        self.assertIn("resolverSource = MasterDnsResolvers.normalize(null, resolversText),", CFG)
+        self.assertIn('val resolversText = whiteDnsResolvers(profile)', CFG)
+        self.assertNotIn('resolvers = "",', CFG)
+        self.assertIn("private fun whiteDnsResolvers(profile: JSONObject): String {", CFG)
+        self.assertIn('val array = profile.optJSONArray("resolvers") ?: return ""', CFG)
 
 
 class MultiLinkExtraction(unittest.TestCase):
@@ -157,8 +168,12 @@ class MultiLinkExtraction(unittest.TestCase):
                        "SlipNetLink.SCHEME", "SlipNetCrypto.SCHEME_ENC",
                        "SlipNetCrypto.SCHEME_BUNDLE"):
             self.assertIn(scheme, block, scheme)
+        # 3.4.84 (supplementary 1): soar:// IS scanned now. WhiteDNS's emergency
+        # configs carry all three links and this scanner only finds what it is
+        # told to look for, so two of the three imported and the third vanished.
+        self.assertIn("SCHEME_SOAR", block, "soar://")
+        self.assertIn('const val SCHEME_SOAR = "soar://"', CFG)
         self.assertEqual(CFG.count("Scheme a share link carries"), 1)
-        self.assertNotIn('"soar://"', CFG)
 
     def test_link_ends_at_whitespace_and_loses_its_fragment(self):
         self.assertIn("while (end < text.length && !text[end].isWhitespace()", CFG)
@@ -244,16 +259,30 @@ class Rejections(unittest.TestCase):
     def test_a_payload_that_carries_its_own_resolvers_is_refused(self):
         # The third engine's shape: a resolver array and no encryption_key.
         # Refusing by shape keeps its name out of this app entirely.
-        self.assertIn('if (profile.has("resolvers")) return null', CFG)
+        # 3.4.84 (supplementary 2): the array is DATA now. The old rule refused
+        # any profile carrying one — "belongs to the engine this app does not
+        # ship" — which dropped the Cotten and Soar links of the shipped
+        # emergency config while the identical MasterDNS link (no array)
+        # imported fine.
+        self.assertNotIn('if (profile.has("resolvers")) return null', CFG)
+        self.assertIn("val resolversText = whiteDnsResolvers(profile)", CFG)
+        self.assertIn("resolverSource = MasterDnsResolvers.normalize(null, resolversText)", CFG)
         self.assertIn('val key = server.optString("encryption_key").trim()', CFG)
 
-    def test_soar_scheme_is_never_claimed(self):
+    def test_soar_scheme_is_decoded_but_still_not_a_deep_link(self):
+        # 3.4.84 (supplementary 1) REVERSED the old rule on request: soar:// is a
+        # scheme the importer reads. It is still not a manifest deep link — a
+        # pasted link and the settings sheet are the two entry points, and the
+        # app registers no intent filter for it.
         self.assertNotIn('android:scheme="soar"', MANIFEST)
-        # Only prose may mention it; no branch and no decoder accepts it.
-        self.assertNotIn('"soar://"', CFG)
-        # 3.4.51: "soar" is now an engine id, but no soar:// SCHEME exists —
-        # a SlipNet profile travels in SlipNet's own slipnet:// layout.
-        self.assertNotIn('"soar://"', CFG)
+        self.assertIn("text.startsWith(SCHEME_SOAR, ignoreCase = true)", CFG)
+        self.assertIn("decodePayload(text.substring(SCHEME_SOAR.length), ENGINE_SOAR, keyHolder)", CFG)
+        # A Soar payload carries public_key, not encryption_key, and it must not
+        # be read through the MasterDNS arm.
+        self.assertIn('val publicKey = server.optString("public_key").trim()', CFG)
+        self.assertIn("if (isSoar(engine)) return decodeWhiteDnsSoar(", CFG)
+        # The engine still reads its key from the profile, not SecureStore.
+        self.assertIn("slipnet = whiteDnsSoarSettings(profile).copy(publicKey = publicKey).normalized()", CFG)
         self.assertIn('const val SCHEME = "slipnet://"', read("app/src/main/java/com/msnguard/vpn/SlipNetLink.kt"))
 
     def test_pingng_is_untouched(self):
@@ -320,8 +349,8 @@ class VersionPins(unittest.TestCase):
 
     def test_gradle(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 591", gradle)
-        self.assertIn('versionName = "3.4.83"', gradle)
+        self.assertIn("versionCode = 592", gradle)
+        self.assertIn('versionName = "3.4.84"', gradle)
 
     def test_no_stale_pin_survives(self):
         for rel in (
@@ -331,8 +360,8 @@ class VersionPins(unittest.TestCase):
             "tests/test_cottendns_contract.py",
         ):
             text = read(rel)
-            self.assertIn("versionCode = 591", text, rel)
-            self.assertIn('versionName = "3.4.83"', text, rel)
+            self.assertIn("versionCode = 592", text, rel)
+            self.assertIn('versionName = "3.4.84"', text, rel)
             self.assertNotIn("versionCode = 554", text, rel)
             self.assertNotIn('versionName = "3.4.46"', text, rel)
 

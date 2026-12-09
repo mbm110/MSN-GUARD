@@ -123,7 +123,6 @@ EXPECTED = {
     "MTU_TEST_PARALLELISM_RESOLVERS": "50",
     "MTU_TEST_RETRIES_LOGS": "3",
     "MTU_TEST_TIMEOUT_LOGS": "1.5",
-    "MTU_TEST_PARALLELISM_LOGS": "32",
     # tuning base — runtime
     "RX_TX_WORKERS": "4",
     "TUNNEL_PROCESS_WORKERS": "4",
@@ -136,7 +135,7 @@ EXPECTED = {
     "ORPHAN_QUEUE_INITIAL_CAPACITY": "128",
     "DNS_RESPONSE_FRAGMENT_STORE_CAPACITY": "512",
     "MAX_ACTIVE_STREAMS": "2048",
-    "LOCAL_HANDSHAKE_TIMEOUT_SECONDS": "5.0",
+    "LOCAL_HANDSHAKE_TIMEOUT_SECONDS": "30.0",
     "SOCKS_UDP_ASSOCIATE_READ_TIMEOUT_SECONDS": "30.0",
     "CLIENT_TERMINAL_STREAM_RETENTION_SECONDS": "45.0",
     "CLIENT_CANCELLED_SETUP_RETENTION_SECONDS": "120.0",
@@ -217,8 +216,8 @@ class TheTable(unittest.TestCase):
         self.assertIn('"300"', profiles)
 
     def test_the_version_is_3_4_73(self):
-        self.assertIn("versionCode = 591", GRADLE)
-        self.assertIn('versionName = "3.4.83"', GRADLE)
+        self.assertIn("versionCode = 592", GRADLE)
+        self.assertIn('versionName = "3.4.84"', GRADLE)
 
 
 class TheEngineSide(unittest.TestCase):

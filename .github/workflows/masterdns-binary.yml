@@ -17,8 +17,18 @@ name: MasterDNS binary
 # ## Provenance
 #
 # Upstream: iampedii/StormDNS @74385bc — a fork of
-# masterking32/MasterDnsVPN, both MIT licensed (see the LICENSE file inside the
-# clone). No source modification: the stock client is used as-is.
+# masterking32/MasterDnsVPN, both MIT licensed (see the LICENSE file inside
+# engine/).
+#
+# 3.4.84: THE SOURCE IS VENDORED AND FORKED. `engine/` holds the StormDNS client
+# at the pinned commit plus MSN-GUARD's own changes to the MTU logic, and this job
+# builds that tree instead of cloning upstream. Until 3.4.83 the clone was the
+# stock client, untouched ("No source modification"). The 3.4.84 request forks
+# three things, all client-side and none on the wire: per-resolver MTU
+# measurements instead of one synced MIN, a pool floor with compensation, and a
+# full-roster background scan. engine/VENDORED.md lists every changed file.
+# WhiteDNS still ships the untouched engine, so from 3.4.84 the two clients are
+# deliberately no longer the same binary.
 #
 # Why the fork and not stock MasterDnsVPN (3.4.34): the user's DNS-client
 # settings list maps to StormDNS's schema — split upload/download packet
@@ -30,15 +40,18 @@ name: MasterDNS binary
 # protocol is byte-compatible with the stock MasterDnsVPN SERVER (init payload
 # 10B, verify code at [3:7], accept reads the first 7B, compression pair
 # nibbles) — verified against both sources before the switch — so existing
-# servers need no change.
+# servers need no change. 3.4.84 keeps that: every change is in how the CLIENT
+# measures, selects and routes, never in what it sends on the wire, so the engine
+# still works against the user's own server, a public WhiteDNS server or any other
+# MasterDnsVPN-speaking server.
 #
 # The engine opens a local SOCKS5 listener and runs its resolver traffic over
 # plain carrier UDP; MSN-GUARD excludes its own package from the VPN TUN, so
 # the child process (same UID) is off the tunnel by construction and needs no
 # fd-protect socket.
 #
-# Pinned to a COMMIT on the fork's client branch, not a moving ref: this
-# binary terminates the user's traffic.
+# Built from the vendored tree, not a moving ref: this binary carries the user's
+# traffic, so the exact source it came from is the exact source in the repo.
 
 on:
   workflow_dispatch:
@@ -46,6 +59,7 @@ on:
     paths:
       - 'tools/build-masterdns.sh'
       - '.github/workflows/masterdns-binary.yml'
+      - 'engine/**'
 
 jobs:
   masterdns:
@@ -55,27 +69,34 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Clone the pinned upstream commit
+      - name: Check the vendored engine tree
         run: |
           set -euo pipefail
-          # The exact commit this transport is built from. Bump ONLY with a
-          # device test behind it — see the workflow header comment.
-          REPO="https://github.com/iampedii/StormDNS.git"
-          PIN="74385bc9854d4f4aab9cb7d78dc8c90de75860bd"
-          git clone --depth 1 "$REPO" masterdns
-          cd masterdns
-          git fetch --depth 1 origin "$PIN"
-          git checkout -q FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$PIN"
-          test -f LICENSE
-          grep -qi "MIT License" LICENSE
-          echo "Pinned commit: $(git rev-parse HEAD) ($(git log -1 --format=%s))"
+          # The engine lives in the repo now (see the header). Its licence and the
+          # note that records what this fork changed must travel with it — the
+          # same check the old clone step ran on upstream's LICENSE.
+          test -f engine/go.mod
+          test -f engine/LICENSE
+          grep -qi "MIT License" engine/LICENSE
+          test -f engine/VENDORED.md
+          grep -q "74385bc" engine/VENDORED.md
+          echo "Vendored engine: $(grep -m1 '^module ' engine/go.mod)"
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version: '1.25'
           cache: false
+
+      - name: Test the fork's pool rules
+        run: |
+          set -euo pipefail
+          trap 'rc=$?; echo "!!! FAILED rc=$rc line=$LINENO cmd: $BASH_COMMAND" >&2' ERR
+          cd engine
+          # The two packages the 3.4.84 work touches, plus every package that
+          # compiles against them. No network: the tests are decision tests.
+          go vet ./internal/client/ ./internal/config/
+          go test ./internal/client/ ./internal/config/ ./internal/udpserver/
 
       - name: Setup Android NDK
         uses: android-actions/setup-android@v3
@@ -89,7 +110,8 @@ jobs:
           set -euo pipefail
           trap 'rc=$?; echo "!!! FAILED rc=$rc line=$LINENO cmd: $BASH_COMMAND" >&2' ERR
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          cd masterdns
+          # The vendored tree, not a clone — see the header.
+          cd engine
           # Every flag is load-bearing; the Xray job in xray-binary.yml learned
           # each of these the hard way — same reasoning applies to a Go PIE:
           # -buildmode=pie   Android refuses to exec a non-PIE binary on API 21+.

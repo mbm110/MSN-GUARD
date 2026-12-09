@@ -364,6 +364,15 @@ object MasterDnsConfigs {
                 decodePayload(text.substring(SCHEME_STORM_WHITEDNS.length), ENGINE_STORM, keyHolder)
             text.startsWith(SCHEME_COTTEN, ignoreCase = true) ->
                 decodePayload(text.substring(SCHEME_COTTEN.length), ENGINE_COTTEN, keyHolder)
+            // 3.4.84 (supplementary 1): Soar's own scheme. WhiteDNS writes the
+            // SAME `whitedns.profile` envelope for it, so the payload goes
+            // through decodePayload and is recognised by its schema — but the
+            // server block carries `public_key` instead of `encryption_key`,
+            // and the profile carries a `soarSettings` object. decodeWhiteDns
+            // owns that difference; the key never reaches SecureStore because a
+            // Soar public key is not a secret (see SlipNetSettings).
+            text.startsWith(SCHEME_SOAR, ignoreCase = true) ->
+                decodePayload(text.substring(SCHEME_SOAR.length), ENGINE_SOAR, keyHolder)
             // 3.4.51: SlipNet's own scheme. The public key travels INSIDE the
             // profile (it is not a secret), so keyHolder stays empty and the
             // importer must not demand a SecureStore key for it.
@@ -394,6 +403,14 @@ object MasterDnsConfigs {
      * `masterdns://`). Import accepts both, so no earlier link breaks.
      */
     const val SCHEME_STORM_WHITEDNS = "stormdns://"
+
+    /**
+     * 3.4.84 (supplementary 1): Soar's scheme. WhiteDNS's emergency configs ship
+     * three links — soar://, cottendns://, masterdns:// — and this one used to be
+     * invisible to [extractShareLinks] (the scheme list simply did not name it),
+     * so an import of that file silently landed with two of the three.
+     */
+    const val SCHEME_SOAR = "soar://"
 
     /** WhiteDNS profile envelope (3.4.47). */
     private const val WHITEDNS_SCHEMA = "whitedns.profile"
@@ -557,11 +574,24 @@ object MasterDnsConfigs {
     /**
      * 3.4.47: WhiteDNS's envelope.
      *
-     * schema must be exactly "whitedns.profile" and version exactly 1; a
-     * payload that carries its own resolver array belongs to the engine this
-     * app does not ship and is refused, as is anything the engine would choke
-     * on. WhiteDNS sends no resolver list for Storm/Cotten, so the built-in
-     * source is the answer and the text stays empty.
+     * schema must be exactly "whitedns.profile" and version exactly 1.
+     *
+     * 3.4.84 (supplementary 2): a profile MAY now carry its own `resolvers`
+     * array, and every method accepts it. It used to be a rejection — "a payload
+     * that carries its own resolver array belongs to the engine this app does not
+     * ship" — and that was true of the two engines of the day. It is not true now:
+     * the shipped emergency configs put the same two public resolvers in the
+     * Cotten and the Soar profiles, and refusing the array dropped those links
+     * while the identical MasterDNS link (which has no array) imported fine. The
+     * array is applied as the config's Custom list, which is exactly what
+     * [MasterDnsResolvers.normalize] does with any non-empty text, and the engine
+     * then dials those resolvers and no others.
+     *
+     * 3.4.84 (supplementary 1): Soar's envelope is the same schema with a
+     * different server block — `public_key`, no `encryption_method` — and a
+     * `soarSettings` object. [soarSettings] maps it onto the SlipNet block the
+     * Soar engine already reads; the key is not a secret, so it goes into the
+     * profile (SlipNetSettings.publicKey) instead of SecureStore.
      */
     private fun decodeWhiteDns(root: JSONObject, engine: String, keyHolder: MutableList<String>): Config? {
         if (root.optString("schema") != WHITEDNS_SCHEMA) return null
@@ -572,13 +602,13 @@ object MasterDnsConfigs {
         }
         if (version != WHITEDNS_VERSION) return null
         val profile = root.optJSONObject("profile") ?: return null
-        // A WhiteDNS payload that carries its own resolver array belongs to
-        // the engine this app does not ship; ours never has one.
-        if (profile.has("resolvers")) return null
+        // 3.4.84 (supplementary 2): the array is data now, not a verdict.
+        val resolversText = whiteDnsResolvers(profile)
         val server = profile.optJSONObject("server") ?: return null
         val domain = server.optString("domain").trim().trimEnd('.')
         if (domain.isEmpty()) return null
         if (domain.any { it.isWhitespace() || it == '"' || it == '\\' }) return null
+        if (isSoar(engine)) return decodeWhiteDnsSoar(profile, server, domain, engine, resolversText)
         val key = server.optString("encryption_key").trim()
         if (key.isEmpty()) return null
         val method = intOrNull(server.opt("encryption_method")) ?: return null
@@ -594,13 +624,98 @@ object MasterDnsConfigs {
             remark = profile.optString("name").trim().ifBlank { "MasterDNS" },
             domain = domain,
             method = method,
-            resolvers = "",
-            resolverSource = MasterDnsResolvers.DEFAULT_SOURCE,
+            resolvers = resolversText,
+            resolverSource = MasterDnsResolvers.normalize(null, resolversText),
             advanced = "",
             fastMode = true,
             engine = engine,
             cotten = cotten,
         )
+    }
+
+    /**
+     * 3.4.84 (supplementary 1): the Soar arm of [decodeWhiteDns].
+     *
+     * Returns null rather than a half-profile: an unparsable or unusable public
+     * key is a malformed link, and the same validator the connect path runs
+     * ([SlipNetSettings.isValidPublicKey]) decides here, so an import can never
+     * create a profile that cannot start.
+     *
+     * `method` is 1 because the field is MasterDNS's encryption method and the
+     * SlipNet engines never read it; it must still be in range for the model.
+     */
+    private fun decodeWhiteDnsSoar(
+        profile: JSONObject,
+        server: JSONObject,
+        domain: String,
+        engine: String,
+        resolversText: String,
+    ): Config? {
+        val publicKey = server.optString("public_key").trim()
+        if (!SlipNetSettings.isValidPublicKey(engine, publicKey)) return null
+        return Config(
+            id = java.util.UUID.randomUUID().toString(),
+            remark = profile.optString("name").trim().ifBlank { "Soar" },
+            domain = domain,
+            method = 1,
+            resolvers = resolversText,
+            resolverSource = MasterDnsResolvers.normalize(null, resolversText),
+            advanced = "",
+            fastMode = true,
+            engine = engine,
+            cotten = CottenDnsSettings.DEFAULTS,
+            slipnet = whiteDnsSoarSettings(profile).copy(publicKey = publicKey).normalized(),
+        )
+    }
+
+    /**
+     * 3.4.84 (supplementary 1): WhiteDNS's `soarSettings` → our Soar block.
+     *
+     * Only the keys the Soar engine actually reads are carried: its config struct
+     * (`core/slipnetsvc`, SoarConfig) has fields for resolvers, discovery,
+     * country, candidates, tcpMode and safeQName and for nothing else. The rest of
+     * WhiteDNS's block — maxQName, maxAnswer, holdMs, maxInflight, maxPathWindow,
+     * maxStreams, streamWindowKiB, sendBufferKiB, sessionIdleSeconds,
+     * dialTimeoutSeconds, discoveryWant, discoveryConcurrency, discoveryPaceMs —
+     * has no counterpart on this engine and is therefore left at the engine's own
+     * defaults, not invented into a field that would be ignored.
+     *
+     * `transport` is the engine's tcpMode under WhiteDNS's name. Only the four
+     * spellings the engine itself accepts are honoured; anything else is NOT
+     * translated into a mode by guesswork and lands on the default, auto.
+     */
+    private fun whiteDnsSoarSettings(profile: JSONObject): SlipNetSettings {
+        val s = profile.optJSONObject("soarSettings") ?: return SlipNetSettings.DEFAULTS
+        val transport = s.optString("transport").trim().lowercase()
+        val tcpMode = when (transport) {
+            SlipNetSettings.TCP_ON, SlipNetSettings.TCP_ONLY, SlipNetSettings.TCP_OFF -> transport
+            else -> SlipNetSettings.TCP_AUTO
+        }
+        val querySize = intOrNull(s.opt("safeQName")) ?: SlipNetSettings.DEFAULT_SOAR_QUERY
+        return SlipNetSettings.DEFAULTS.copy(
+            soarDiscovery = s.optBoolean("discovery", false),
+            soarCountry = s.optString("country").trim().uppercase(),
+            soarTcpMode = tcpMode,
+            soarQuerySize = querySize,
+        )
+    }
+
+    /**
+     * 3.4.84 (supplementary 2): a profile's `resolvers` array as config text.
+     *
+     * One entry per line, blanks and non-strings dropped; [MasterDnsResolvers]
+     * splits and sorts it again on the way to the engine. An absent or empty
+     * array returns "", which [MasterDnsResolvers.normalize] turns into the
+     * built-in source — the behaviour every earlier link already had.
+     */
+    private fun whiteDnsResolvers(profile: JSONObject): String {
+        val array = profile.optJSONArray("resolvers") ?: return ""
+        val out = LinkedHashSet<String>()
+        for (i in 0 until array.length()) {
+            val entry = array.opt(i)
+            if (entry is String && entry.trim().isNotEmpty()) out.add(entry.trim())
+        }
+        return out.joinToString("\n")
     }
 
     /**
@@ -635,11 +750,19 @@ object MasterDnsConfigs {
         else -> null
     }
 
-    /** The schemes [extractShareLinks] knows; the third engine's is absent. */
+    /**
+     * The schemes [extractShareLinks] knows.
+     *
+     * 3.4.84 (supplementary 1): `soar://` was the missing third. WhiteDNS's
+     * emergency configs ship all three links (soar/cottendns/masterdns) and an
+     * import of that file found two of them, because this scanner only knows
+     * what it is told to look for.
+     */
     private val importSchemes = listOf(
         SCHEME_STORM,
         SCHEME_STORM_WHITEDNS,
         SCHEME_COTTEN,
+        SCHEME_SOAR,
         SlipNetLink.SCHEME,
         // 3.4.51: encrypted single profiles and password bundles. The old
         // scanner missed these because `slipnet-enc://` does not start with

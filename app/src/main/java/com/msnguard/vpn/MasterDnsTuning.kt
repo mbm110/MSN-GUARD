@@ -28,6 +28,15 @@ object MasterDnsTuning {
     const val MTU_PARALLELISM_KEY = "MTU_TEST_PARALLELISM_RESOLVERS"
 
     /**
+     * 3.4.84 (work 2): the logs-phase twin of [MTU_PARALLELISM_KEY].
+     *
+     * One box in the Basic tab, two engine keys. Both are written from that one
+     * value ([render]), and neither may fall back to a literal: a fixed 32 in
+     * this key was what made the boot-from-logs scan ignore the field.
+     */
+    const val MTU_PARALLELISM_LOGS_KEY = "MTU_TEST_PARALLELISM_LOGS"
+
+    /**
      * 3.4.81: the one number the editor field writes and the base asset ships.
      *
      * parse() deliberately skips [MTU_PARALLELISM_KEY], so the field list never
@@ -94,6 +103,10 @@ object MasterDnsTuning {
             if (key.isEmpty() || !KEY_RE.matches(key)) continue
             if (MasterDnsEngine.isReserved(key)) continue
             if (key == MTU_PARALLELISM_KEY) continue
+            // 3.4.84 (work 2): same reason — [render] is the only writer of
+            // this key. If a future base ships one, it must not also become an
+            // editable field, or the config would define it twice.
+            if (key == MTU_PARALLELISM_LOGS_KEY) continue
             val value = line.substringAfter('=').trim()
             out.add(Field(section, key, value, kindOf(key, value)))
         }
@@ -164,6 +177,15 @@ object MasterDnsTuning {
             lines.add("${field.key} = $rendered")
         }
         lines.add("$MTU_PARALLELISM_KEY = $mtuParallelism")
+        // 3.4.84 (work 2): the SAME number under the logs-phase key. The field is
+        // one box ("Parallel MTU tests") and the engine has two scans — the full
+        // roster and the logs roster — so the value the user typed must reach
+        // both. It used to reach only the resolvers key, and the tuning base's
+        // fixed `MTU_TEST_PARALLELISM_LOGS = 32` therefore decided every
+        // boot-from-logs scan. That line is gone from the base; this one is the
+        // only writer of the key, and mergeTuningBase drops the base's copy of
+        // any key written here, so the config still defines each key once.
+        lines.add("$MTU_PARALLELISM_LOGS_KEY = $mtuParallelism")
         return lines.joinToString("\n")
     }
 

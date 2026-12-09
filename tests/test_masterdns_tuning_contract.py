@@ -25,7 +25,6 @@ for needle in (
     "MTU_TEST_TIMEOUT_RESOLVERS = 1.5",
     "MTU_TEST_RETRIES_LOGS = 3",
     "MTU_TEST_TIMEOUT_LOGS = 1.5",
-    "MTU_TEST_PARALLELISM_LOGS = 32",
     "MAX_DOWNLOAD_MTU = 4000",
     "MAX_UPLOAD_MTU = 200",
     "MIN_UPLOAD_MTU = 120",
@@ -112,10 +111,16 @@ assert identity < tuned < adv < scan_last, "TOML section order broke: identity, 
 assert "iampedii/StormDNS" in PROV, "provenance does not name the StormDNS fork"
 assert "74385bc9854d4f4aab9cb7d78dc8c90de75860bd" in PROV, "provenance lost the pinned commit"
 
-# 8) the workflow builds that same commit
+# 8) the binary is built from the VENDORED tree, at that same commit.
+#    3.4.84 forked the engine, so the workflow no longer clones upstream: the
+#    exact source of the shipped binary is the source in `engine/`, and the note
+#    that records what the fork changed must carry the pin.
 WF = (ROOT / ".github/workflows/masterdns-binary.yml").read_text()
-assert "74385bc9854d4f4aab9cb7d78dc8c90de75860bd" in WF, \
-    "binary workflow no longer pins the StormDNS commit"
+assert "cd engine" in WF, "binary workflow no longer builds the vendored engine"
+assert "git clone" not in WF, "binary workflow still clones upstream"
+VENDORED = (ROOT / "engine/VENDORED.md").read_text()
+assert "74385bc9854d4f4aab9cb7d78dc8c90de75860bd" in VENDORED, \
+    "engine/VENDORED.md lost the pinned commit"
 
 # 9) the WARP poller must not fabricate zeros while MasterDNS runs
 SERVICE = (ROOT / "app/src/main/java/com/msnguard/vpn/MsnGuardVpnService.kt").read_text()
