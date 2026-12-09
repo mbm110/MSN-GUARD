@@ -1,27 +1,33 @@
 #!/usr/bin/env python3
-"""3.4.81 — the boot is always the full roster, with a bounded fallback.
+"""The boot machinery — mode choice, per-attempt TOML, and (3.4.83) no deadline.
 
 History this file has to keep straight:
 
   3.4.75  pinned STARTUP_MODE to "resolvers" and dropped the freshness check, so
           a stalled sweep left the app on CONNECTING with no exit.
   3.4.76  sent Fast + a fresh cache to "logs". The field log for 3.4.80 showed
-          why that is unsafe: BootstrapFromLogs accepts any cached entry with a
-          positive MTU, so one session that measured 320 wrote 320 and every
-          later boots — and the live MTU — inherited it (Synced MTU 125/320).
+          why that is unsafe on its own: BootstrapFromLogs accepts any cached
+          entry with a positive MTU, so one session that measured 320 wrote 320
+          and every later boot — and the live MTU — inherited it.
+  3.4.81  booted from the roster always, with a 60 s deadline per attempt.
+  3.4.82  made the order dynamic again (fresh cache → "logs") and kept 3.4.81's
+          60 s budgets.
+  3.4.83  removed the deadlines entirely. The 3.4.82 field log:
+          `WD_PROGRESS … completed=362 total=7629 valid=3 rejected=359` — 362 of
+          7,629 resolvers tested in 60 s, three valid, and the engine only
+          early-starts at max(uploadSetup, downloadSetup) = 8, so the deadline
+          cut the sweep before its listener could ever open. 3.4.80 waited with
+          no deadline, found 33 and connected; WhiteDNS has no deadline either.
 
-3.4.81 therefore boots from the roster like WhiteDNS's live TOML, and keeps
-3.4.76's speed as a FALLBACK rather than a default: if the full sweep has not
-opened its SOCKS listener in 60 s, the app stops that engine and starts the
-cached roster instead of waiting forever.
+What is pinned here now:
 
-What is pinned here:
-
-  * the mode argument is always STARTUP_RESOLVERS — no fastMode in that decision
+  * the mode argument comes from the freshness rule, never from fastMode
   * each attempt writes its own TOML and its own resolver file (stop() wipes the
     run directory, so the second attempt must recreate both)
-  * the first attempt has a 60 s deadline; the second has none
-  * a stalled sweep with no fresh cache fails with a message, not a hang
+  * NO deadline exists: no READY_WAIT constant, no numeric budget, no timer that
+    can end an attempt
+  * the only exits from the wait are the engine's own failure and the user
+    cancelling, and the fallback into "logs" needs a fresh cache
   * the freshness rules themselves are unchanged (7 days, non-empty cache log,
     stable logs dir)
   * 3.4.75's work stays: no background refresh, ARQ keys gone, tun2proxy, the
@@ -61,9 +67,9 @@ def code_only(text):
 
 
 class Version(unittest.TestCase):
-    def test_the_build_is_3_4_81(self):
-        self.assertIn("versionCode = 590", GRADLE)
-        self.assertIn('versionName = "3.4.82"', GRADLE)
+    def test_the_build_is_3_4_83(self):
+        self.assertIn("versionCode = 591", GRADLE)
+        self.assertIn('versionName = "3.4.83"', GRADLE)
 
 
 class TheModeSelection(unittest.TestCase):
@@ -76,7 +82,7 @@ class TheModeSelection(unittest.TestCase):
         # fresh cache boots "logs", no fresh cache boots "resolvers" — see
         # test_dynamic_boot_and_pool_cards_3482. What this file pins is that the
         # first attempt is whatever the rule chose and carries that mode's budget.
-        self.assertIn("attempt(firstMode, waitFor(firstMode), whatFor(firstMode))", self.call)
+        self.assertIn("attempt(firstMode, whatFor(firstMode))", self.call)
         self.assertIn("val firstMode = if (freshCache) STARTUP_LOGS else STARTUP_RESOLVERS", self.call)
 
     def test_fast_mode_no_longer_picks_the_mode(self):
@@ -103,27 +109,41 @@ class TheFallback(unittest.TestCase):
         self.call = code_only(body_of(ENGINE, "fun start("))
         self.attempt = code_only(body_of(ENGINE, "fun attempt("))
 
-    def test_the_first_attempt_has_a_sixty_second_budget(self):
-        self.assertIn("internal const val RESOLVERS_READY_WAIT_MS = 60_000L", ENGINE)
+    def test_there_is_no_deadline_constant(self):
+        # 3.4.83 (work 1): the numbers are gone, not changed.
+        self.assertNotIn("RESOLVERS_READY_WAIT_MS", ENGINE)
+        self.assertNotIn("LOGS_READY_WAIT_MS", ENGINE)
+        self.assertNotIn("READY_WAIT", ENGINE)
 
-    def test_the_second_attempt_is_bounded_too(self):
-        # Neither attempt may become the open CONNECTING wait of 3.4.75.
-        self.assertIn("internal const val LOGS_READY_WAIT_MS = 60_000L", ENGINE)
-        self.assertIn("attempt(fallbackMode, waitFor(fallbackMode), whatFor(fallbackMode))", self.call)
-        self.assertIn("val deadline = waitMs?.let { System.currentTimeMillis() + it }", self.attempt)
-        self.assertIn("neither mode opened a SOCKS listener", self.call)
+    def test_the_wait_has_no_deadline_machinery(self):
+        for gone in ("val deadline", "waitMs", "System.currentTimeMillis() + it"):
+            self.assertNotIn(gone, self.attempt)
+        self.assertIn("while (proc.isAlive) {", self.attempt)
+        self.assertIn("if (portOpen(probeHost, listenPort)) return", self.attempt)
 
-    def test_a_timed_out_first_attempt_is_stopped_before_the_second(self):
-        at = self.call.index("if (!freshCache)")
+    def test_the_timeout_messages_are_gone(self):
+        for gone in ("opened no SOCKS listener within", "neither mode opened a SOCKS listener"):
+            self.assertNotIn(gone, self.call)
+            self.assertNotIn(gone, ENGINE)
+
+    def test_the_fallback_rides_on_an_engine_failure(self):
+        self.assertIn("attempt(fallbackMode, whatFor(fallbackMode))", self.call)
+        self.assertIn("} catch (failure: Exception) {", self.call)
+        self.assertIn("record(\"Startup mode: $firstMode failed — ${failure.message}\")", self.call)
+
+    def test_a_failed_first_attempt_is_stopped_before_the_second(self):
+        at = self.call.index("if (fallbackMode == STARTUP_LOGS && !freshCache) throw failure")
         before = self.call[:at]
         self.assertIn("stop()", before)
         self.assertLess(before.index("stop()"), at)
 
-    def test_no_fresh_cache_means_an_error_not_a_hang(self):
-        at = self.call.index("if (!freshCache)")
-        window = self.call[at:at + 600]
-        self.assertIn("error(", window)
-        self.assertIn("no fresh resolver cache", window)
+    def test_a_cancel_is_not_a_reason_for_a_second_attempt(self):
+        at = self.call.index("} catch (failure: Exception) {")
+        window = self.call[at:at + 400]
+        self.assertIn("if (cancelled.get()) throw failure", window)
+
+    def test_falling_back_into_logs_needs_a_cache(self):
+        self.assertIn("if (fallbackMode == STARTUP_LOGS && !freshCache) throw failure", self.call)
 
     def test_each_attempt_rebuilds_what_stop_deleted(self):
         # stop() deletes the run directory, so attempt() must re-create it and

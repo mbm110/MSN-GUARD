@@ -53,8 +53,10 @@ class MasterDnsStep2Contract(unittest.TestCase):
         stop_branch = SVC.split('if (currentProtocol.contains("MASTERDNS")) {')[-1]
         # 3.4.61 added the cache-refresh stop ahead of the engine's; the window
         # only needs to reach the engine stop, so it is bounded by the next
-        # top-level branch rather than a byte count.
-        self.assertIn("MasterDnsEngine.stop()", stop_branch[:1400])
+        # top-level branch rather than a byte count. 3.4.83 replaced the bare
+        # stop() with cancelStartup(), which sets the wait loop's flag and then
+        # stops the engine — same teardown, without the monitor block.
+        self.assertIn("MasterDnsEngine.cancelStartup()", stop_branch[:3000])
 
     def test_engine_bridge_mechanics(self):
         self.assertIn("libstormdns.so", ENGINE)
@@ -64,8 +66,9 @@ class MasterDnsStep2Contract(unittest.TestCase):
         # 3.4.75: readiness is the listener, not a log marker. The engine only
         # opens SOCKS after its MTU tests and its handshake, and a printed
         # verdict is a failure — so the wait is portOpen() plus START_FAILURES.
-        # 3.4.81: the wait moved into attempt(); the test is unchanged.
-        self.assertIn("if (portOpen(probeHost, listenPort)) return true", ENGINE)
+        # 3.4.81: the wait moved into attempt(); 3.4.83 made it unbounded, so
+        # the success path returns instead of returning a Boolean.
+        self.assertIn("if (portOpen(probeHost, listenPort)) return", ENGINE)
         self.assertIn("private val START_FAILURES = listOf(", ENGINE)
         self.assertIn('"MTU tests failed"', ENGINE)
         self.assertIn("destroyForcibly", ENGINE)

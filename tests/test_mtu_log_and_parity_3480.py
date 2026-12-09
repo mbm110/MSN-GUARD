@@ -187,8 +187,8 @@ class NothingElseMoved(unittest.TestCase):
         # (see test_dynamic_boot_and_pool_cards_3482), with both budgets kept.
         engine = (APP / "MasterDnsEngine.kt").read_text(encoding="utf-8")
         self.assertIn("val firstMode = if (freshCache) STARTUP_LOGS else STARTUP_RESOLVERS", engine)
-        self.assertIn("attempt(firstMode, waitFor(firstMode), whatFor(firstMode))", engine)
-        self.assertIn("attempt(fallbackMode, waitFor(fallbackMode), whatFor(fallbackMode))", engine)
+        self.assertIn("attempt(firstMode, whatFor(firstMode))", engine)
+        self.assertIn("attempt(fallbackMode, whatFor(fallbackMode))", engine)
 
     def test_the_connected_signal_is_still_after_publish_progress_90(self):
         at = SVC.index("publishProgress(90)")
@@ -209,8 +209,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("TunEngineManager.start(this, tun!!, dnsSocksPort, mtu = mtu)", region)
 
     def test_the_version_is_3_4_80(self):
-        self.assertIn("versionCode = 590", GRADLE)
-        self.assertIn('versionName = "3.4.82"', GRADLE)
+        self.assertIn("versionCode = 591", GRADLE)
+        self.assertIn('versionName = "3.4.83"', GRADLE)
 
 
 if __name__ == "__main__":

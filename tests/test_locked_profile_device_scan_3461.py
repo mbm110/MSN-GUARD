@@ -249,11 +249,10 @@ class Item5FastBoot(unittest.TestCase):
         self.assertNotIn("startResolverCacheRefresh", SVC)
 
     def test_the_boot_mode_reads_the_cache_freshness(self):
-        # 3.4.81: the freshness no longer picks the FIRST mode — the roster does —
-        # but it still decides whether a stalled sweep may fall back to the log,
-        # so the check and its window stay pinned.
+        # 3.4.82: the freshness picks the first mode. 3.4.83: it also gates the
+        # fallback, which now fires on an engine failure instead of a deadline.
         self.assertIn("val freshCache = hasFreshResolverCache(root)", ENGINE)
-        self.assertIn("if (!freshCache) {", ENGINE)
+        self.assertIn("if (fallbackMode == STARTUP_LOGS && !freshCache) throw failure", ENGINE)
         self.assertIn("internal fun hasFreshResolverCache(configRoot: File): Boolean", ENGINE)
         self.assertIn("RESOLVER_CACHE_FRESH_MS", ENGINE)
 
@@ -280,8 +279,8 @@ class Item5FastBoot(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 590", GRADLE)
-        self.assertIn('versionName = "3.4.82"', GRADLE)
+        self.assertIn("versionCode = 591", GRADLE)
+        self.assertIn('versionName = "3.4.83"', GRADLE)
 
 
 if __name__ == "__main__":

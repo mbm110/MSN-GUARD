@@ -217,7 +217,8 @@ class LivenessAndTeardown(unittest.TestCase):
         # The branch grew in 3.4.61; search to the end of the file instead of a
         # fixed window, then assert the order inside the MASTERDNS block.
         front = stop.index("ShardSocksFront.stop()", at)
-        engine = stop.index("MasterDnsEngine.stop()", at)
+        # 3.4.83: cancelStartup() (flag, then stop) took the bare stop()'s place.
+        engine = stop.index("MasterDnsEngine.cancelStartup()", at)
         self.assertLess(front, engine)
 
     def test_a_failed_start_also_releases_the_port(self):
@@ -228,8 +229,8 @@ class LivenessAndTeardown(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 590", GRADLE)
-        self.assertIn('versionName = "3.4.82"', GRADLE)
+        self.assertIn("versionCode = 591", GRADLE)
+        self.assertIn('versionName = "3.4.83"', GRADLE)
 
 
 if __name__ == "__main__":

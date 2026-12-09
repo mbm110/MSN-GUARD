@@ -3961,6 +3961,10 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 DnsDisplayScan.cancel()
                 // 3.4.74: nothing may keep probing a session that never came up.
                 DnsKeepalive.stop()
+                // 3.4.83: a connect the user (or the system) cut short is not a
+                // failure to paint. Teardown already sent its own status, and the
+                // cancel now reaches this catch the moment the wait lets go.
+                if (stopRequested.get() || userInitiatedStop.get()) return@execute
                 failAndStop(e.message ?: "MasterDNS start failed")
             }
         }
@@ -6764,7 +6768,14 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             // engine's background resolver health loop is exactly the kind of
             // waker that must not survive the session. destroyForcibly inside
             // stop() covers a process ignoring SIGTERM.
-            MasterDnsEngine.stop()
+            //
+            // 3.4.83: a connect still waiting for its SOCKS listener holds this
+            // object's monitor (start() is @Synchronized and now waits with no
+            // deadline), so a bare stop() would block this thread until a sweep
+            // that may take minutes finished. cancelStartup() sets the flag
+            // FIRST — the wait loop sees it within its 150 ms poll — and then
+            // stops the engine, so a disconnect during a scan never blocks.
+            MasterDnsEngine.cancelStartup()
             // 3.4.72: the display scan reads the same list, so it ends with
             // the session it was describing.
             DnsDisplayScan.cancel()

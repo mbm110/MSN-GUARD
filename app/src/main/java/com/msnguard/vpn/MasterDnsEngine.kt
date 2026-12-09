@@ -47,25 +47,23 @@ object MasterDnsEngine {
     private const val READY_POLL_MS = 150L
 
     /**
-     * 3.4.81: how long the full-roster attempt gets before the log fallback.
+     * 3.4.83: there is no boot deadline, in either mode.
      *
-     * 60 s is not a guess about scan speed — it is the deadline past which the
-     * connect stops waiting to find out. The engine opens its listener after its
-     * first healthy resolvers, which is seconds at 50 parallel MTU tests; a
-     * sweep that has not reached that point in a minute is stalled, and the
-     * cached roster is the better bet. The fallback has its own budget
-     * ([LOGS_READY_WAIT_MS]) so it cannot become an open-ended wait either.
+     * 3.4.81 gave each attempt 60 s and 3.4.82 kept that while making the order
+     * dynamic. The 3.4.82 field log is why the deadline itself has to go:
+     * `WD_PROGRESS … completed=362 total=7629 valid=3 rejected=359` — in 60 s the
+     * sweep had tested 362 of 7,629 resolvers and found three valid ones, and the
+     * engine early-starts only at max(uploadSetup, downloadSetup) = 8 valid
+     * resolvers, so the deadline cut the attempt before its listener could open.
+     * 3.4.80 waited with no deadline and the same sweep found 33 and connected.
+     * WhiteDNS has no deadline either.
+     *
+     * So the app waits for the SOCKS listener for as long as it takes. What can
+     * end an attempt is the engine's own failure — the process exiting, or one of
+     * [START_FAILURES] — and the user cancelling; never a timer. The two-mode
+     * fallback stays, but it is now driven by an engine failure rather than by a
+     * clock (see start()).
      */
-    internal const val RESOLVERS_READY_WAIT_MS = 60_000L
-
-    /**
-     * 3.4.81: the fallback's own budget, so a second attempt cannot become the
-     * old open-ended CONNECTING wait. "logs" tests at most
-     * LOG_SCAN_MAX_RESOLVERS (128) cached resolvers at MTU_TEST_PARALLELISM_LOGS
-     * (32) with a 1.5 s timeout and 3 retries — ~20 s worst case plus the
-     * handshake — so a minute means the engine is stuck, not busy.
-     */
-    internal const val LOGS_READY_WAIT_MS = 60_000L
 
     /** STARTUP_MODE values; the engine's own two spellings. */
     internal const val STARTUP_RESOLVERS = "resolvers"
@@ -343,42 +341,41 @@ object MasterDnsEngine {
                 "method=${config.method}, listen=$listenHost:$listenPort"
         )
 
-        // 3.4.82 (work 1): the boot is dynamic again — a fresh cache boots from
-        // "logs", no fresh cache boots from "resolvers".
+        // 3.4.82 (work 1): the boot is dynamic — a fresh cache boots from "logs",
+        // no fresh cache from "resolvers".
         //
-        // 3.4.81 booted from the full roster on every connect, because a cached
-        // 320-byte MTU could be carried into later sessions. That build's own
-        // field log is the other half of the story: the 7,629-resolver sweep
-        // found two or three healthy resolvers inside its 60 s, the listener
-        // never opened, the pool stopped at three and downloads were zero —
-        // while WhiteDNS, at the same MTU_TEST_PARALLELISM_RESOLVERS = 50, boots
-        // from its cache and holds 23–27. The mode decides the connect; the
-        // parallelism is not the difference.
+        // 3.4.81 booted from the full roster on every connect because a cached
+        // 320-byte MTU could be carried into later sessions. The field logs since
+        // settle the trade: the roster sweep reaches 8 valid resolvers — the
+        // engine's early-start target, max(uploadSetup, downloadSetup) — far later
+        // than a cached boot does, and 3.4.82's 60 s deadline cut it off before
+        // that point (362 of 7,629 tested, 3 valid). The mode decides the
+        // connect; the parallelism is not the difference.
         //
         // The cached-MTU risk is real and stays real: the engine's
         // BootstrapFromLogs (internal/client/client.go) marks any cached entry
-        // with a positive MTU and positive download MTU valid, and clamps it
-        // only against the MTU bounds we send (MIN_DOWNLOAD_MTU = 320). The
-        // trade is accepted as the prompt asks, and 3.4.80's synced-MTU line is
-        // what makes the pair a boot produced visible in the export.
+        // with a positive MTU valid, clamped only by the MTU bounds we send
+        // (MIN_DOWNLOAD_MTU = 320). 3.4.80's synced-MTU line is what makes the
+        // pair a boot produced visible in the export.
         //
-        // The deadlines are 3.4.81's, unchanged: each mode gets its own 60 s, a
-        // stall is logged before anything is torn down, and a connect that runs
-        // out of modes fails with the reason instead of sitting on CONNECTING.
+        // Neither mode has a deadline (3.4.83). Each waits for its listener for
+        // as long as the engine needs; the only exits are the engine failing and
+        // the user cancelling.
         val freshCache = hasFreshResolverCache(root)
         val firstMode = if (freshCache) STARTUP_LOGS else STARTUP_RESOLVERS
         val fallbackMode = if (freshCache) STARTUP_RESOLVERS else STARTUP_LOGS
-        fun waitFor(mode: String): Long =
-            if (mode == STARTUP_LOGS) LOGS_READY_WAIT_MS else RESOLVERS_READY_WAIT_MS
         fun whatFor(mode: String): String =
             if (mode == STARTUP_LOGS) "cached roster" else "full scan of the roster"
 
         /**
-         * One launch: writes this attempt's TOML, starts the engine, waits for
-         * the SOCKS listener. True when it opened; false only on [waitMs]
-         * running out with the engine still alive — every other ending throws.
+         * One launch: writes this attempt's TOML, starts the engine, and waits
+         * for the SOCKS listener for as long as it takes.
+         *
+         * 3.4.83: no deadline. Returns when the listener accepts a connection;
+         * throws when the engine refuses ([START_FAILURES]), when the process
+         * exits first, or when the connect is cancelled.
          */
-        fun attempt(mode: String, waitMs: Long?, what: String): Boolean {
+        fun attempt(mode: String, what: String) {
             // stop() removed the previous attempt's runtime directory, so both
             // files are written here rather than reused.
             runDir.mkdirs()
@@ -423,12 +420,11 @@ object MasterDnsEngine {
             reader = pipe
             pipe.start()
 
-            // 3.4.75 (work 7): wait for the listener while the engine lives. An
-            // engine that prints one of START_FAILURES is done trying, so its
-            // verdict ends the wait at once; only the first attempt carries a
-            // deadline of its own ([waitMs]).
+            // 3.4.75 (work 7), 3.4.83: wait for the listener while the engine
+            // lives. An engine that prints one of START_FAILURES is done trying,
+            // so its verdict ends the wait at once. There is no deadline of any
+            // kind here — the sweep may legitimately take as long as it takes.
             val probeHost = probeHost(listenHost)
-            val deadline = waitMs?.let { System.currentTimeMillis() + it }
             while (proc.isAlive) {
                 if (cancelled.get()) {
                     stop()
@@ -439,8 +435,7 @@ object MasterDnsEngine {
                     stop()
                     error("MasterDNS refused to start: $message (exit code $code)")
                 }
-                if (portOpen(probeHost, listenPort)) return true
-                if (deadline != null && System.currentTimeMillis() >= deadline) return false
+                if (portOpen(probeHost, listenPort)) return
                 Thread.sleep(READY_POLL_MS)
             }
             val code = exitCodeOf(proc)
@@ -449,44 +444,31 @@ object MasterDnsEngine {
             error("MasterDNS engine exited before its listener opened (exit code $code): $tail")
         }
 
-        if (attempt(firstMode, waitFor(firstMode), whatFor(firstMode))) {
+        try {
+            attempt(firstMode, whatFor(firstMode))
             record("Session ready — SOCKS listener on $listenHost:$listenPort (startup: $firstMode)")
             return
-        }
-
-        // The first mode stalled. Say so before touching anything, so the export
-        // shows both attempts even if the second one fails too.
-        record(
-            "Startup mode: $firstMode opened no SOCKS listener within " +
-                "${waitFor(firstMode) / 1000}s"
-        )
-        stop()
-        if (!freshCache) {
-            // Nothing to fall back to: fail with the reason instead of sitting
-            // on CONNECTING until the user gives up.
-            error(
-                "MasterDNS: the full scan opened no SOCKS listener within " +
-                    "${RESOLVERS_READY_WAIT_MS / 1000}s and there is no fresh resolver cache to fall back to"
-            )
+        } catch (failure: Exception) {
+            // 3.4.83: the engine failing is the ONLY thing that can end an
+            // attempt early now. A cancelled connect is the user's decision and
+            // must not turn into a second attempt.
+            if (cancelled.get()) throw failure
+            stop()
+            // "logs" is the only mode that needs a cache to exist. Falling back
+            // INTO it with no fresh cache is not an option, so the engine's own
+            // error is what the user sees.
+            if (fallbackMode == STARTUP_LOGS && !freshCache) throw failure
+            // Say what the engine said before the second attempt replaces the
+            // run directory (stop() has already taken it away).
+            record("Startup mode: $firstMode failed — ${failure.message}")
         }
         val whyFallback = if (fallbackMode == STARTUP_LOGS) {
             "a fresh resolver cache this carrier already proved"
         } else {
-            "the cached roster opened no listener, so the full scan runs"
+            "the full roster, since the cached roster did not start"
         }
         record("Startup mode: falling back to $fallbackMode — $whyFallback")
-        if (!attempt(fallbackMode, waitFor(fallbackMode), whatFor(fallbackMode))) {
-            record(
-                "Startup mode: $fallbackMode opened no SOCKS listener within " +
-                    "${waitFor(fallbackMode) / 1000}s"
-            )
-            stop()
-            error(
-                "MasterDNS: neither mode opened a SOCKS listener " +
-                    "($firstMode ${waitFor(firstMode) / 1000}s, " +
-                    "$fallbackMode ${waitFor(fallbackMode) / 1000}s)"
-            )
-        }
+        attempt(fallbackMode, whatFor(fallbackMode))
         record("Session ready — SOCKS listener on $listenHost:$listenPort (startup: $fallbackMode)")
     }
 

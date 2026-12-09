@@ -182,7 +182,9 @@ class TheNormalStopPathStopsTun2ProxyFirst(unittest.TestCase):
 
     def test_it_is_stopped_before_the_engine(self):
         branch = self.masterdns_branch()
-        self.assertLess(branch.index("Tun2ProxyEngine.stop()"), branch.index("MasterDnsEngine.stop()"))
+        # 3.4.83: the teardown cancels the boot before it stops the engine, so
+        # the engine-side call is cancelStartup() — which stops the engine too.
+        self.assertLess(branch.index("Tun2ProxyEngine.stop()"), branch.index("MasterDnsEngine.cancelStartup()"))
 
     def test_the_flag_is_reset_there(self):
         branch = self.masterdns_branch()
@@ -228,8 +230,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("TunEngineManager.start(this, tun!!, dnsSocksPort, mtu = mtu)", region)
 
     def test_the_version_is_3_4_79(self):
-        self.assertIn("versionCode = 590", GRADLE)
-        self.assertIn('versionName = "3.4.82"', GRADLE)
+        self.assertIn("versionCode = 591", GRADLE)
+        self.assertIn('versionName = "3.4.83"', GRADLE)
 
 
 if __name__ == "__main__":

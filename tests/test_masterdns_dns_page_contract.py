@@ -281,7 +281,7 @@ class EveryFieldReachesTheEngine(unittest.TestCase):
         self.assertIn("fastMode = masterDnsFastValue,", UI)
         self.assertNotIn('if (config.fastMode && hasFreshResolverCache(root)) "logs"', ENGINE)
         # 3.4.82: dynamic again — logs on a fresh cache, resolvers otherwise.
-        self.assertIn("attempt(firstMode, waitFor(firstMode), whatFor(firstMode))", ENGINE)
+        self.assertIn("attempt(firstMode, whatFor(firstMode))", ENGINE)
         self.assertIn(r'appendLine("STARTUP_MODE = \"$startupMode\"")', ENGINE)
 
     def test_resolvers_land_in_the_file_the_engine_reads(self):
@@ -1196,8 +1196,8 @@ class Scope(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_one_version_everywhere(self):
-        self.assertIn("versionCode = 590", GRADLE)
-        self.assertIn('versionName = "3.4.82"', GRADLE)
+        self.assertIn("versionCode = 591", GRADLE)
+        self.assertIn('versionName = "3.4.83"', GRADLE)
         self.assertNotIn("3.4.38", GRADLE)
 
 

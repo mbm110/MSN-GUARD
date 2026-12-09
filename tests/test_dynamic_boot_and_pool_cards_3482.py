@@ -1,4 +1,4 @@
-"""3.4.82 — the boot is dynamic again, and the pool is on the DNS page.
+"""3.4.82/3.4.83 — the boot is dynamic, deadline-free, and the pool is on the page.
 
 3.4.81 booted from the full roster on every connect. Its own field log is why
 that did not hold: the 7,629-resolver sweep found two or three healthy resolvers
@@ -7,11 +7,14 @@ download was zero — while WhiteDNS, at the same MTU_TEST_PARALLELISM_RESOLVERS
 50, boots from its cache and holds 23–27. The mode was the difference, not the
 parallelism.
 
-Work 1, then, is 3.4.35's rule back on top of 3.4.81's bounded attempts: a fresh
-cache (< 7 days) boots \"logs\", no fresh cache boots \"resolvers\", each attempt
-keeps its own 60 s, every attempt is logged, the cache is never deleted, and a
-connect with nothing left to try fails with the reason instead of sitting on
-CONNECTING.
+Work 1, then, is 3.4.35's rule back: a fresh cache (< 7 days) boots \"logs\", and
+no fresh cache boots \"resolvers\". 3.4.83 removed the deadline 3.4.82 had kept on
+each attempt — the same sweep tested 362 of 7,629 resolvers in 60 s and had three
+valid ones (`WD_PROGRESS … completed=362 total=7629 valid=3 rejected=359`), while
+the engine only early-starts at max(uploadSetup, downloadSetup) = 8, so the clock
+cut the attempt before its listener could open. The wait is now unbounded on both
+modes, the fallback fires only on an engine failure (and only into a mode the
+cache supports), and the cache is never deleted.
 
 Work 2 puts the engine's own pool counts on the DNS page as two live cards —
 Active Resolvers and Valid Resolvers — read from the parser that already exists
@@ -47,7 +50,8 @@ ACT = code_only(ACTIVITY)
 
 
 class Work1TheBootIsDynamic(unittest.TestCase):
-    """A fresh cache means the log roster; no fresh cache means the full scan."""
+    """A fresh cache means the log roster; no fresh cache means the full scan —
+    and, since 3.4.83, no deadline on either attempt."""
 
     def test_a_fresh_cache_chooses_logs(self):
         self.assertIn("val firstMode = if (freshCache) STARTUP_LOGS else STARTUP_RESOLVERS", ENG)
@@ -56,44 +60,63 @@ class Work1TheBootIsDynamic(unittest.TestCase):
         self.assertIn("val fallbackMode = if (freshCache) STARTUP_RESOLVERS else STARTUP_LOGS", ENG)
 
     def test_the_first_attempt_is_the_chosen_mode(self):
-        self.assertIn("if (attempt(firstMode, waitFor(firstMode), whatFor(firstMode)))", ENG)
+        self.assertIn("attempt(firstMode, whatFor(firstMode))", ENG)
 
     def test_the_fallback_is_the_other_mode(self):
-        self.assertIn("attempt(fallbackMode, waitFor(fallbackMode), whatFor(fallbackMode))", ENG)
+        self.assertIn("attempt(fallbackMode, whatFor(fallbackMode))", ENG)
 
-    def test_each_mode_keeps_its_own_sixty_seconds(self):
-        self.assertIn("internal const val RESOLVERS_READY_WAIT_MS = 60_000L", ENG)
-        self.assertIn("internal const val LOGS_READY_WAIT_MS = 60_000L", ENG)
-        self.assertIn("if (mode == STARTUP_LOGS) LOGS_READY_WAIT_MS else RESOLVERS_READY_WAIT_MS", ENG)
+    def test_no_deadline_exists_anywhere_in_the_boot(self):
+        # 3.4.83 (work 1): the constants are removed, not renumbered.
+        self.assertNotIn("RESOLVERS_READY_WAIT_MS", ENGINE)
+        self.assertNotIn("LOGS_READY_WAIT_MS", ENGINE)
+        self.assertNotIn("READY_WAIT", ENGINE)
+        # And no ad-hoc numeric budget took their place in the start path.
+        start_path = ENGINE[ENGINE.index("fun start("):ENGINE.index("fun stop()")]
+        for gone in ("waitFor(", "waitMs", "val deadline", "READY_WAIT_MS"):
+            self.assertNotIn(gone, start_path)
+
+    def test_the_wait_loop_ends_only_on_the_listener_or_the_engine(self):
+        at = ENGINE.index("fun attempt(mode: String, what: String) {")
+        body = ENGINE[at:ENGINE.index("attempt(firstMode", at)]
+        self.assertIn("while (proc.isAlive) {", body)
+        self.assertIn("if (portOpen(probeHost, listenPort)) return", body)
+        self.assertIn('error("MasterDNS startup cancelled")', body)
+        self.assertIn('error("MasterDNS refused to start: $message (exit code $code)")', body)
+        self.assertIn('error("MasterDNS engine exited before its listener opened', body)
+        # Nothing in the loop can expire: no clock comparison at all.
+        self.assertNotIn("currentTimeMillis() >=", body)
+
+    def test_the_timeout_messages_are_gone(self):
+        for gone in ("opened no SOCKS listener within", "neither mode opened a SOCKS listener"):
+            self.assertNotIn(gone, ENGINE)
+
+    def test_the_fallback_rides_on_an_engine_failure_not_a_clock(self):
+        at = ENG.index("try {")
+        body = ENG[at:ENG.index("attempt(fallbackMode, whatFor(fallbackMode)", at)]
+        self.assertIn("} catch (failure: Exception) {", body)
+        self.assertIn("if (cancelled.get()) throw failure", body)
+        self.assertIn("if (fallbackMode == STARTUP_LOGS && !freshCache) throw failure", body)
+        self.assertIn('record("Startup mode: $firstMode failed — ${failure.message}")', body)
+
+    def test_the_engine_stops_before_the_second_attempt(self):
+        at = ENG.index("} catch (failure: Exception) {")
+        body = ENG[at:at + 700]
+        self.assertIn("stop()", body)
+        self.assertLess(body.index("stop()"), body.index("record(\"Startup mode: $firstMode failed"))
 
     def test_the_mode_is_in_the_toml_of_each_attempt(self):
         self.assertIn('appendLine("STARTUP_MODE = \\"$startupMode\\"")', ENGINE)
         # Written inside attempt(), so the fallback writes a different mode.
-        at = ENGINE.index("fun attempt(mode: String, waitMs: Long?, what: String): Boolean {")
-        body = ENGINE[at:ENGINE.index("if (attempt(firstMode", at)]
+        at = ENGINE.index("fun attempt(mode: String, what: String) {")
+        body = ENGINE[at:ENGINE.index("attempt(firstMode", at)]
         self.assertIn("startupMode = mode", body)
         self.assertIn('writeText(', body)
-
-    def test_the_stall_is_logged_before_the_next_attempt(self):
-        at = ENG.index("opened no SOCKS listener within")
-        self.assertIn("record(", ENG[at - 60:at])
-        self.assertLess(at, ENG.index("falling back to $fallbackMode"))
 
     def test_both_attempts_and_the_final_mode_are_logged(self):
         self.assertIn('record("Session ready — SOCKS listener on $listenHost:$listenPort (startup: $firstMode)")', ENG)
         self.assertIn('(startup: $fallbackMode)', ENG)
-        self.assertIn("Startup mode: $firstMode opened no SOCKS listener within", ENG)
-        self.assertIn("Startup mode: $fallbackMode opened no SOCKS listener within", ENG)
-
-    def test_no_cache_and_a_stalled_scan_fails_with_the_reason(self):
-        at = ENG.index("if (!freshCache) {")
-        body = ENG[at:at + 500]
-        self.assertIn("error(", body)
-        self.assertIn("there is no fresh resolver cache to fall back to", body)
-
-    def test_both_stalled_fails_with_both_budgets(self):
-        self.assertIn("neither mode opened a SOCKS listener", ENG)
-        self.assertIn("($firstMode ${waitFor(firstMode) / 1000}s", ENG)
+        self.assertIn("Startup mode: falling back to $fallbackMode", ENG)
+        self.assertIn("Startup mode: $mode — $what", ENGINE)
 
     def test_the_freshness_window_is_seven_days(self):
         self.assertIn("internal const val RESOLVER_CACHE_FRESH_MS = 7L * 24 * 60 * 60 * 1000", ENG)
@@ -117,6 +140,39 @@ class Work1TheBootIsDynamic(unittest.TestCase):
         # alone, because the field log had Fast on in both cases.
         self.assertNotIn("config.fastMode &&", ENG)
         self.assertNotIn("config.fastMode ||", ENG)
+
+
+class Work1bTheWaitCanBeCancelled(unittest.TestCase):
+    """No deadline means the cancel path has to work — it is the only exit.
+
+    start() is @Synchronized and now waits unbounded, so a plain stop() from the
+    teardown thread would block on that monitor until a sweep that may take
+    minutes finished. cancelStartup() sets the flag first (the loop polls every
+    150 ms) and stops the engine second, and the worker's catch must not paint the
+    user's own disconnect as a failure.
+    """
+
+    def test_the_teardown_cancels_before_it_stops(self):
+        # The teardown branch is the LAST one in stopTunnel.
+        block = SERVICE.split('if (currentProtocol.contains("MASTERDNS")) {')[-1]
+        self.assertIn("MasterDnsEngine.cancelStartup()", block[:3000])
+        # One call, not two: cancelStartup() stops the engine itself.
+        self.assertNotIn("MasterDnsEngine.stop()", block[:3000])
+
+    def test_cancel_sets_the_flag_before_stopping(self):
+        at = ENGINE.index("fun cancelStartup()")
+        body = ENGINE[at:at + 120]
+        self.assertLess(body.index("cancelled.set(true)"), body.index("stop()"))
+
+    def test_the_loop_polls_the_flag(self):
+        at = ENGINE.index("while (proc.isAlive) {")
+        self.assertIn("if (cancelled.get())", ENGINE[at:at + 300])
+
+    def test_a_user_stop_is_not_reported_as_a_failure(self):
+        at = SERVICE.index('ConnectionLog.record("MasterDNS start failed: ${e.message}")')
+        body = SERVICE[at:at + 1600]
+        self.assertIn("if (stopRequested.get() || userInitiatedStop.get()) return@execute", body)
+        self.assertLess(body.index("return@execute"), body.index("failAndStop("))
 
 
 class Work2ThePoolIsOnThePage(unittest.TestCase):
@@ -202,9 +258,9 @@ class The3_4_81FixesSurvive(unittest.TestCase):
 
 
 class Version(unittest.TestCase):
-    def test_the_build_is_3_4_82(self):
-        self.assertIn("versionCode = 590", GRADLE)
-        self.assertIn('versionName = "3.4.82"', GRADLE)
+    def test_the_build_is_3_4_83(self):
+        self.assertIn("versionCode = 591", GRADLE)
+        self.assertIn('versionName = "3.4.83"', GRADLE)
 
 
 if __name__ == "__main__":
