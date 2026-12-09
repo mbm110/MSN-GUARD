@@ -182,11 +182,13 @@ class Work5TheKeepaliveIsBackOnTheVpnPath(unittest.TestCase):
 
 
 class NothingElseMoved(unittest.TestCase):
-    def test_the_boot_mode_is_the_full_roster_with_a_log_fallback(self):
-        # 3.4.81 reversed 3.4.76 on purpose (see test_boot_from_logs_3476).
+    def test_the_boot_mode_is_the_dynamic_rule_with_a_bounded_fallback(self):
+        # 3.4.81 fixed the order; 3.4.82 made it the freshness rule's call again
+        # (see test_dynamic_boot_and_pool_cards_3482), with both budgets kept.
         engine = (APP / "MasterDnsEngine.kt").read_text(encoding="utf-8")
-        self.assertIn("attempt(STARTUP_RESOLVERS, RESOLVERS_READY_WAIT_MS", engine)
-        self.assertIn("attempt(STARTUP_LOGS, LOGS_READY_WAIT_MS,", engine)
+        self.assertIn("val firstMode = if (freshCache) STARTUP_LOGS else STARTUP_RESOLVERS", engine)
+        self.assertIn("attempt(firstMode, waitFor(firstMode), whatFor(firstMode))", engine)
+        self.assertIn("attempt(fallbackMode, waitFor(fallbackMode), whatFor(fallbackMode))", engine)
 
     def test_the_connected_signal_is_still_after_publish_progress_90(self):
         at = SVC.index("publishProgress(90)")
@@ -207,8 +209,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("TunEngineManager.start(this, tun!!, dnsSocksPort, mtu = mtu)", region)
 
     def test_the_version_is_3_4_80(self):
-        self.assertIn("versionCode = 589", GRADLE)
-        self.assertIn('versionName = "3.4.81"', GRADLE)
+        self.assertIn("versionCode = 590", GRADLE)
+        self.assertIn('versionName = "3.4.82"', GRADLE)
 
 
 if __name__ == "__main__":

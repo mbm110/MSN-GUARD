@@ -508,6 +508,9 @@ class MainActivity : Activity() {
                 trafficSpeedRx = intent.getLongExtra(MsnGuardVpnService.EXTRA_TRAFFIC_SPEED_RX, 0)
                 renderTrafficMonitor()
                 renderHomeMetrics()
+                // 3.4.82 (work 2): the pool cards follow the same tick, so a
+                // change the engine prints is on screen within a second.
+                refreshMasterDnsResolverCards()
                 return
             }
             when (intent.getStringExtra(MsnGuardVpnService.EXTRA_STATUS)) {
@@ -2314,10 +2317,32 @@ class MainActivity : Activity() {
     /** The scroll body of the DNS page; rebuilt when configs change. */
     private var masterDnsCardBody: LinearLayout? = null
 
+    /**
+     * 3.4.82 (work 2): the two live pool cards at the top of the DNS page.
+     *
+     * WhiteDNS shows Active and Valid side by side on its Connect screen. Both
+     * numbers come from the engine's own `WD_RESOLVERS active=… standby=… valid=…`
+     * line, which [MasterDnsStats] already parses for the main screen — this page
+     * reads that same object, so there is one parser and the two screens cannot
+     * disagree. Standby is never shown: in this engine it is always empty.
+     */
+    private var masterDnsActiveCount: TextView? = null
+    private var masterDnsValidCount: TextView? = null
+
+    /** What a card reads when no DNS session is up. */
+    private val MASTERDNS_POOL_NONE = "—"
+
     /** Rebuilds the DNS page's card list from storage. */
     private fun rebuildMasterDnsCards() {
         val body = masterDnsCardBody ?: return
         body.removeAllViews()
+        // 3.4.82 (work 2): the live pool cards come first, and come back on every
+        // rebuild — this method owns the whole body, so a card added in
+        // buildMasterDnsPage() alone would vanish the first time a config was
+        // saved or deleted.
+        body.addView(masterDnsPoolCards(), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) })
         val configs = MasterDnsConfigs.list(this)
         val activeId = preferences().getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: ""
 
@@ -2341,6 +2366,59 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(8) })
         }
+        // Paint the numbers this rebuild inherited; the 1 s traffic tick keeps
+        // them current while a session runs.
+        refreshMasterDnsResolverCards()
+    }
+
+    /**
+     * 3.4.82 (work 2): Active and Valid as two cards, side by side.
+     *
+     * Same shape as WhiteDNS's pair — a rounded surface card, a small muted
+     * label, the number under it — and the same numbers the engine prints:
+     * `valid` is a resolver whose MTU test passed (upload > 0 and download > 0),
+     * `active` one the balancer currently counts as usable, so active is always
+     * a subset of valid. Nothing here counts anything itself.
+     */
+    private fun masterDnsPoolCards(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        addView(masterDnsPoolCard(Strings.t("Active Resolvers")) { masterDnsActiveCount = it },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginEnd = dp(8) })
+        addView(masterDnsPoolCard(Strings.t("Valid Resolvers")) { masterDnsValidCount = it },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    }
+
+    /** One pool card; [bind] hands back the view its number is written into. */
+    private fun masterDnsPoolCard(title: String, bind: (TextView) -> Unit): View =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = roundedBackground(palette.surface, 16, Sculpt.withAlpha(palette.divider, 0.9f), 1)
+            addView(label(title, 12f, palette.muted, TypefaceStyle.MEDIUM))
+            addView(label(MASTERDNS_POOL_NONE, 12f, palette.ink, TypefaceStyle.MEDIUM).apply {
+                bind(this)
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(4) })
+        }
+
+    /**
+     * Writes the live counts, or a dash when no DNS session is up.
+     *
+     * The engine prints `WD_RESOLVERS` on every pool change and once every 30 s
+     * as a heartbeat ([MasterDnsStats]' heartbeat interval), and the service's
+     * traffic tick arrives once a second, so both a change and a slowdown are on
+     * screen without a timer of this page's own. A disconnected session reads
+     * null — MasterDnsEngine.stop() resets the stats — so the cards show a dash,
+     * never a number from the session before.
+     */
+    private fun refreshMasterDnsResolverCards() {
+        val active = masterDnsActiveCount ?: return
+        val valid = masterDnsValidCount ?: return
+        val pool = if (MasterDnsEngine.isRunning) MasterDnsStats.resolvers() else null
+        active.text = pool?.active?.toString() ?: MASTERDNS_POOL_NONE
+        valid.text = pool?.valid?.toString() ?: MASTERDNS_POOL_NONE
     }
 
     /**
@@ -15458,6 +15536,8 @@ class MainActivity : Activity() {
         footerWave.setLit(false)
         connectionDetail.text = detail ?: Strings.t("Check the server and try again")
         setModeEnabled(true)
+        // 3.4.82 (work 2): no session, no counts.
+        refreshMasterDnsResolverCards()
     }
 
     private fun showDisconnected(detail: String = Strings.t("Tap the dial to connect")) {
@@ -15479,6 +15559,8 @@ class MainActivity : Activity() {
         footerWave.setLit(false)
         connectionDetail.text = detail
         setModeEnabled(true)
+        // 3.4.82 (work 2): a dash, never the count the last session left.
+        refreshMasterDnsResolverCards()
         refreshPublicIp()
     }
 

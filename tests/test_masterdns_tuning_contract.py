@@ -86,8 +86,10 @@ assert "hasFreshResolverCache(root)" in ENGINE, \
 #    attempt after 60 s, not the default.
 assert "STARTUP_RESOLVERS = \"resolvers\"" in ENGINE, \
     "the full-scan mode constant is gone"
-assert "attempt(STARTUP_RESOLVERS, RESOLVERS_READY_WAIT_MS" in ENGINE, \
-    "the connect no longer boots from the full roster first"
+assert "attempt(firstMode, waitFor(firstMode), whatFor(firstMode))" in ENGINE, \
+    "the connect no longer boots from the mode the freshness rule chose"
+assert "val firstMode = if (freshCache) STARTUP_LOGS else STARTUP_RESOLVERS" in ENGINE, \
+    "the boot stopped being dynamic again (3.4.82 work 1)"
 assert '"STARTUP_MODE",' in ENGINE, \
     "STARTUP_MODE left the reserved-key set — user TOML could flip the fork into interactive mode"
 assert "LOG_TO_FILE = true" in BASE, \

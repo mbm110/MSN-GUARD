@@ -1053,6 +1053,9 @@ object Strings {
         "No configs found" to Triple("No configs found", "کانفیگی پیدا نشد", "未找到配置"),
         "No MasterDNS configs yet — add your server's domain and key" to Triple("No MasterDNS configs yet — add your server's domain and key", "هنوز کانفیگ MasterDNS نداری — دامنه و کلید سرورت را اضافه کن", "还没有 MasterDNS 配置——添加你服务器的域名和密钥"),
         "No resolvers found in the file" to Triple("No resolvers found in the file", "ریزالوری در فایل پیدا نشد", "文件中未找到解析器"),
+        // 3.4.82 (work 2): the two live pool cards on the DNS page.
+        "Active Resolvers" to Triple("Active Resolvers", "ریزالورهای فعال", "活动解析器"),
+        "Valid Resolvers" to Triple("Valid Resolvers", "ریزالورهای معتبر", "有效解析器"),
         "No share link found" to Triple("No share link found", "لینک اشتراکی پیدا نشد", "未找到分享链接"),
         "Paste a share link" to Triple("Paste a share link", "چسباندن لینک اشتراک", "粘贴分享链接"),
         "Share link copied" to Triple("Share link copied", "لینک اشتراک کپی شد", "分享链接已复制"),

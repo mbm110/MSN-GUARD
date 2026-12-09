@@ -343,24 +343,35 @@ object MasterDnsEngine {
                 "method=${config.method}, listen=$listenHost:$listenPort"
         )
 
-        // 3.4.81: boot from the full roster, always.
+        // 3.4.82 (work 1): the boot is dynamic again — a fresh cache boots from
+        // "logs", no fresh cache boots from "resolvers".
         //
-        // 3.4.76 sent a Fast connect with a fresh cache to "logs", and the field
-        // log for 3.4.80 is why that is now wrong: the cache's numbers were
-        // accepted with no minimum check (BootstrapFromLogs marks any entry with
-        // a positive MTU valid), so a session that measured a 320-byte resolver
-        // wrote 320 into the cache and every later boot inherited it — a 125/320
-        // pair, downloads at 0–2.4 KB/s, and no Telegram. A fresh install took
-        // the full scan and still landed on the same pair, so the mode was not
-        // the only cause; the mode is still the one thing that can carry a bad
-        // number forward, and the engine's own "resolvers" boot is what
-        // WhiteDNS's live TOML does.
+        // 3.4.81 booted from the full roster on every connect, because a cached
+        // 320-byte MTU could be carried into later sessions. That build's own
+        // field log is the other half of the story: the 7,629-resolver sweep
+        // found two or three healthy resolvers inside its 60 s, the listener
+        // never opened, the pool stopped at three and downloads were zero —
+        // while WhiteDNS, at the same MTU_TEST_PARALLELISM_RESOLVERS = 50, boots
+        // from its cache and holds 23–27. The mode decides the connect; the
+        // parallelism is not the difference.
         //
-        // The fallback below exists because 3.4.75's always-"resolvers" build
-        // hung on CONNECTING when that scan never opened its listener (3.4.75
-        // field log): a full sweep that stalls must not be the end of the
-        // connect. 60 s is the budget; past it the mode changes, not the wait.
+        // The cached-MTU risk is real and stays real: the engine's
+        // BootstrapFromLogs (internal/client/client.go) marks any cached entry
+        // with a positive MTU and positive download MTU valid, and clamps it
+        // only against the MTU bounds we send (MIN_DOWNLOAD_MTU = 320). The
+        // trade is accepted as the prompt asks, and 3.4.80's synced-MTU line is
+        // what makes the pair a boot produced visible in the export.
+        //
+        // The deadlines are 3.4.81's, unchanged: each mode gets its own 60 s, a
+        // stall is logged before anything is torn down, and a connect that runs
+        // out of modes fails with the reason instead of sitting on CONNECTING.
         val freshCache = hasFreshResolverCache(root)
+        val firstMode = if (freshCache) STARTUP_LOGS else STARTUP_RESOLVERS
+        val fallbackMode = if (freshCache) STARTUP_RESOLVERS else STARTUP_LOGS
+        fun waitFor(mode: String): Long =
+            if (mode == STARTUP_LOGS) LOGS_READY_WAIT_MS else RESOLVERS_READY_WAIT_MS
+        fun whatFor(mode: String): String =
+            if (mode == STARTUP_LOGS) "cached roster" else "full scan of the roster"
 
         /**
          * One launch: writes this attempt's TOML, starts the engine, waits for
@@ -438,16 +449,16 @@ object MasterDnsEngine {
             error("MasterDNS engine exited before its listener opened (exit code $code): $tail")
         }
 
-        if (attempt(STARTUP_RESOLVERS, RESOLVERS_READY_WAIT_MS, "full scan of the roster")) {
-            record("Session ready — SOCKS listener on $listenHost:$listenPort (startup: $STARTUP_RESOLVERS)")
+        if (attempt(firstMode, waitFor(firstMode), whatFor(firstMode))) {
+            record("Session ready — SOCKS listener on $listenHost:$listenPort (startup: $firstMode)")
             return
         }
 
-        // The scan stalled. Say so before touching anything, so the export shows
-        // both attempts even if the fallback fails too.
+        // The first mode stalled. Say so before touching anything, so the export
+        // shows both attempts even if the second one fails too.
         record(
-            "Startup mode: $STARTUP_RESOLVERS opened no SOCKS listener within " +
-                "${RESOLVERS_READY_WAIT_MS / 1000}s"
+            "Startup mode: $firstMode opened no SOCKS listener within " +
+                "${waitFor(firstMode) / 1000}s"
         )
         stop()
         if (!freshCache) {
@@ -458,19 +469,25 @@ object MasterDnsEngine {
                     "${RESOLVERS_READY_WAIT_MS / 1000}s and there is no fresh resolver cache to fall back to"
             )
         }
-        record("Startup mode: falling back to $STARTUP_LOGS — a fresh resolver cache this carrier already proved")
-        if (!attempt(STARTUP_LOGS, LOGS_READY_WAIT_MS, "cached roster")) {
+        val whyFallback = if (fallbackMode == STARTUP_LOGS) {
+            "a fresh resolver cache this carrier already proved"
+        } else {
+            "the cached roster opened no listener, so the full scan runs"
+        }
+        record("Startup mode: falling back to $fallbackMode — $whyFallback")
+        if (!attempt(fallbackMode, waitFor(fallbackMode), whatFor(fallbackMode))) {
             record(
-                "Startup mode: $STARTUP_LOGS opened no SOCKS listener within " +
-                    "${LOGS_READY_WAIT_MS / 1000}s"
+                "Startup mode: $fallbackMode opened no SOCKS listener within " +
+                    "${waitFor(fallbackMode) / 1000}s"
             )
             stop()
             error(
-                "MasterDNS: neither mode opened a SOCKS listener (roster ${RESOLVERS_READY_WAIT_MS / 1000}s, " +
-                    "cached roster ${LOGS_READY_WAIT_MS / 1000}s)"
+                "MasterDNS: neither mode opened a SOCKS listener " +
+                    "($firstMode ${waitFor(firstMode) / 1000}s, " +
+                    "$fallbackMode ${waitFor(fallbackMode) / 1000}s)"
             )
         }
-        record("Session ready — SOCKS listener on $listenHost:$listenPort (startup: $STARTUP_LOGS)")
+        record("Session ready — SOCKS listener on $listenHost:$listenPort (startup: $fallbackMode)")
     }
 
     /**

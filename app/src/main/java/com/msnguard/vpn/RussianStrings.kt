@@ -916,6 +916,9 @@ internal object RussianStrings {
         "No configs found" to "Конфигурации не найдены",
         "No MasterDNS configs yet — add your server's domain and key" to "Конфигураций MasterDNS пока нет — добавьте домен и ключ вашего сервера",
         "No resolvers found in the file" to "В файле не найдено резолверов",
+        // 3.4.82 (work 2): the two live pool cards on the DNS page.
+        "Active Resolvers" to "Активные резолверы",
+        "Valid Resolvers" to "Проверенные резолверы",
         "No share link found" to "Ссылка не найдена",
         "Device ID" to "ID устройства",
         "Copied to clipboard" to "Скопировано в буфер обмена",

@@ -62,8 +62,8 @@ def code_only(text):
 
 class Version(unittest.TestCase):
     def test_the_build_is_3_4_81(self):
-        self.assertIn("versionCode = 589", GRADLE)
-        self.assertIn('versionName = "3.4.81"', GRADLE)
+        self.assertIn("versionCode = 590", GRADLE)
+        self.assertIn('versionName = "3.4.82"', GRADLE)
 
 
 class TheModeSelection(unittest.TestCase):
@@ -71,8 +71,13 @@ class TheModeSelection(unittest.TestCase):
         self.call = code_only(body_of(ENGINE, "fun start("))
         self.attempt = code_only(body_of(ENGINE, "fun attempt("))
 
-    def test_the_first_attempt_is_always_the_full_roster(self):
-        self.assertIn("attempt(STARTUP_RESOLVERS, RESOLVERS_READY_WAIT_MS", self.call)
+    def test_the_first_attempt_is_the_chosen_mode(self):
+        # 3.4.82 put the dynamic rule back on top of these bounded attempts: a
+        # fresh cache boots "logs", no fresh cache boots "resolvers" — see
+        # test_dynamic_boot_and_pool_cards_3482. What this file pins is that the
+        # first attempt is whatever the rule chose and carries that mode's budget.
+        self.assertIn("attempt(firstMode, waitFor(firstMode), whatFor(firstMode))", self.call)
+        self.assertIn("val firstMode = if (freshCache) STARTUP_LOGS else STARTUP_RESOLVERS", self.call)
 
     def test_fast_mode_no_longer_picks_the_mode(self):
         # The bug 3.4.81 removes: a fast toggle that decided where MTU numbers
@@ -104,7 +109,7 @@ class TheFallback(unittest.TestCase):
     def test_the_second_attempt_is_bounded_too(self):
         # Neither attempt may become the open CONNECTING wait of 3.4.75.
         self.assertIn("internal const val LOGS_READY_WAIT_MS = 60_000L", ENGINE)
-        self.assertIn("attempt(STARTUP_LOGS, LOGS_READY_WAIT_MS,", self.call)
+        self.assertIn("attempt(fallbackMode, waitFor(fallbackMode), whatFor(fallbackMode))", self.call)
         self.assertIn("val deadline = waitMs?.let { System.currentTimeMillis() + it }", self.attempt)
         self.assertIn("neither mode opened a SOCKS listener", self.call)
 
@@ -130,8 +135,8 @@ class TheFallback(unittest.TestCase):
 
     def test_both_attempts_are_visible_in_the_log(self):
         self.assertIn('record("Startup mode: $mode — $what")', self.attempt)
-        self.assertIn("startup: $STARTUP_RESOLVERS", self.call)
-        self.assertIn("startup: $STARTUP_LOGS", self.call)
+        self.assertIn("(startup: $firstMode)", self.call)
+        self.assertIn("(startup: $fallbackMode)", self.call)
 
     def test_the_old_single_launch_is_gone(self):
         # One ProcessBuilder in the whole module: inside attempt().
