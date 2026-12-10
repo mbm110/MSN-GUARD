@@ -471,6 +471,15 @@ object MasterDnsConfigs {
             // link that dropped them produced a config that behaved differently
             // from the one it was copied from.
             put("fast", config.fastMode)
+            // 3.4.90: the early-start target travels with the profile too — a
+            // link that dropped it would hand the recipient a profile that waits
+            // for a different number of resolvers than the one it was copied
+            // from, which is exactly the divergence 3.4.45/3.4.47 fixed for the
+            // source and Fast. Omitted at the default, so a link written by an
+            // older build and one written now stay the same shape.
+            if (config.healthyResolvers != HEALTHY_RESOLVERS_DEFAULT) {
+                put("healthy", config.healthyResolvers)
+            }
             if (config.advanced.isNotBlank()) put("advanced", config.advanced)
             // 3.4.46: the engine and its settings travel with the profile. A
             // Storm link omits the block, so an older app reads it unchanged.
@@ -603,6 +612,11 @@ object MasterDnsConfigs {
             // 3.4.47: a link written before "fast" existed means fast ON — the
             // migration rule stored entries already follow.
             fastMode = if (json.has("fast")) json.optBoolean("fast", true) else true,
+            // 3.4.90: absent means the default, which is what a link written by
+            // any earlier build carried; a value outside the three options falls
+            // back to it rather than reaching the engine.
+            healthyResolvers = json.optInt("healthy", HEALTHY_RESOLVERS_DEFAULT)
+                .takeIf { it in HEALTHY_RESOLVERS_OPTIONS } ?: HEALTHY_RESOLVERS_DEFAULT,
             engine = engine,
             cotten = CottenDnsSettings.fromJson(json.optJSONObject("cotten")),
         )

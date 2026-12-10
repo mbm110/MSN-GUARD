@@ -112,6 +112,16 @@ class TheChoiceSurvivesARestart(unittest.TestCase):
         body = kotlin_func(UI, "private fun saveMasterDnsConfig(")
         self.assertIn("healthyResolvers = masterDnsHealthyResolvers", body)
 
+    def test_a_share_link_carries_it(self):
+        # Same rule as the source and Fast: a link that dropped the number hands
+        # the recipient a different profile than the sender saw.
+        self.assertIn('if (config.healthyResolvers != HEALTHY_RESOLVERS_DEFAULT) {', CONFIGS)
+        self.assertIn('put("healthy", config.healthyResolvers)', CONFIGS)
+        decode = CONFIGS[CONFIGS.index("private fun decodePlain("):]
+        decode = decode[:decode.index("\n    }\n")]
+        self.assertIn('optInt("healthy", HEALTHY_RESOLVERS_DEFAULT)', decode)
+        self.assertIn("it in HEALTHY_RESOLVERS_OPTIONS", decode)
+
     def test_a_new_profile_opens_on_the_default(self):
         body = kotlin_func(UI, "private fun editMasterDnsConfig(")
         self.assertIn("existing?.healthyResolvers ?: MasterDnsConfigs.HEALTHY_RESOLVERS_DEFAULT", body)
