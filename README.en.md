@@ -9,7 +9,7 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/mbm110/MSN-GUARD/build.yml?branch=master&style=for-the-badge&label=build)](https://github.com/mbm110/MSN-GUARD/actions)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3A4FB0?style=for-the-badge&logo=android&logoColor=white)](https://github.com/mbm110/MSN-GUARD)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-6c5ce7?style=for-the-badge)](LICENSE)
-[![Transports](https://img.shields.io/badge/transports-7-1f6f4a?style=for-the-badge)](#connection-methods)
+[![Transports](https://img.shields.io/badge/transports-8-1f6f4a?style=for-the-badge)](#connection-methods)
 
 **English** · [فارسی](README.md)
 
@@ -29,7 +29,8 @@ The interface keeps the important state visible: session time, latency, traffic,
 
 ## What is inside
 
-- **Seven connection methods:** WireGuard, MASQUE, WoW, Psiphon, Tor, Foxy, and SHARD.
+- **Eight connection methods:** WireGuard, MASQUE, WoW, Lantern, Psiphon, Tor, Foxy, and SHARD.
+- **DNS Tunneling with eleven methods:** StormDNS, MasterDNS, CottenDNS, Soar, DNSTT, VayDNS, and NoizDNS, which carry traffic through the DNS channel for situations where the usual paths are closed.
 - **Several transport shapes:** direct WARP paths, nested WARP, CDN-backed Psiphon, Tor bridges, Foxy sessions, and SHARD node pools.
 - **One-tap connection:** endpoint selection, identity retrieval, MTU choice, recovery, and post-connect verification are coordinated by the app.
 - **Real connection checks:** a handshake alone is not treated as success; the tunnel must carry traffic.
@@ -51,12 +52,35 @@ The interface keeps the important state visible: session time, latency, traffic,
 | **WireGuard** | Direct WARP transport for networks where UDP remains usable. |
 | **MASQUE** | WARP over HTTP/3 with endpoint discovery and data-plane verification. |
 | **WoW** | A nested WARP path for networks where an outer route can carry an inner one. |
+| **Lantern** | Connection through public Lantern servers with automatic server selection. |
 | **Psiphon** | A resilient path with automatic strategy selection, optional CDN fronting, and WARP chaining. |
 | **Tor** | Direct Tor or bridge-based access, including Meek and Snowflake paths. |
 | **Foxy** | A separate account-backed transport with its own edge selection, TLS handling, and userspace bridge. |
 | **SHARD** | A node-pool path with endpoint rotation, health checks, and a dedicated packet front. |
 
 The names are intentionally simple. The work behind them is not: each method has its own lifecycle, failure model, MTU behavior, and verification path.
+
+## DNS Tunneling
+
+Sometimes every usual path is closed. When the internet becomes national, or in war conditions and nationwide outages, most routes stop working. But DNS, which the network itself needs, usually stays open. DNS Tunneling uses this very channel. Traffic is placed inside DNS queries and passes through the same path. That is why, even when there is no other way, you can still connect.
+
+The app supports eleven DNS Tunneling methods. Each method is a different path through the DNS channel, and all of them offer advanced settings.
+
+| Method | Role in the app |
+|---|---|
+| **StormDNS** | The main DNS Tunneling engine, working with a large pool of resolvers for a fast and stable connection. |
+| **MasterDNS** | The main DNS Tunneling method in the app, bringing full settings and resolver management together in one place. |
+| **CottenDNS** | Another DNS Tunneling method, offering a different path for traffic through the DNS channel. |
+| **Soar** | DNS Tunneling with the Soar protocol, an alternative path through the DNS channel. |
+| **Soar + SSH** | The same Soar method with an added SSH layer for extra security. |
+| **DNSTT** | DNS Tunneling with the DNSTT protocol, an alternative path through the DNS channel. |
+| **DNSTT + SSH** | The same DNSTT method with an added SSH layer for extra security. |
+| **VayDNS** | DNS Tunneling with the VayDNS protocol, an alternative path through the DNS channel. |
+| **VayDNS + SSH** | The same VayDNS method with an added SSH layer for extra security. |
+| **NoizDNS** | DNS Tunneling with the NoizDNS protocol, an alternative path through the DNS channel. |
+| **NoizDNS + SSH** | The same NoizDNS method with an added SSH layer for extra security. |
+
+All methods offer advanced settings, and the details of each method can be adjusted in the DNS section of the app.
 
 ## Architecture
 
