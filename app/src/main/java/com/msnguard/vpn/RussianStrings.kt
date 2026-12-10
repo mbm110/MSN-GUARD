@@ -984,6 +984,7 @@ internal object RussianStrings {
         "Select Balancing strategy" to "Выберите стратегию балансировки",
         "Domain must not contain spaces, quotes or backslashes" to "Домен не должен содержать пробелы, кавычки или обратные слэши",
         "Parallel MTU tests" to "Параллельные тесты MTU",
+        "Healthy resolvers before connect" to "Рабочих резолверов до подключения",
         "More parallel MTU tests can make the first connection faster, but may put pressure on the phone." to "Больше параллельных тестов MTU может ускорить первое подключение, но может нагрузить телефон.",
         "On: scan once, then use saved valid resolvers. Off: scan every time." to "Вкл: сканировать один раз, затем использовать сохранённые рабочие резолверы. Выкл: сканировать каждый раз.",
         "MTU_TEST_PARALLELISM must be between 1 and 10000" to "MTU_TEST_PARALLELISM должен быть от 1 до 10000",

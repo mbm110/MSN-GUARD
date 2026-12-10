@@ -3692,6 +3692,10 @@ class MainActivity : Activity() {
         // client as StormDNS, so an untouched dropdown saves engine="masterdns"
         // and behaves exactly like a StormDNS profile — only the label differs.
         masterDnsEngineValue = existing?.engine ?: MasterDnsConfigs.ENGINE_MASTERDNS
+        // 3.4.90: a new profile opens on the default (8), an existing one on what
+        // it stored — the same rule every other Basic row follows.
+        masterDnsHealthyResolvers =
+            existing?.healthyResolvers ?: MasterDnsConfigs.HEALTHY_RESOLVERS_DEFAULT
         masterDnsCotten = existing?.cotten ?: CottenDnsSettings.DEFAULTS
         masterDnsSlipnet = existing?.slipnet ?: SlipNetSettings.DEFAULTS
         masterDnsCottenNumberFields.clear()
@@ -3813,6 +3817,28 @@ class MainActivity : Activity() {
                 masterDnsMethodValue = pos
             },
         ))
+
+        // 3.4.90: how many healthy resolvers the session waits for before it
+        // connects. Three values only — the request's list — through the SAME
+        // shared dropdown the engine, method and resolver-source rows use, so
+        // the chevron, its rotation and its open/close behaviour come with it
+        // unchanged (END_ICON_DROPDOWN_MENU owns that; nothing is added here).
+        // The number reaches the engine as MTU_EARLY_START_TARGET and is the
+        // cohort the session's download MTU is chosen against, which is why the
+        // two larger rows exist at all.
+        run {
+            val options = MasterDnsConfigs.HEALTHY_RESOLVERS_OPTIONS
+            val chosen = options.indexOf(masterDnsHealthyResolvers).takeIf { it >= 0 }
+                ?: options.indexOf(MasterDnsConfigs.HEALTHY_RESOLVERS_DEFAULT)
+            legacyHost.addView(group(
+                Strings.t("Healthy resolvers before connect"),
+                masterDnsDropdown(options.map { it.toString() }, chosen) { pos ->
+                    masterDnsHealthyResolvers = options.getOrElse(pos) {
+                        MasterDnsConfigs.HEALTHY_RESOLVERS_DEFAULT
+                    }
+                },
+            ))
+        }
 
         // Parallel MTU tests: integer 1..10000, default 50 (owned by Basic).
         // 3.4.81: shows the saved number, and 50 whenever the config has none —
@@ -4624,6 +4650,14 @@ class MainActivity : Activity() {
     /** Which resolver list the open editor would save (3.4.45). */
     private var masterDnsResolverSource: String = MasterDnsResolvers.DEFAULT_SOURCE
     private var masterDnsFastValue: Boolean = true
+    /**
+     * 3.4.90: the editor's live "Healthy resolvers before connect" — one of
+     * [MasterDnsConfigs.HEALTHY_RESOLVERS_OPTIONS]. The dropdown writes it and
+     * saveMasterDnsConfig stores it on the config; the locked page does not
+     * carry the row (legacyHost is not attached there), so its own save path
+     * leaves the stored value alone.
+     */
+    private var masterDnsHealthyResolvers: Int = MasterDnsConfigs.HEALTHY_RESOLVERS_DEFAULT
     /** Which engine the open editor would save (3.4.46). */
     private var masterDnsEngineValue: String = MasterDnsConfigs.ENGINE_MASTERDNS
     /** CottenDNS settings in progress; the section rewrites this as controls move. */
@@ -6663,6 +6697,7 @@ class MainActivity : Activity() {
             },
             advanced = MasterDnsEngine.filterReserved(advanced),
             fastMode = masterDnsFastValue,
+            healthyResolvers = masterDnsHealthyResolvers,
             resolverSource = source,
             engine = masterDnsEngineValue,
             cotten = cotten,

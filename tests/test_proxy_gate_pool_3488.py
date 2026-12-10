@@ -44,7 +44,7 @@ def body(source, signature):
     raise AssertionError(f"unbalanced body for {signature}")
 
 
-GATE = body(SERVICE, "private fun awaitDnsEarlyStart()")
+GATE = body(SERVICE, "private fun awaitDnsEarlyStart(wanted: Int)")
 PROXY = body(SERVICE, "private fun startMasterDnsProxy(")
 TUNNEL = body(SERVICE, "private fun startMasterDnsTunnel(")
 ROSTER = body(SERVICE, "private fun dnsRosterSize(")
@@ -115,8 +115,10 @@ class TheCounterIsTheValidList(unittest.TestCase):
 
 class TheTargetStaysCappedByTheList(unittest.TestCase):
     def test_eight_or_the_roster_whichever_is_smaller(self):
-        self.assertIn("minOf(DNS_EARLY_START_RESOLVERS, total)", SERVICE)
-        self.assertIn("dnsEarlyStartTarget(dnsRosterSize(state, pool))", GATE)
+        # 3.4.90: the target is the user's "Healthy resolvers before connect"
+        # instead of a constant, and is still capped by the roster.
+        self.assertIn("minOf(wanted, total)", SERVICE)
+        self.assertIn("dnsEarlyStartTarget(dnsRosterSize(state, pool), wanted)", GATE)
 
     def test_the_roster_comes_from_the_scan_or_the_pool(self):
         self.assertIn("if (state != null && state.total > 0) return state.total", ROSTER)
@@ -155,9 +157,9 @@ class VpnModeIsUntouched(unittest.TestCase):
     def test_only_the_proxy_path_waits_on_it(self):
         calls = [
             line for line in SERVICE.splitlines()
-            if "awaitDnsEarlyStart()" in line and "private fun" not in line
+            if "awaitDnsEarlyStart(" in line and "private fun" not in line
         ]
-        self.assertEqual(calls, ["        if (!slipnet) awaitDnsEarlyStart()"])
+        self.assertEqual(calls, ["        if (!slipnet) awaitDnsEarlyStart(config.healthyResolvers)"])
 
 
 class TheGateHasNoDeadline(unittest.TestCase):
@@ -169,8 +171,8 @@ class TheGateHasNoDeadline(unittest.TestCase):
 
 class TheVersion(unittest.TestCase):
     def test_the_pair(self):
-        self.assertIn("versionCode = 597", GRADLE)
-        self.assertIn('versionName = "3.4.89"', GRADLE)
+        self.assertIn("versionCode = 598", GRADLE)
+        self.assertIn('versionName = "3.4.90"', GRADLE)
 
 
 if __name__ == "__main__":

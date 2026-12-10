@@ -1158,14 +1158,6 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         /** 3.4.75 (work 8): one TCP accept decides the proxy is up. */
         private const val TCP_READY_PROBE_MS = 300
 
-        /**
-         * 3.4.87: the engine's early-start target — `max(uploadSetup,
-         * downloadSetup)` of its session rules, and the same number as
-         * `poolActiveFloor` in `internal/client/mtu_pool.go`. A proxy connect
-         * does not report Connected until the scan has this many healthy
-         * resolvers, capped by the roster's own size.
-         */
-        private const val DNS_EARLY_START_RESOLVERS = 8
 
         /**
          * 3.4.87: how often the proxy connect looks at the scan while it waits.
@@ -4092,7 +4084,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // 3.4.83 removed the last one — the wait ends when the scan reaches the
         // target, when it finishes (one healthy is enough; zero is a failure),
         // when the engine dies, or when the user cancels.
-        if (!slipnet) awaitDnsEarlyStart()
+        if (!slipnet) awaitDnsEarlyStart(config.healthyResolvers)
         if (!slipnet && !MasterDnsHttpBridge.start(host, port)) {
             // Part of this mode's promise: a client that was told 10887 exists
             // must find it. A port that cannot be bound fails the connect.
@@ -4152,18 +4144,21 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
     }
 
     /**
-     * 3.4.87: the fewest healthy resolvers the engine calls a session.
+     * 3.4.87: the fewest healthy resolvers the engine calls a session — now
+     * [wanted], the user's own "Healthy resolvers before connect".
      *
-     * The engine's early-start target is `max(uploadSetup, downloadSetup)` of
-     * its session rules, which the shipped configs put at 8 — the same number
-     * `poolActiveFloor` uses in `internal/client/mtu_pool.go`. A short roster
-     * cannot reach 8, so the target is capped at the roster's own size: a
-     * two-resolver list targets 2, a one-resolver list targets 1. A roster that
-     * has not reported a size yet has no target (0), and 0 never satisfies the
-     * gate.
+     * 3.4.90 replaced the fixed 8 with that setting (8, 32 or 40, default 8),
+     * which the same config renders into the engine as MTU_EARLY_START_TARGET.
+     * 8 was never a free choice: it is `max(uploadSetup, downloadSetup)` of the
+     * shipped session rules and the same number as `poolActiveFloor` in
+     * `internal/client/mtu_pool.go`, so the default keeps the old behaviour
+     * exactly. A short roster cannot reach the asked-for number, so the target
+     * is capped at the roster's own size: a two-resolver list targets 2, a
+     * one-resolver list targets 1. A roster that has not reported a size yet
+     * has no target (0), and 0 never satisfies the gate.
      */
-    private fun dnsEarlyStartTarget(total: Int): Int =
-        if (total <= 0) 0 else minOf(DNS_EARLY_START_RESOLVERS, total)
+    private fun dnsEarlyStartTarget(total: Int, wanted: Int): Int =
+        if (total <= 0) 0 else minOf(wanted, total)
 
     /**
      * 3.4.88: the list size the early-start target is capped by.
@@ -4189,7 +4184,8 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
      * on purpose (3.4.83 removed the last one, and a timer here would turn a
      * slow scan into a false failure):
      *
-     *   * the engine's live pool reached [dnsEarlyStartTarget] valid entries, or
+     *   * the engine's live pool reached the user's target
+     *     ([dnsEarlyStartTarget]) valid entries, or
      *     the running scan reached that many healthy → connect. 3.4.88: the
      *     pool comes first, because a cache boot already holds one while the
      *     background scan is still at zero;
@@ -4203,7 +4199,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
      * It also leaves quietly when the user cancels or the engine dies; the
      * caller's teardown handles both.
      */
-    private fun awaitDnsEarlyStart() {
+    private fun awaitDnsEarlyStart(wanted: Int) {
         var lastLine: String? = null
         while (true) {
             if (stopRequested.get() || userInitiatedStop.get()) return
@@ -4226,7 +4222,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             val pool = MasterDnsStats.resolvers()
             val poolValid = pool?.valid ?: 0
             val scanHealthy = state?.healthy ?: 0
-            val target = dnsEarlyStartTarget(dnsRosterSize(state, pool))
+            val target = dnsEarlyStartTarget(dnsRosterSize(state, pool), wanted)
             // Either counter is enough: an engine that never prints
             // `WD_RESOLVERS` (or prints it late) keeps the scan-shaped wait it
             // had in 3.4.87, so this can never hang a session that used to

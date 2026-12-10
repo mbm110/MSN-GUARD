@@ -285,8 +285,8 @@ class OneSwitchEverywhere(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_single_step_bump(self):
-        self.assertIn("versionCode = 597", GRADLE)
-        self.assertIn('versionName = "3.4.89"', GRADLE)
+        self.assertIn("versionCode = 598", GRADLE)
+        self.assertIn('versionName = "3.4.90"', GRADLE)
 
 
 if __name__ == "__main__":

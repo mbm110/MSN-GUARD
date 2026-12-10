@@ -699,6 +699,13 @@ object MasterDnsEngine {
             // spawned child answers only by timing out. 3.4.35/3.4.37 made the
             // Fast switch real through this key; both notes still hold.
             appendLine("STARTUP_MODE = \"$startupMode\"")
+            // 3.4.90: the user's own "Healthy resolvers before connect". Always
+            // written: the engine treats an absent key as "derive it from the
+            // duplication counts", and this app always knows the answer — the
+            // config's field, whose default is the same 8 that derivation
+            // produces. It is also the cohort the download MTU is chosen
+            // against (poolMTUTarget -> initialMTUEarlyStartTarget).
+            appendLine("MTU_EARLY_START_TARGET = ${config.healthyResolvers}")
             // The base is filtered against BOTH override sources, so neither a
             // user line nor a Cotten key can end up defined twice.
             append(mergeTuningBase(tuningBase, listOf(advanced, cottenBlock, scanBlock, logOverride).joinToString("\n")))
@@ -762,6 +769,9 @@ object MasterDnsEngine {
         // rejects a TOML that defines a key twice — so an old Advance line
         // naming them must be filtered out like the rest of the block.
         "LOCAL_DNS_IP", "LOCAL_DNS_PORT",
+        // 3.4.90: app-owned, like STARTUP_MODE — an Advance line naming it would
+        // be a second definition of the same key, which the TOML parser rejects.
+        "MTU_EARLY_START_TARGET",
         "STARTUP_MODE",
         // 3.4.75: app-owned like the rest of the identity block — the engine
         // rejects a key defined twice, and a stale Advance line naming it would

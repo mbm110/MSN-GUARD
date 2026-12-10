@@ -38,6 +38,24 @@ object MasterDnsConfigs {
     private const val KEY_DEVICE = "deviceId"
     private const val KEY_HIDE_RESOLVERS = "hideResolvers"
 
+    /**
+     * 3.4.90: how many healthy resolvers the session waits for before it
+     * connects — Basic Setting → DNS → "Healthy resolvers before connect".
+     *
+     * 8 is not a new number: it is what the engine already derived
+     * (`max(uploadSetup, downloadSetup)` with the shipped duplication counts)
+     * and what `poolActiveFloor` uses, so a config that never touches the row
+     * behaves exactly as it did before this build.
+     */
+    const val HEALTHY_RESOLVERS_DEFAULT = 8
+
+    /**
+     * The three values the dropdown offers. 8 is the default; 32 and 40 exist
+     * because the session MTU's cohort is this same number — a wider cohort is
+     * the only way the download side can move above the weakest resolvers.
+     */
+    val HEALTHY_RESOLVERS_OPTIONS: List<Int> = listOf(8, 32, 40)
+
     const val ENGINE_STORM = "storm"
 
     // 3.4.51: "MasterDNS" is not a separate engine. It is the SAME client as
@@ -159,6 +177,13 @@ object MasterDnsConfigs {
         /** PingNG's "Fast mode": reuse the last valid resolver cache. */
         val fastMode: Boolean,
         /**
+         * 3.4.90: how many healthy resolvers the session waits for before it
+         * starts (one of [HEALTHY_RESOLVERS_OPTIONS]). Rendered into the TOML as
+         * MTU_EARLY_START_TARGET, which is both the engine's early-start gate
+         * and the cohort its download MTU is chosen against.
+         */
+        val healthyResolvers: Int = HEALTHY_RESOLVERS_DEFAULT,
+        /**
          * Which DNS engine serves this profile (3.4.46): [ENGINE_STORM] or
          * [ENGINE_COTTEN]. Only this field decides which engine runs; both
          * settings blocks are always stored, so switching never discards the
@@ -233,6 +258,13 @@ object MasterDnsConfigs {
                     // a schema-less entry migrates to true. From schema 2 on,
                     // the stored value is the user's actual choice.
                     fastMode = if (o.has(SCHEMA_KEY)) o.optBoolean("fast", true) else true,
+                    // 3.4.90: absent on every entry written before this build —
+                    // those get the default, which is what they already ran. A
+                    // stored value outside the three options (a hand-edited
+                    // file) falls back to the default rather than reaching the
+                    // engine as a number the UI cannot show.
+                    healthyResolvers = o.optInt("healthy", HEALTHY_RESOLVERS_DEFAULT)
+                        .takeIf { it in HEALTHY_RESOLVERS_OPTIONS } ?: HEALTHY_RESOLVERS_DEFAULT,
                     // 3.4.46: no "engine" means an entry written before the
                     // CottenDNS engine existed — it is a StormDNS profile.
                     engine = o.optString("engine").takeIf { it in engines } ?: ENGINE_STORM,
@@ -266,6 +298,11 @@ object MasterDnsConfigs {
                 put("source", c.resolverSource)
                 put("advanced", c.advanced)
                 put("fast", c.fastMode)
+                // 3.4.90: written only when it is not the default, so every
+                // config that never touched the row keeps its old JSON.
+                if (c.healthyResolvers != HEALTHY_RESOLVERS_DEFAULT) {
+                    put("healthy", c.healthyResolvers)
+                }
                 put("engine", c.engine)
                 put("cotten", c.cotten.toJson())
                 put("slipnet", c.slipnet.toJson())

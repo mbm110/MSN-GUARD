@@ -47,7 +47,7 @@ def body(source, signature):
 
 
 PROXY = body(SERVICE, "private fun startMasterDnsProxy(")
-GATE = body(SERVICE, "private fun awaitDnsEarlyStart()")
+GATE = body(SERVICE, "private fun awaitDnsEarlyStart(wanted: Int)")
 def expression(source, signature):
     """The single expression an expression-bodied function returns."""
     at = source.index(signature)
@@ -74,36 +74,45 @@ TARGET = expression(SERVICE, "private fun dnsEarlyStartTarget(")
 
 class TheProxyWaitsForHealthyResolvers(unittest.TestCase):
     def test_the_gate_runs_before_the_connected_signal(self):
-        self.assertIn("awaitDnsEarlyStart()", PROXY)
-        self.assertLess(PROXY.index("awaitDnsEarlyStart()"), PROXY.index("connected.set(true)"))
-        self.assertLess(PROXY.index("awaitDnsEarlyStart()"), PROXY.index("sendStatus(STATUS_CONNECTED"))
+        self.assertIn("awaitDnsEarlyStart(config.healthyResolvers)", PROXY)
+        self.assertLess(PROXY.index("awaitDnsEarlyStart(config.healthyResolvers)"), PROXY.index("connected.set(true)"))
+        self.assertLess(PROXY.index("awaitDnsEarlyStart(config.healthyResolvers)"), PROXY.index("sendStatus(STATUS_CONNECTED"))
 
     def test_the_gate_comes_after_the_listener_accept(self):
         # The accept is still the proof that the port exists; it is no longer
         # the proof that the session works.
-        self.assertLess(PROXY.index("awaitTcpListener(host, port)"), PROXY.index("awaitDnsEarlyStart()"))
+        self.assertLess(PROXY.index("awaitTcpListener(host, port)"), PROXY.index("awaitDnsEarlyStart(config.healthyResolvers)"))
 
     def test_a_connect_that_never_connected_never_says_connected(self):
         # Only the gate's own pass-through reaches the Connected lines: they are
         # all below the call, and nothing between them can skip it.
-        between = PROXY[PROXY.index("awaitDnsEarlyStart()"):PROXY.index("connected.set(true)")]
+        between = PROXY[PROXY.index("awaitDnsEarlyStart(config.healthyResolvers)"):PROXY.index("connected.set(true)")]
         self.assertNotIn("return", between)
 
     def test_slipnet_keeps_its_own_readiness(self):
         # SlipNet's bridge is the product on that path and its scan is a display
         # scan; gating it on healthy counts would hang connects that work today.
-        self.assertIn("if (!slipnet) awaitDnsEarlyStart()", PROXY)
+        self.assertIn("if (!slipnet) awaitDnsEarlyStart(config.healthyResolvers)", PROXY)
 
 
-class TheTargetIsTheEngines(unittest.TestCase):
-    def test_eight_is_the_early_start_number(self):
-        self.assertIn("DNS_EARLY_START_RESOLVERS = 8", SERVICE)
-        self.assertIn("minOf(DNS_EARLY_START_RESOLVERS, total)", TARGET)
+class TheTargetIsTheUsers(unittest.TestCase):
+    # 3.4.90: the fixed 8 became the "Healthy resolvers before connect" setting
+    # (8, 32 or 40). The gate now takes the number instead of reading a
+    # constant, and the default moved to MasterDnsConfigs, whose value is still
+    # the engine's own derivation — see test_healthy_resolvers_3490.py.
+
+    def test_the_target_is_the_configured_number(self):
+        self.assertIn("minOf(wanted, total)", TARGET)
+        self.assertNotIn("DNS_EARLY_START_RESOLVERS", SERVICE)
 
     def test_a_short_roster_caps_the_target(self):
         # Two resolvers target two, one targets one — and a roster with no size
         # yet targets nothing, which the gate can never satisfy.
-        self.assertEqual(TARGET, "if (total <= 0) 0 else minOf(DNS_EARLY_START_RESOLVERS, total)")
+        self.assertEqual(TARGET, "if (total <= 0) 0 else minOf(wanted, total)")
+
+    def test_the_default_is_still_eight(self):
+        configs = (ROOT / "app/src/main/java/com/msnguard/vpn/MasterDnsConfigs.kt").read_text(encoding="utf-8")
+        self.assertIn("const val HEALTHY_RESOLVERS_DEFAULT = 8", configs)
 
     def test_the_number_matches_the_engine_floor(self):
         pool = (ROOT / "engine/internal/client/mtu_pool.go").read_text(encoding="utf-8")
@@ -191,8 +200,8 @@ class TheStringsExist(unittest.TestCase):
 
 class TheVersion(unittest.TestCase):
     def test_the_pair(self):
-        self.assertIn("versionCode = 597", GRADLE)
-        self.assertIn('versionName = "3.4.89"', GRADLE)
+        self.assertIn("versionCode = 598", GRADLE)
+        self.assertIn('versionName = "3.4.90"', GRADLE)
 
 
 if __name__ == "__main__":
