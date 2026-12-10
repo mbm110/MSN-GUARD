@@ -115,7 +115,7 @@ class TheFdIsTheInterfacesOwn(unittest.TestCase):
         self.assertIn('append(" --close-fd-on-drop false")', CODE)
 
     def test_the_service_still_owns_and_closes_its_interface(self):
-        self.assertIn("Tun2ProxyEngine.start(tun!!, dnsSocksPort)", SERVICE)
+        self.assertIn("Tun2ProxyEngine.start(tun!!, dnsSocksPort, mtu)", SERVICE)
 
 
 class NothingElseMoved(unittest.TestCase):
@@ -152,8 +152,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("dnsSocksPort", SERVICE)
 
     def test_the_version_is_3_4_78(self):
-        self.assertIn("versionCode = 596", GRADLE)
-        self.assertIn('versionName = "3.4.88"', GRADLE)
+        self.assertIn("versionCode = 597", GRADLE)
+        self.assertIn('versionName = "3.4.89"', GRADLE)
 
 
 if __name__ == "__main__":

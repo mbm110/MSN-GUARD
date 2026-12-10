@@ -3843,11 +3843,21 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     // scan measures the carrier, not the tunnel's own sizing.
                     config.slipnet.normalized().tunMtu
                 } else {
-                    // 3.4.75 (work 3): fixed. The auto MTU scan is gone from this
-                    // path — WhiteDNS does not size this tunnel by probing the
-                    // carrier, and the engine's own MTU tests measure the DNS
-                    // path itself, which is the number that matters here.
-                    Tun2ProxyEngine.MTU
+                    // 3.4.89: the connect-time scan is back on this path, the
+                    // way every other transport sizes its TUN. 3.4.75 pinned
+                    // this at 1500; the VPN-mode field log (06:17:26) then read
+                    // "MTU: 1500 for StormDNS" while the engine's own MTU test
+                    // settled on upload 125 / download 320 for the DNS path it
+                    // carries — the interface was sized for a wire the tunnel
+                    // never has. The scan measures the carrier, so it also
+                    // picks up a carrier that cannot even take 1460, and a scan
+                    // that lands nothing falls back to the stored/default
+                    // MasterDNS value exactly like the other methods do.
+                    MtuAutoScan.tunMtu(
+                        this,
+                        MtuConfig.Method.MASTERDNS,
+                        MtuConfig.get(this, MtuConfig.Method.MASTERDNS),
+                    )
                 }
                 currentTunMtu = mtu
                 ConnectionLog.record("MTU: $mtu for ${MasterDnsConfigs.engineLabel(config)}")
@@ -3914,10 +3924,13 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     // virtual DNS is what answers app queries, so mapdns is no
                     // longer part of this transport at all.
                     ConnectionLog.record(
-                        "MasterDNS: tun engine = tun2proxy ${Tun2ProxyEngine.MTU} MTU " +
+                        "MasterDNS: tun engine = tun2proxy $mtu MTU " +
                             "(virtual DNS ${Tun2ProxyEngine.VIRTUAL_DNS}, pool ${Tun2ProxyEngine.VIRTUAL_DNS_POOL})"
                     )
-                    if (!Tun2ProxyEngine.start(tun!!, dnsSocksPort)) {
+                    // 3.4.89: the same number the interface was built with, so
+                    // the userspace stack cannot emit a segment the device has
+                    // to drop.
+                    if (!Tun2ProxyEngine.start(tun!!, dnsSocksPort, mtu)) {
                         error("Could not start the tun2proxy engine: ${Tun2ProxyEngine.lastError()}")
                     }
                     // 3.4.79: a started thread is not a started loop. The native

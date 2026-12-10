@@ -82,7 +82,7 @@ class ConnectedWaitsForTheLoopToEnter(unittest.TestCase):
     """A started thread is not a started loop."""
 
     def test_the_service_waits_before_it_publishes_progress_90(self):
-        at = SVC.index("Tun2ProxyEngine.start(tun!!, dnsSocksPort)")
+        at = SVC.index("Tun2ProxyEngine.start(tun!!, dnsSocksPort, mtu)")
         after = SVC[at:]
         self.assertIn("Tun2ProxyEngine.awaitEntered()", after)
         self.assertLess(after.index("Tun2ProxyEngine.awaitEntered()"),
@@ -94,7 +94,7 @@ class ConnectedWaitsForTheLoopToEnter(unittest.TestCase):
         self.assertIn('error("tun2proxy exited before VPN routing became ready")', window)
 
     def test_the_wait_happens_before_any_connected_signal(self):
-        start_at = SVC.index("Tun2ProxyEngine.start(tun!!, dnsSocksPort)")
+        start_at = SVC.index("Tun2ProxyEngine.start(tun!!, dnsSocksPort, mtu)")
         await_at = SVC.index("Tun2ProxyEngine.awaitEntered()")
         try:
             connected_at = SVC.index("sendStatus(STATUS_CONNECTED", start_at)
@@ -230,8 +230,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("TunEngineManager.start(this, tun!!, dnsSocksPort, mtu = mtu)", region)
 
     def test_the_version_is_3_4_79(self):
-        self.assertIn("versionCode = 596", GRADLE)
-        self.assertIn('versionName = "3.4.88"', GRADLE)
+        self.assertIn("versionCode = 597", GRADLE)
+        self.assertIn('versionName = "3.4.89"', GRADLE)
 
 
 if __name__ == "__main__":

@@ -102,8 +102,8 @@ class VersionIdentity(unittest.TestCase):
 
     def test_the_pair(self):
         gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-        self.assertIn("versionCode = 596", gradle)
-        self.assertIn('versionName = "3.4.88"', gradle)
+        self.assertIn("versionCode = 597", gradle)
+        self.assertIn('versionName = "3.4.89"', gradle)
 
 
 if __name__ == "__main__":

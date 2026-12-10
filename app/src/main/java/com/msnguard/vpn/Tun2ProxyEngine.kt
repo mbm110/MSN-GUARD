@@ -31,7 +31,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object Tun2ProxyEngine {
 
-    /** Fixed for this transport (WhiteDNS parity). No auto MTU scan on this path. */
+    /**
+     * 3.4.89: the fallback interface MTU. 3.4.75 pinned this transport at 1500
+     * and dropped the connect-time scan; the VPN-mode field log then showed
+     * `MTU: 1500 for StormDNS` against an engine whose own MTU test settled on
+     * upload 125 / download 320 for the path it actually carries. The scan is
+     * back on this path (see [MsnGuardVpnService.startMasterDnsTunnel]), and
+     * this constant is only what the TUN builder and the native start use when
+     * no scan value lands — the same fallback every other transport has.
+     */
     const val MTU = 1500
 
     /** Idle TCP timeout in seconds. tun2proxy's own default is 600. */
@@ -146,7 +154,7 @@ object Tun2ProxyEngine {
      * let go, or when the run loop refuses to start; a later native death
      * surfaces through [isRunning] and [lastError], which the 1 s watchdog reads.
      */
-    fun start(tun: ParcelFileDescriptor, socksPort: Int): Boolean {
+    fun start(tun: ParcelFileDescriptor, socksPort: Int, mtu: Int = MTU): Boolean {
         // 3.4.79: a previous worker that still owns the loop must go first. The
         // old code answered `true` to any second call while the first loop was
         // alive, so the reconnect looked started and then fought the old loop
@@ -178,7 +186,11 @@ object Tun2ProxyEngine {
                 // "the native loop is inside run". The service waits on it
                 // ([awaitEntered]) before it will believe the tunnel is up.
                 entered.set(true)
-                val rc = Tun2proxy.run(cli, MTU.toChar())
+                // 3.4.89: the stack's own MSS comes from the SAME number the
+                // interface was built with. A scanned 1456 on the TUN plus a
+                // hard 1500 here would put segments on the device that its MTU
+                // cannot carry, and the kernel drops them silently.
+                val rc = Tun2proxy.run(cli, mtu.toChar())
                 // 3.4.78: always, zero included. A clean exit used to write
                 // nothing at all, which is why 3.4.77's phone log shows the
                 // watchdog's "engine stopped" with no cause above it.

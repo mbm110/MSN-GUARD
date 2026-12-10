@@ -144,11 +144,17 @@ class TheTun2ProxyCommand(unittest.TestCase):
             self.assertIn(f"const val {const} = {value}", TUN2PROXY, f"{const} changed")
 
     def test_the_interface_mtu_is_untouched(self):
-        # Removing --mtu must not touch the TUN's own MTU: the Builder and the
-        # native start still get 1500.
+        # 3.4.77 kept the interface MTU out of the CLI flags. 3.4.89 puts the
+        # connect-time scan back on this path, so the TUN is no longer pinned at
+        # 1500 — what still holds is that the constant stays the default and the
+        # native start is handed the very number the caller built the interface
+        # with, never a second hardcoded one.
         self.assertIn("const val MTU = 1500", TUN2PROXY)
-        self.assertIn("Tun2proxy.run(cli, MTU.toChar())", TUN2PROXY)
-        self.assertIn("Tun2ProxyEngine.MTU", SERVICE)
+        self.assertIn("fun start(tun: ParcelFileDescriptor, socksPort: Int, mtu: Int = MTU)", TUN2PROXY)
+        self.assertIn("Tun2proxy.run(cli, mtu.toChar())", TUN2PROXY)
+        self.assertNotIn("Tun2proxy.run(cli, MTU.toChar())", TUN2PROXY)
+        self.assertIn("Tun2ProxyEngine.start(tun!!, dnsSocksPort, mtu)", SERVICE)
+        self.assertNotIn("append(\" --mtu\")", code_only(self.command))
 
     def test_the_tun_is_still_the_reference_interface(self):
         for needle in ("const val TUN_ADDRESS = \"172.19.0.1\"",
@@ -177,8 +183,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("Hev (mapdns", region)
 
     def test_the_build_is_3_4_77(self):
-        self.assertIn("versionCode = 596", GRADLE)
-        self.assertIn('versionName = "3.4.88"', GRADLE)
+        self.assertIn("versionCode = 597", GRADLE)
+        self.assertIn('versionName = "3.4.89"', GRADLE)
 
 
 if __name__ == "__main__":
