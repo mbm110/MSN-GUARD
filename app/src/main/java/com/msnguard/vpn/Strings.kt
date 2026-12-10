@@ -340,6 +340,14 @@ object Strings {
             "正在扫描解析器 %s / %s · %s 个可用",
         ),
         "Starting the %s engine…" to Triple("Starting the %s engine…", "در حال روشن کردن موتور %s…", "正在启动 %s 引擎…"),
+        // 3.4.87: the scan's other ending. Proxy mode no longer reports
+        // Connected over a pool it never filled, so this is what the user sees
+        // instead when the roster is exhausted with nothing healthy in it.
+        "Scan finished with no healthy resolvers" to Triple(
+            "Scan finished with no healthy resolvers",
+            "ریزالور سالمی پیدا نشد — اسکن تمام شد",
+            "未找到可用解析器 — 扫描已结束",
+        ),
         "Connection degraded" to Triple("Connection degraded", "اتصال ضعیف شده است", "连接质量下降"),
         "Connection failed" to Triple("Connection failed", "اتصال ناموفق بود", "连接失败"),
         "Connection mode" to Triple("Connection mode", "حالت اتصال", "连接模式"),

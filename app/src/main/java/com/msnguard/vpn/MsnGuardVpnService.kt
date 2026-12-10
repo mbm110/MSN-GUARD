@@ -1157,6 +1157,21 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
 
         /** 3.4.75 (work 8): one TCP accept decides the proxy is up. */
         private const val TCP_READY_PROBE_MS = 300
+
+        /**
+         * 3.4.87: the engine's early-start target — `max(uploadSetup,
+         * downloadSetup)` of its session rules, and the same number as
+         * `poolActiveFloor` in `internal/client/mtu_pool.go`. A proxy connect
+         * does not report Connected until the scan has this many healthy
+         * resolvers, capped by the roster's own size.
+         */
+        private const val DNS_EARLY_START_RESOLVERS = 8
+
+        /**
+         * 3.4.87: how often the proxy connect looks at the scan while it waits.
+         * A cadence, not a budget — there is deliberately no deadline above it.
+         */
+        private const val DNS_SCAN_GATE_POLL_MS = 200L
         private const val SOCKS_READY_POLL_MS = 500L
         // The watchdog's liveness probe for the aether SOCKS listener. Short: it
         // runs every 30 s on a live tunnel and only has to distinguish "the
@@ -4051,6 +4066,20 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         if (!awaitTcpListener(host, port)) {
             error("The SOCKS proxy on $host:$port did not accept a connection")
         }
+        // 3.4.87: an accepted port is not a working session. The engine binds
+        // this listener while its resolver scan is still at zero healthy
+        // entries — the 3.4.86 field shot reads "Connected · Scanning resolvers
+        // 177 / 7629 · 0 healthy" — so the old comment's premise ("the engine
+        // opened this listener only after its own session came up") does not
+        // hold in proxy mode. A SOCKS port that accepts with nothing behind it
+        // is exactly a connect that cannot carry a packet.
+        //
+        // So proxy mode now waits for the same condition that gates a VPN-mode
+        // session: the engine's early-start target. No deadline is invented —
+        // 3.4.83 removed the last one — the wait ends when the scan reaches the
+        // target, when it finishes (one healthy is enough; zero is a failure),
+        // when the engine dies, or when the user cancels.
+        if (!slipnet) awaitDnsEarlyStart()
         if (!slipnet && !MasterDnsHttpBridge.start(host, port)) {
             // Part of this mode's promise: a client that was told 10887 exists
             // must find it. A port that cannot be bound fails the connect.
@@ -4107,6 +4136,72 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         }
         ConnectionLog.record("MasterDNS proxy: nothing accepted on $host:$port within ${DNS_PROXY_READY_BUDGET_MS}ms")
         return false
+    }
+
+    /**
+     * 3.4.87: the fewest healthy resolvers the engine calls a session.
+     *
+     * The engine's early-start target is `max(uploadSetup, downloadSetup)` of
+     * its session rules, which the shipped configs put at 8 — the same number
+     * `poolActiveFloor` uses in `internal/client/mtu_pool.go`. A short roster
+     * cannot reach 8, so the target is capped at the roster's own size: a
+     * two-resolver list targets 2, a one-resolver list targets 1. A roster that
+     * has not reported a size yet has no target (0), and 0 never satisfies the
+     * gate.
+     */
+    private fun dnsEarlyStartTarget(total: Int): Int =
+        if (total <= 0) 0 else minOf(DNS_EARLY_START_RESOLVERS, total)
+
+    /**
+     * 3.4.87: blocks the proxy connect until the engine has resolvers behind its
+     * listener, so "Connected" means traffic can move.
+     *
+     * The three ways out, all of them natural ends — there is no deadline here
+     * on purpose (3.4.83 removed the last one, and a timer here would turn a
+     * slow scan into a false failure):
+     *
+     *   * the scan reached [dnsEarlyStartTarget] healthy → connect;
+     *   * the scan finished (`done >= total`) with at least one healthy →
+     *     connect, because the target is a goal and the floor is one;
+     *   * the scan finished with zero healthy → `error()`, which the caller
+     *     turns into STATUS_FAILED. Reporting Connected on an empty pool is the
+     *     exact lie this release removes.
+     *
+     * It also leaves quietly when the user cancels or the engine dies; the
+     * caller's teardown handles both.
+     */
+    private fun awaitDnsEarlyStart() {
+        var lastLine: String? = null
+        while (true) {
+            if (stopRequested.get() || userInitiatedStop.get()) return
+            if (!MasterDnsEngine.isRunning) {
+                error("The DNS engine stopped before a healthy resolver was found")
+            }
+            val state = DnsScanProgress.current()
+            if (state != null && state.total > 0) {
+                val target = dnsEarlyStartTarget(state.total)
+                if (state.healthy >= target) return
+                if (state.done >= state.total) {
+                    if (state.healthy >= 1) return
+                    error(Strings.t("Scan finished with no healthy resolvers"))
+                }
+                // The line the prompt names: "Connecting… · Scanning resolvers
+                // X / Y · Z healthy". The label is Connecting because this gate
+                // only runs before a session exists, and the Activity's own
+                // ticker paints the same line on MAIN and the DNS page.
+                val line = DnsScanProgress.line(
+                    Strings.t("Connecting…"),
+                    Strings.t("Scanning resolvers %s / %s · %s healthy"),
+                )
+                if (line != null && line != lastLine) {
+                    lastLine = line
+                    sendStatus(STATUS_CONNECTING, line, 85)
+                }
+            }
+            // A poll cadence, not a deadline: how often the loop looks, never
+            // how long it is willing to wait.
+            SystemClock.sleep(DNS_SCAN_GATE_POLL_MS)
+        }
     }
 
     /**

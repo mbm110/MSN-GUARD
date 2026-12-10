@@ -289,6 +289,7 @@ internal object RussianStrings {
         // 3.4.71: live resolver-scan counts on the DNS bar and MAIN.
         "Scanning resolvers %s / %s · %s healthy" to "Сканирование резолверов %s / %s · %s рабочих",
         "Starting the %s engine…" to "Запуск движка %s…",
+        "Scan finished with no healthy resolvers" to "Рабочих резолверов не найдено — сканирование завершено",
         "Connection degraded" to "Соединение работает нестабильно",
         "Connection failed" to "Не удалось установить соединение",
         "Connection mode" to "Режим подключения",

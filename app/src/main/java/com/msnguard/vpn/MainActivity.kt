@@ -383,12 +383,11 @@ class MainActivity : Activity() {
             // s0 listener, not for the scan), so the numbers ride the connected
             // line until the scan settles, then the line goes back to its own
             // text. VPN mode keeps the window it always had: while Connecting.
-            val proxyScan = TunnelStatus.isProxyMode && isDnsSession()
+            val proxyScan = TunnelStatus.isProxyMode && isDnsSession() &&
+                visualState == OrbitDialView.State.CONNECTED
             if (proxyScan) {
-                if (dnsScanFinished() || visualState != OrbitDialView.State.CONNECTED) {
-                    if (visualState == OrbitDialView.State.CONNECTED) {
-                        connectedDetailText?.let { connectionDetail.text = it }
-                    }
+                if (dnsScanFinished()) {
+                    connectedDetailText?.let { connectionDetail.text = it }
                     stopDnsScanTicker()
                     renderMasterDnsBar()
                     return
@@ -548,11 +547,19 @@ class MainActivity : Activity() {
                 return
             }
             when (intent.getStringExtra(MsnGuardVpnService.EXTRA_STATUS)) {
-                MsnGuardVpnService.STATUS_CONNECTING -> showConnecting(
-                    intent.getStringExtra(MsnGuardVpnService.EXTRA_DETAIL),
-                    intent.getIntExtra(MsnGuardVpnService.EXTRA_PROGRESS, -1),
-                    intent.getIntExtra(MsnGuardVpnService.EXTRA_STEPS, 0),
-                )
+                MsnGuardVpnService.STATUS_CONNECTING -> {
+                    showConnecting(
+                        intent.getStringExtra(MsnGuardVpnService.EXTRA_DETAIL),
+                        intent.getIntExtra(MsnGuardVpnService.EXTRA_PROGRESS, -1),
+                        intent.getIntExtra(MsnGuardVpnService.EXTRA_STEPS, 0),
+                    )
+                    // 3.4.87: a proxy-mode DNS connect now waits for healthy
+                    // resolvers before it reports Connected, and this ticker is
+                    // the only thing painting that wait. Started here as well as
+                    // in showConnected, so the numbers are live from the first
+                    // scan line the service forwards.
+                    if (TunnelStatus.isProxyMode && isDnsSession()) startDnsScanTicker()
+                }
                 MsnGuardVpnService.STATUS_STARTING -> showStarting()
                 MsnGuardVpnService.STATUS_SCANNING -> showScanning()
                 // NOT showConnected(). The service's CONNECTED only means the
