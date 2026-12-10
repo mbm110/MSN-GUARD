@@ -62,6 +62,18 @@ class TheUniversalIsBuiltFromTheArmPair(unittest.TestCase):
         self.assertIn('project.findProperty("targetAbi")', GRADLE)
         self.assertIn("isUniversalApk = true", GRADLE)
 
+    def test_packaging_is_limited_by_abi_filters(self):
+        # The first 3.5 attempt changed only splits.include and the universal
+        # still carried lib/x86_64 and lib/x86: `isUniversalApk` packs every ABI
+        # the merge produced. abiFilters is what actually limits it.
+        self.assertIn("abiFilters += targetAbis", GRADLE)
+        self.assertLess(GRADLE.index("abiFilters += targetAbis"), GRADLE.index("splits {"))
+
+    def test_the_filter_follows_the_same_property(self):
+        at = GRADLE.index("val targetAbis")
+        block = GRADLE[at:GRADLE.index("val releaseKeystore", at)]
+        self.assertIn('listOf("arm64-v8a", "armeabi-v7a", "x86_64")', block)
+
 
 class EveryArtifactComesFromTheSameBuild(unittest.TestCase):
     def test_all_steps_work_on_the_dist_directory(self):

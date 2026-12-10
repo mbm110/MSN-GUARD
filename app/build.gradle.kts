@@ -32,6 +32,18 @@ android {
         targetSdk = 36
         versionCode = 602
         versionName = "3.5"
+
+        // 3.5: the ABIs this build may package at all.
+        //
+        // `splits.abi.include` decides which split APKs are written; it does NOT
+        // decide what goes inside the universal APK — that one holds every ABI
+        // the merge produced, which is why the first 3.5 attempt still shipped a
+        // universal carrying lib/x86_64 (and lib/x86 from a dependency whose
+        // 32-bit emulator libraries nobody asked for). Restricting packaging to
+        // `targetAbi` here is what makes the universal an ARM-only fat APK.
+        ndk {
+            abiFilters += targetAbis
+        }
         // The encoded CI value is safe in generated Kotlin source. This is still extractable from an APK.
         val relaySecret = System.getenv("MSN_IDENTITY_RELAY_HMAC").orEmpty()
         val relayEncoded = Base64.getEncoder().encodeToString(relaySecret.toByteArray(Charsets.UTF_8))

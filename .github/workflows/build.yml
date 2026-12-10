@@ -125,14 +125,17 @@ jobs:
           # Serialize packaging so split APK writers cannot race, and retain
           # the stacktrace if the packaging task itself fails again.
           #
-          # 3.5: the universal APK is built from an ARM-only split config.
-          # `isUniversalApk` packs every ABI in `include()`, so with x86_64 in
-          # the list the universal carried the emulator libraries as well and
-          # weighed 225 MB. The emulator needs its own APK, not a place in the
-          # universal, so x86_64 is built by a second invocation and its
-          # universal is discarded. The published universal is therefore a fat
-          # ARM APK: a 64-bit phone installs it and Android picks lib/arm64-v8a,
-          # a 32-bit phone installs the same file and gets lib/armeabi-v7a.
+          # 3.5: the universal APK is built from an ARM-only configuration.
+          # `isUniversalApk` packs every ABI the merge produced — `splits.abi.
+          # include` does not restrict it — so the universal is limited by
+          # `ndk.abiFilters` in build.gradle.kts, which follows `targetAbi`. The
+          # first attempt at this only changed the split list and the universal
+          # still carried lib/x86_64 and lib/x86. The emulator needs its own APK,
+          # not a place in the universal, so x86_64 is built by a second
+          # invocation and its universal is discarded. The published universal is
+          # a fat ARM APK: a 64-bit phone installs it and Android picks
+          # lib/arm64-v8a, a 32-bit phone installs the same file and gets
+          # lib/armeabi-v7a.
           ./gradlew --no-parallel --max-workers=1 --stacktrace -Dorg.gradle.workers.max=1 \
             testReleaseUnitTest assembleRelease -PaetheryKeystore=release.keystore \
             -PtargetAbi=arm64-v8a,armeabi-v7a
