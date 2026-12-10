@@ -66,17 +66,18 @@ class ExitNodeCard(
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        // v2.0.0: the frame is a fixed neon-blue accent that does not follow
-        // connection state. The previous accent was `palette.ink` at 9% — a
-        // near-invisible hairline that made the card read as borderless. The
-        // fill stays the neutral surface so the IP/flag text inside is unchanged.
+        // A quiet frame for the quietest card on the screen. The old lit
+        // border shouted against the woven-forest canvas; the hairline is what
+        // every sibling card uses, and the mint lives in the sparkline instead.
         val fill = Sculpt.blend(palette.surface, palette.ink, 0.03f)
-        background = Sculpt.sculptedRipple(
-            resources.displayMetrics.density, fill, 22,
-            rippleColor = palette.neonBlue,
-            accent = Sculpt.withAlpha(palette.neonBlue, 0.55f),
+        background = Sculpt.flatRipple(
+            resources.displayMetrics.density, fill, 18,
+            rippleColor = palette.primary,
         )
-        setPadding(px(13), px(11), px(15), px(11))
+        // Chip proportions: the exit address sits directly under the
+        // dial's status line, one compact fact row, not a dashboard
+        // card. Tighter padding, radius and flag tile.
+        setPadding(px(12), px(8), px(14), px(8))
         isClickable = true
         isFocusable = true
         setOnClickListener {
@@ -86,24 +87,33 @@ class ExitNodeCard(
 
         // Flag sits in its own sculpted tile so an emoji-less device still shows
         // a visible slot rather than a hole in the layout.
-        flagView = text("\uD83C\uDF10", 19f, palette.ink).apply {
+        flagView = text("\uD83C\uDF10", 17f, palette.ink).apply {
             gravity = Gravity.CENTER
-            background = Sculpt.sculptedBackground(
+            background = Sculpt.flatBackground(
                 resources.displayMetrics.density,
                 Sculpt.recess(palette.surface, 0.12f),
                 14,
                 Sculpt.withAlpha(palette.ink, 0.10f),
             )
         }
-        addView(flagView, LayoutParams(px(42), px(42)))
+        addView(flagView, LayoutParams(px(38), px(38)))
 
         val column = LinearLayout(context).apply { orientation = VERTICAL }
-        keyView = text(Strings.t("EXIT NODE"), 8.5f, Sculpt.withAlpha(palette.faint, 0.95f), medium = true, spacing = 0.14f)
+        keyView = text(Strings.t("EXIT NODE"), 8.5f, Sculpt.withAlpha(palette.faint, 0.95f), medium = true, spacing = 0.14f).apply {
+            // RTL ROW RULE (3.4.25): the card's texts follow the locale's
+            // start edge — without an explicit pin they stay physically left
+            // in Persian and read detached from the flag on the right.
+            gravity = Gravity.START
+        }
         ipView = text(Strings.t("not tunnelled"), 15f, palette.ink, medium = true, mono = true).apply {
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.START
+            textAlignment = TEXT_ALIGNMENT_VIEW_START
         }
-        locView = text(Strings.t("tap to refresh"), 10.5f, Sculpt.withAlpha(palette.faint, 0.9f))
+        locView = text(Strings.t("tap to refresh"), 10.5f, Sculpt.withAlpha(palette.faint, 0.9f)).apply {
+            gravity = Gravity.START
+        }
         column.addView(keyView)
         column.addView(ipView, LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -114,7 +124,8 @@ class ExitNodeCard(
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = px(1) })
         addView(column, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            leftMargin = px(12)
+            // RTL ROW RULE (3.4.25): flips with the locale direction.
+            marginStart = px(12)
         })
 
         spark = SparkLineView(context, palette.mint).apply { seed() }
@@ -218,11 +229,11 @@ class OrbitActionBar(
             val cell = object : FrameLayout(context) {
                 override fun setPressed(pressed: Boolean) {
                     super.setPressed(pressed)
-                    background = Sculpt.sculptedBackground(
+                    background = Sculpt.flatBackground(
                         density,
                         if (pressed) Sculpt.recess(fill, 0.10f) else fill,
                         18,
-                        accent = Sculpt.withAlpha(
+                        stroke = Sculpt.withAlpha(
                             if (pressed) palette.primary else palette.ink,
                             if (pressed) 0.35f else 0.085f,
                         ),
@@ -230,9 +241,9 @@ class OrbitActionBar(
                     )
                 }
             }.apply {
-                background = Sculpt.sculptedBackground(
+                background = Sculpt.flatBackground(
                     density, fill, 18,
-                    accent = Sculpt.withAlpha(palette.ink, 0.085f),
+                    stroke = Sculpt.withAlpha(palette.ink, 0.085f),
                 )
                 isClickable = true
                 isFocusable = true
@@ -269,7 +280,7 @@ class OrbitActionBar(
                 Gravity.CENTER,
             ))
             addView(cell, LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                leftMargin = if (index == 0) 0 else px(9)
+                marginStart = if (index == 0) 0 else px(9)
             })
         }
     }
@@ -355,17 +366,23 @@ class ChainModeCard(
         titleView = TextView(context).apply {
             text = Strings.t("PSIPHON OVER WARP")
             textSize = 11f
-            letterSpacing = spacing(0.1f)
+            letterSpacing = if (AppLanguage.current() == "fa") 0f else spacing(0.1f)
             typeface = Typefaces.medium(context)
             if (AppLanguage.current() != "en") {
                 setLineSpacing(0f, Typefaces.lineHeightMult())
             }
             setSingleLine(true)
+            // RTL ROW RULE (3.4.25): the card title pins to the START edge.
+            gravity = Gravity.START
+            textAlignment = android.view.View.TEXT_ALIGNMENT_VIEW_START
         }
         subtitleView = TextView(context).apply {
             textSize = 9.5f
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
+            // RTL ROW RULE: the subtitle sits under the START-pinned title.
+            gravity = Gravity.START
+            textAlignment = android.view.View.TEXT_ALIGNMENT_VIEW_START
         }
         column.addView(titleView)
         column.addView(subtitleView, LayoutParams(
@@ -373,13 +390,14 @@ class ChainModeCard(
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = px(1) })
         addView(column, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            leftMargin = px(11)
-            if (AppLanguage.current() != "en") rightMargin = px(14)
+            // RTL ROW RULE (3.4.25): start/end margins flip with the locale.
+            marginStart = px(11)
+            if (AppLanguage.current() != "en") marginEnd = px(14)
         })
 
         badgeView = TextView(context).apply {
             textSize = 8.5f
-            letterSpacing = spacing(0.12f)
+            letterSpacing = if (AppLanguage.current() == "fa") 0f else spacing(0.12f)
             typeface = Typefaces.medium(context)
             gravity = Gravity.CENTER
             setPadding(px(9), px(4), px(9), px(4))
@@ -416,7 +434,7 @@ class ChainModeCard(
      * selected. Repaints immediately for the same reason [setOuterSummary] does.
      */
     fun setInner(name: String) {
-        // Display name as given — the caller passes the localized "تور"/"سایفون"
+        // Display name as given — the caller passes the localized "Tor"/"Psiphon"
         // (or "Tor"/"Psiphon"); uppercasing here would break the Persian glyphs.
         innerName = name
         titleView.text = if (AppLanguage.current() == "en") {
@@ -464,18 +482,18 @@ class ChainModeCard(
         // did not apply while it was carrying every packet.
         val lit = value && applicable
         val density = resources.displayMetrics.density
-        // v2.0.0: the frame is a fixed neon-violet accent whether lit or not.
-        // The previous unlit state painted a 8.5% `ink` border — effectively
-        // invisible, so the whole bottom row read as unbounded. The fill still
-        // reacts to state; only the border is constant.
+        // The frame is a fixed woven-teal accent whether lit or not — visible,
+        // but half a step quieter than the lit fill, so arming the chain still
+        // reads as the change. The fill still reacts to state; the border is
+        // constant.
         val fill = if (lit) {
             Sculpt.blend(palette.surface, palette.violet, 0.16f)
         } else {
             Sculpt.blend(palette.surface, palette.ink, 0.02f)
         }
-        background = Sculpt.sculptedRipple(
+        background = Sculpt.flatRipple(
             density, fill, 18, palette.violet,
-            accent = Sculpt.withAlpha(palette.neonViolet, 0.55f),
+            stroke = Sculpt.withAlpha(palette.violet, 0.38f),
         )
         titleView.setTextColor(if (lit) palette.ink else palette.muted)
         // What it changes, not a speed claim. Chaining measured slower than either
@@ -501,7 +519,7 @@ class ChainModeCard(
         // 10sp bold on a 16%-violet pill: the strictest badge in the app, so the
         // text ramp rather than the vivid violet.
         badgeView.setTextColor(if (lit) palette.violetText else palette.faint)
-        badgeView.background = Sculpt.sculptedBackground(
+        badgeView.background = Sculpt.flatBackground(
             density,
             if (lit) Sculpt.withAlpha(palette.violet, 0.16f) else Sculpt.recess(palette.surface, 0.16f),
             999,
