@@ -198,8 +198,8 @@ def test_the_two_timeouts_are_3_4_35s():
 # --- the version, and the engine that now travels with the repo --------------
 
 def test_the_version_and_the_vendored_engine():
-    assert "versionCode = 600" in GRADLE
-    assert 'versionName = "3.4.92"' in GRADLE
+    assert "versionCode = 601" in GRADLE
+    assert 'versionName = "3.4.93"' in GRADLE
     assert (ROOT / "engine/VENDORED.md").is_file()
     assert "74385bc9854d4f4aab9cb7d78dc8c90de75860bd" in (ROOT / "engine/VENDORED.md").read_text(encoding="utf-8")
     wf = (ROOT / ".github/workflows/masterdns-binary.yml").read_text(encoding="utf-8")

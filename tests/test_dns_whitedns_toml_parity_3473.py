@@ -216,8 +216,8 @@ class TheTable(unittest.TestCase):
         self.assertIn('"300"', profiles)
 
     def test_the_version_is_3_4_73(self):
-        self.assertIn("versionCode = 600", GRADLE)
-        self.assertIn('versionName = "3.4.92"', GRADLE)
+        self.assertIn("versionCode = 601", GRADLE)
+        self.assertIn('versionName = "3.4.93"', GRADLE)
 
 
 class TheEngineSide(unittest.TestCase):

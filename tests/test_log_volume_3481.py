@@ -48,8 +48,8 @@ def body_of(text, marker):
 
 class Version(unittest.TestCase):
     def test_the_build_is_3_4_81(self):
-        self.assertIn("versionCode = 600", GRADLE)
-        self.assertIn('versionName = "3.4.92"', GRADLE)
+        self.assertIn("versionCode = 601", GRADLE)
+        self.assertIn('versionName = "3.4.93"', GRADLE)
 
 
 class ThePoolLineIsSummarised(unittest.TestCase):
