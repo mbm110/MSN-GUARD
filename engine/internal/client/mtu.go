@@ -228,9 +228,29 @@ func (c *Client) startMTUProbeScan(ctx context.Context, uploadCaps map[string]in
 	return results
 }
 
+// initialMTUEarlyStartTarget is the number of valid resolvers the session waits
+// for before it starts, and — through poolMTUTarget — the size of the cohort the
+// session's download MTU must be able to count on.
+//
+// 3.4.90: a client that states the target itself (Basic Setting → DNS →
+// "Healthy resolvers before connect", rendered as MTU_EARLY_START_TARGET) gets
+// exactly that number. It is a resolver count, not a duplication-derived value,
+// so the 16 ceiling below does not apply to it — only the roster's own size caps
+// it, and one is the floor. A key that is absent (or zero) keeps the derivation
+// untouched, which is why a config that never writes the key behaves exactly as
+// it did before this build.
 func (c *Client) initialMTUEarlyStartTarget(total int) int {
 	if total <= 1 {
 		return total
+	}
+	if want := c.cfg.MTUEarlyStartTarget; want > 0 {
+		if want > total {
+			want = total
+		}
+		if want < 1 {
+			want = 1
+		}
+		return want
 	}
 	_, _, uploadSetup, downloadSetup := c.directionalDuplicationCounts()
 	target := uploadSetup

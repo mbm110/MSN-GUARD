@@ -74,6 +74,11 @@ type ClientConfig struct {
 	MTUTestTimeoutLogs                    float64  `toml:"MTU_TEST_TIMEOUT_LOGS"`
 	MTUTestParallelismResolvers           int      `toml:"MTU_TEST_PARALLELISM_RESOLVERS"`
 	MTUTestParallelismLogs                int      `toml:"MTU_TEST_PARALLELISM_LOGS"`
+	// MTUEarlyStartTarget is how many healthy resolvers the session waits for
+	// before it starts (3.4.90, client-side only). 0 — the value of a config
+	// that never writes the key — means "derive it", which is what every build
+	// before 3.4.90 did: max(uploadSetup, downloadSetup), bounded to 3..16.
+	MTUEarlyStartTarget int `toml:"MTU_EARLY_START_TARGET"`
 	// Active MTU test parameters resolved from the startup mode at runtime.
 	// Populated by ApplyStartupModeMTU after the mode is known. Not loaded from TOML.
 	MTUTestRetries                       int               `toml:"-"`
