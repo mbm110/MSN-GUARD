@@ -107,8 +107,8 @@ class TheSignatureIsTheSameAsEveryReleaseBefore(unittest.TestCase):
 
 class VersionAndShape(unittest.TestCase):
     def test_version_is_the_release_version(self):
-        self.assertIn("versionCode = 602", GRADLE)
-        self.assertIn('versionName = "3.5"', GRADLE)
+        self.assertIn("versionCode = 603", GRADLE)
+        self.assertIn('versionName = "3.6"', GRADLE)
 
     def test_the_asset_names_are_the_ones_the_release_needs(self):
         # The x86_64 split is renamed with the generic rule; the release uploads

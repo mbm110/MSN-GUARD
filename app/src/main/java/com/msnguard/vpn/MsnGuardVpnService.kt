@@ -3211,7 +3211,19 @@ ConnectionLog.record("MTU: $psiphonChainMtu for ${chainMethod.title} (chain)")
                 // mtu passed explicitly: the TUN was established with torMtu and the engine
                 // must agree (the 1500 default would kill large packets once a
                 // scan hands the TUN a smaller number than the engine's MSS).
-                if (!TunEngineManager.start(this, tun!!, TorManager.FRONT_SOCKS_PORT, mtu = torMtu, dnsOnly = true)) {
+                //
+                // forceLegacy: Tor's device routing is pinned to BadVPN whatever the
+                // user picked in settings, because it is the only engine with a udpgw
+                // path for UDP. On Hev — the default since 3.4.16 — app DNS is answered
+                // from Hev's own fake-ip table, an address Tor cannot route back, so the
+                // circuit came up, the app said "connected", and no site loaded (3.4.5
+                // and 3.5 field report). No fallback by design: if BadVPN cannot start,
+                // a Tor session that pretends to work is worse than a clear failure.
+                ConnectionLog.record(
+                    "Tor: tun2socks engine = BadVPN (Legacy) — pinned for this transport, " +
+                        "the TUN engine setting does not apply (udpgw is required by Tor)"
+                )
+                if (!TunEngineManager.start(this, tun!!, TorManager.FRONT_SOCKS_PORT, mtu = torMtu, dnsOnly = true, forceLegacy = true)) {
                     error("Could not start device routing")
                 }
 

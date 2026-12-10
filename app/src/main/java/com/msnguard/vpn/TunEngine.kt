@@ -75,23 +75,53 @@ object TunEngineManager {
     /** Unified isRunning for the selected engine — with fallback probe. */
     fun isRunning(ctx: Context): Boolean = try { current(ctx).isRunning } catch (_: Throwable) { LegacyEngine.isRunning }
 
-    /** Start the engine selected in prefs. Falls back to legacy on link error. */
-    fun start(ctx: Context, fd: ParcelFileDescriptor, socksPort: Int, mtu: Int = Tun2SocksManager.VPN_INTERFACE_MTU, dnsOnly: Boolean = false, psiphon: Boolean = false): Boolean {
-        val engine = current(ctx)
-        return try {
+    /**
+     * Start an engine. Falls back to legacy on link error, unless [forceLegacy].
+     *
+     * [forceLegacy] is the Tor path's requirement shape, not a preference and not
+     * a fallback hint: when it is true the engine chosen in settings is not
+     * consulted at all and there is nowhere to fall back to — a Tor session runs
+     * on BadVPN or it does not start.
+     *
+     * Why Tor and only Tor: Tor's device routing needs a UDP path that reaches
+     * udpgw, and BadVPN is the only engine here that has one. Hev and Zeptun each
+     * answer app DNS with a synthetic address out of their own fake-ip table, so
+     * the name resolves to an address only that engine's own kernel can route
+     * back; Tor sits behind them as an ordinary SOCKS target and has no such
+     * table, so the connection dies at the first packet — the circuit is up, the
+     * app says "connected", and no site loads. Every other transport keeps the
+     * user's engine (Hev by default) and its fallback behaviour untouched.
+     */
+    fun start(ctx: Context, fd: ParcelFileDescriptor, socksPort: Int, mtu: Int = Tun2SocksManager.VPN_INTERFACE_MTU, dnsOnly: Boolean = false, psiphon: Boolean = false, forceLegacy: Boolean = false): Boolean {
+        val engine = if (forceLegacy) LegacyEngine else current(ctx)
+        try {
+            // psiphon selects Zeptun's in-process variant. When the path is forced,
+            // `engine` is already LegacyEngine, so this comparison is false and
+            // there is no need to special-case it here.
             val ok = if (psiphon && engine === ZeptunEngine) {
                 ZeptunEngine.startPsiphon(fd, socksPort, mtu, dnsOnly)
             } else engine.start(fd, socksPort, mtu, dnsOnly)
-            if (!ok) {
-                ConnectionLog.record("TunEngine ${engine.label} start returned false, falling back to Legacy")
-                if (engine !== LegacyEngine) LegacyEngine.start(fd, socksPort, mtu, dnsOnly) else false
-            } else ok
+            if (ok) return true
+            if (forceLegacy) {
+                ConnectionLog.record("TunEngine ${engine.label} start returned false — Tor is pinned to it and has no fallback")
+                return false
+            }
+            ConnectionLog.record("TunEngine ${engine.label} start returned false, falling back to Legacy")
+            return if (engine !== LegacyEngine) LegacyEngine.start(fd, socksPort, mtu, dnsOnly) else false
         } catch (e: UnsatisfiedLinkError) {
+            if (forceLegacy) {
+                ConnectionLog.record("TunEngine ${engine.label} missing native lib: ${e.message} — Tor is pinned to it and has no fallback")
+                return false
+            }
             ConnectionLog.record("TunEngine ${engine.label} missing native lib: ${e.message}, falling back to Legacy")
-            try { LegacyEngine.start(fd, socksPort, mtu, dnsOnly) } catch (_: Throwable) { false }
+            return try { LegacyEngine.start(fd, socksPort, mtu, dnsOnly) } catch (_: Throwable) { false }
         } catch (e: Throwable) {
+            if (forceLegacy) {
+                ConnectionLog.record("TunEngine ${engine.label} start failed: ${e.message} — Tor is pinned to it and has no fallback")
+                return false
+            }
             ConnectionLog.record("TunEngine ${engine.label} start failed: ${e.message}, falling back to Legacy")
-            try { LegacyEngine.start(fd, socksPort, mtu, dnsOnly) } catch (_: Throwable) { false }
+            return try { LegacyEngine.start(fd, socksPort, mtu, dnsOnly) } catch (_: Throwable) { false }
         }
     }
 
