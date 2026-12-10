@@ -64,10 +64,11 @@ func TestDownloadMTUUsesTheCohortNotTheEarlyStartTarget(t *testing.T) {
 	}
 }
 
-// TestDownloadMTUIsTheSameAtTheDefaultTarget: at 8 — the shipped default — the
-// wait target and the cohort were already the same number, so 3.4.91's behaviour
-// must survive untouched.
-func TestDownloadMTUIsTheSameAtTheDefaultTarget(t *testing.T) {
+// TestDownloadMTUIsTheSameForEveryEarlyStartTarget: the number the user waits
+// for cannot move the download MTU. At the shipped default the wait and the
+// cohort are both 8, so 3.4.91's behaviour survives untouched; at 32 and 40 the
+// MTU no longer collapses to the tail of the pool.
+func TestDownloadMTUIsTheSameForEveryEarlyStartTarget(t *testing.T) {
 	for _, target := range []int{8, 0, 40} {
 		c := buildCohortClient(t, target)
 		if c.initialMTUEarlyStartTarget(len(c.connections)) == 0 {
@@ -81,8 +82,8 @@ func TestDownloadMTUIsTheSameAtTheDefaultTarget(t *testing.T) {
 	}
 }
 
-// TestDownloadMTUCohortShrinksWithASmallPool keeps the guard poolMTUTarget used
-// to carry: a pool smaller than the cohort is its own cohort, so the value is the
+// TestDownloadMTUCohortShrinksWithASmallPool keeps the guard the old target
+// carried: a pool smaller than the cohort is its own cohort, so the value is the
 // smallest of what is actually there instead of zero.
 func TestDownloadMTUCohortShrinksWithASmallPool(t *testing.T) {
 	c := buildTestClientWithResolvers(config.ClientConfig{MTUEarlyStartTarget: 40}, "a", "b", "c")

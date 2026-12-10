@@ -73,20 +73,29 @@ func TestEarlyStartTargetWithoutTheKeyKeepsTheDerivation(t *testing.T) {
 	}
 }
 
-// The cohort the session's download MTU is chosen against comes from the same
-// number, so a wider target really does lift the MTU cohort — the point of the
-// setting.
-func TestPoolMTUTargetUsesTheConfiguredCohort(t *testing.T) {
+// 3.4.92: the setting moves the WAIT and nothing else.
+//
+// 3.4.90 made the MTU cohort follow this number too, on the reasoning that a
+// wider target should lift the cohort. The field log shows the opposite: at 40
+// the download MTU became the 40th largest value in the pool (320) while the
+// eighth was 3288. The cohort is the 3.4.84 eight, whatever the user asks to
+// wait for.
+func TestMTUCohortDoesNotFollowTheEarlyStartTarget(t *testing.T) {
 	c := &Client{}
 	c.cfg.MTUEarlyStartTarget = 40
 	c.connections = make([]Connection, 50)
-	if got := c.poolMTUTarget(20); got != 20 {
-		t.Fatalf("pool MTU target = %d, want 20 (fewer valid than asked)", got)
+
+	if got := c.initialMTUEarlyStartTarget(50); got != 40 {
+		t.Fatalf("early-start target = %d, want 40 (the setting, still honoured)", got)
 	}
-	if got := c.poolMTUTarget(50); got != 40 {
-		t.Fatalf("pool MTU target = %d, want 40 (the configured cohort)", got)
+	if got := c.poolMTUCohortCount(len(c.connections)); got != poolMTUCohort {
+		t.Fatalf("MTU cohort = %d, want %d with the setting at 40", got, poolMTUCohort)
 	}
-	if got := c.poolMTUTarget(0); got != 0 {
-		t.Fatalf("pool MTU target = %d, want 0 with no valid resolver", got)
+	// A pool smaller than the cohort is its own cohort.
+	if got := c.poolMTUCohortCount(5); got != 5 {
+		t.Fatalf("MTU cohort = %d, want 5 (the pool)", got)
+	}
+	if got := c.poolMTUCohortCount(0); got != 0 {
+		t.Fatalf("MTU cohort = %d, want 0 with no valid resolver", got)
 	}
 }

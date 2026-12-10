@@ -229,8 +229,8 @@ func (c *Client) startMTUProbeScan(ctx context.Context, uploadCaps map[string]in
 }
 
 // initialMTUEarlyStartTarget is the number of valid resolvers the session waits
-// for before it starts, and — through poolMTUTarget — the size of the cohort the
-// session's download MTU must be able to count on.
+// for before it starts. 3.4.92: it is only that — it no longer sizes the download
+// MTU cohort (poolMTUCohort does, at 8), so a wider wait cannot lower the MTU.
 //
 // 3.4.90: a client that states the target itself (Basic Setting → DNS →
 // "Healthy resolvers before connect", rendered as MTU_EARLY_START_TARGET) gets

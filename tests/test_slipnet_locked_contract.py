@@ -218,8 +218,8 @@ class TestRegressionAndBuild(unittest.TestCase):
     def test_18_version_and_build_wiring_untouched(self):
         """18. No version bump; the key reaches the build through a secret."""
         gradle = GRADLE
-        self.assertIn("versionCode = 599", gradle)
-        self.assertIn('versionName = "3.4.91"', gradle)
+        self.assertIn("versionCode = 600", gradle)
+        self.assertIn('versionName = "3.4.92"', gradle)
         self.assertIn('System.getenv("SLIPNET_CONFIG_KEY")', gradle)
         self.assertIn("SLIPNET_KEY_SEG", gradle)
         self.assertIn("SLIPNET_KEY_MASK", gradle)

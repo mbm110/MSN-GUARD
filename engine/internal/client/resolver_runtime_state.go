@@ -24,7 +24,11 @@ func (c *Client) finalizeValidResolvers(validConns []Connection) ([]Connection, 
 
 	c.balancer.RefreshValidConnections()
 	valid, _, _, _ := summarizeValidMTUConnections(c.connections)
-	need := c.poolMTUTarget(len(valid))
+	// 3.4.92: the cohort, not the early-start target. How long the session waits
+	// for healthy resolvers is the user's setting and has no business deciding
+	// how large a download the pool may announce — reading it here made 40 worse
+	// than 8 (field log: 320 on a pool whose eighth largest is 3288).
+	need := c.poolMTUCohortCount(len(valid))
 	// Upload: the LARGEST the pool can do. Fragments are routed per resolver
 	// (resolverCanCarryPayload, at the point a fragment is handed to a resolver),
 	// so a size only the big resolvers can carry is never forced onto a small one

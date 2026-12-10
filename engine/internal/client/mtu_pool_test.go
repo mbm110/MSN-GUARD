@@ -44,9 +44,10 @@ func wireTestPool(c *Client, conns []Connection) {
 
 // work 1: the download MTU is the highest size at least EIGHT resolvers support.
 //
-// Eight is the engine's own cohort (initialMTUEarlyStartTarget —
-// max(uploadSetup, downloadSetup) = max(4, 8)) and the number the 3.4.84 request
-// names. A pool with eight capable resolvers runs at their size; the stragglers
+// Eight is the engine's own cohort and the number the 3.4.84 request names. With
+// the shipped duplication counts max(uploadSetup, downloadSetup) is also 8, which
+// is why the two were mistaken for one number until 3.4.92 made poolMTUCohort
+// own it outright. A pool with eight capable resolvers runs at their size; the stragglers
 // stay stragglers instead of dragging the session to 320. With only seven capable
 // resolvers the next size down is the honest answer — a size the cohort cannot
 // carry would simply lose responses.

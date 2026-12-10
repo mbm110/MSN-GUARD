@@ -45,21 +45,28 @@ const poolActiveFloor = 8
 // compete with each other for the same resolvers.
 const poolCompensationCooldown = 45 * time.Second
 
-// poolMTUTarget is how many resolvers the session MTU must be able to count on:
-// the early-start target, capped at what the pool actually holds so a small pool
-// still produces a usable value instead of zero.
-func (c *Client) poolMTUTarget(valid int) int {
-	if c == nil {
-		return 0
-	}
-	target := c.initialMTUEarlyStartTarget(len(c.connections))
+// poolMTUCohort is how many resolvers the session's download MTU must be safe
+// on: the cohort of the 3.4.84 rule, and nothing else.
+//
+// 3.4.92: this is deliberately NOT the early-start target. The two answer
+// different questions — "how many healthy resolvers do we wait for before we
+// connect" (MTU_EARLY_START_TARGET, the user's 8/32/40) and "how many resolvers
+// can carry a download of this size" (this) — and while they were the same number
+// the setting worked against itself: at 40 the download MTU fell to the 40th
+// largest value in the pool, which the field log shows as 320 on a pool whose
+// eighth largest is 3288. Raising the wait made the MTU worse, not better.
+const poolMTUCohort = 8
+
+// poolMTUCohortCount is poolMTUCohort capped at what the pool actually holds, so
+// a small pool still produces a usable value instead of zero.
+func (c *Client) poolMTUCohortCount(valid int) int {
 	if valid < 1 {
 		return 0
 	}
-	if valid < target {
+	if valid < poolMTUCohort {
 		return valid
 	}
-	return target
+	return poolMTUCohort
 }
 
 // choosePoolMTU returns the highest MTU that at least `need` of the valid

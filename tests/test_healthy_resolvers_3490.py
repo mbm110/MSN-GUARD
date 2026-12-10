@@ -175,11 +175,18 @@ class TheEngineObeysIt(unittest.TestCase):
         self.assertIn("target = 3", body)
         self.assertIn("target > total", body)
 
-    def test_the_cohort_need_still_flows_from_the_target(self):
-        self.assertIn("need := c.poolMTUTarget(len(valid))", GO_STATE)
-        pool = GO_POOL[GO_POOL.index("func (c *Client) poolMTUTarget("):]
+    def test_the_cohort_need_no_longer_flows_from_the_target(self):
+        # 3.4.92 corrected this pin. 3.4.90 wired the download MTU cohort to the
+        # early-start target, which made the setting work against itself: at 40
+        # the cohort became the 40th largest value in the pool (the field log's
+        # 320 on a pool whose eighth largest is 3288). The setting moves the
+        # wait; the cohort is the 3.4.84 eight.
+        self.assertIn("need := c.poolMTUCohortCount(len(valid))", GO_STATE)
+        self.assertNotIn("poolMTUTarget", GO_STATE)
+        self.assertIn("const poolMTUCohort = 8", GO_POOL)
+        pool = GO_POOL[GO_POOL.index("func (c *Client) poolMTUCohortCount("):]
         pool = pool[:pool.index("\n}\n") + 3]
-        self.assertIn("c.initialMTUEarlyStartTarget(len(c.connections))", pool)
+        self.assertNotIn("initialMTUEarlyStartTarget", pool)
 
     def test_the_active_floor_is_untouched(self):
         self.assertIn("const poolActiveFloor = 8", GO_POOL)
@@ -229,8 +236,8 @@ class TheProxyGateStillCountsOnlyThePool(unittest.TestCase):
 
 class VersionAndShape(unittest.TestCase):
     def test_version_moved_one_step(self):
-        self.assertIn("versionCode = 599", GRADLE)
-        self.assertIn('versionName = "3.4.91"', GRADLE)
+        self.assertIn("versionCode = 600", GRADLE)
+        self.assertIn('versionName = "3.4.92"', GRADLE)
 
 
 if __name__ == "__main__":
