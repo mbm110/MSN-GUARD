@@ -38,6 +38,7 @@ DNS_KEYS = [
     "Keepalive (s)",
     "Key auth",
     "Healthy resolvers before connect",
+    "A higher number means a later first connection, but better connection quality and speed.",
     "Key passphrase",
     "Let Soar probe resolver candidates itself.",
     "Max data labels",
@@ -389,7 +390,7 @@ class DnsSectionVocabularyContract(unittest.TestCase):
     def test_both_catalogs_still_carry_the_same_keys(self):
         self.assertEqual(len(self.ROWS), len(self.RU))
         self.assertEqual(set(self.ROWS), set(self.RU))
-        self.assertEqual(len(self.ROWS), 1166)
+        self.assertEqual(len(self.ROWS), 1167)
 
 
 if __name__ == "__main__":

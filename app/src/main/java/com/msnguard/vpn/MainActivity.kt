@@ -2702,6 +2702,9 @@ class MainActivity : Activity() {
             resolvers = if (keepHidden) existing.resolvers else boxResolvers,
             resolverSource = masterDnsResolverSource,
             fastMode = masterDnsFastValue,
+            // 3.4.91: the row is on this page, so this save must write it —
+            // without this line the number would only ever be shown.
+            healthyResolvers = masterDnsHealthyResolvers,
             advanced = MasterDnsEngine.filterReserved(advanced),
             resolversHidden = existing.resolversHidden && boxResolvers.isBlank(),
         )
@@ -3826,19 +3829,38 @@ class MainActivity : Activity() {
         // The number reaches the engine as MTU_EARLY_START_TARGET and is the
         // cohort the session's download MTU is chosen against, which is why the
         // two larger rows exist at all.
-        run {
+        //
+        // 3.4.91: ONE view, two pages. It starts in legacyHost for the ordinary
+        // order and applyLockedRows re-parents the very same view on a locked
+        // profile — a second copy would be a second EditText writing one state,
+        // and the last-built one would win.
+        val healthyResolversRow = run {
             val options = MasterDnsConfigs.HEALTHY_RESOLVERS_OPTIONS
             val chosen = options.indexOf(masterDnsHealthyResolvers).takeIf { it >= 0 }
                 ?: options.indexOf(MasterDnsConfigs.HEALTHY_RESOLVERS_DEFAULT)
-            legacyHost.addView(group(
+            val block = group(
                 Strings.t("Healthy resolvers before connect"),
                 masterDnsDropdown(options.map { it.toString() }, chosen) { pos ->
                     masterDnsHealthyResolvers = options.getOrElse(pos) {
                         MasterDnsConfigs.HEALTHY_RESOLVERS_DEFAULT
                     }
                 },
-            ))
+            )
+            // The hint under the dropdown, built exactly like mtuCaptionRow: the
+            // same 12.5sp MUTED line at a 6dp top margin, so the two captions on
+            // this tab read as one family. It is inside the row's own view, so
+            // the locked page gets it with the row itself — no second copy.
+            block.addView(label(
+                Strings.t("A higher number means a later first connection, but better connection quality and speed."),
+                12.5f, MUTED,
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(6) }
+            })
+            block
         }
+        legacyHost.addView(healthyResolversRow)
 
         // Parallel MTU tests: integer 1..10000, default 50 (owned by Basic).
         // 3.4.81: shows the saved number, and 50 whenever the config has none —
@@ -4445,6 +4467,10 @@ class MainActivity : Activity() {
             reparent(basicBody, rowViews["mtuParallel"])
             reparent(basicBody, mtuCaptionRow)
             reparent(basicBody, fastRow)
+            // 3.4.91: the same row the ordinary page shows, re-parented — a
+            // locked profile can change the number too (Parallel MTU and Fast
+            // are already offered here), and saveLockedProfileEdits stores it.
+            reparent(basicBody, healthyResolversRow)
             if (resolverHost.parent == null) {
                 // No engine block claimed it (Storm/Cotten, or DoH): the group
                 // belongs here, and only when the sender did not hide the list.

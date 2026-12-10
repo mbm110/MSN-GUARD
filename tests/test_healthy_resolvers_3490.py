@@ -229,8 +229,8 @@ class TheProxyGateStillCountsOnlyThePool(unittest.TestCase):
 
 class VersionAndShape(unittest.TestCase):
     def test_version_moved_one_step(self):
-        self.assertIn("versionCode = 598", GRADLE)
-        self.assertIn('versionName = "3.4.90"', GRADLE)
+        self.assertIn("versionCode = 599", GRADLE)
+        self.assertIn('versionName = "3.4.91"', GRADLE)
 
 
 if __name__ == "__main__":

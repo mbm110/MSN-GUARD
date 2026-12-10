@@ -178,7 +178,7 @@ class TheCatalogsAreWellFormed(unittest.TestCase):
     def test_the_dns_surface_was_found(self):
         # If a function is renamed or moved, this drops and the coverage test
         # below would pass on a smaller surface. Pin the size.
-        self.assertEqual(len(DNS), 219)
+        self.assertEqual(len(DNS), 220)
 
 
 class Item1DnsSurface(unittest.TestCase):

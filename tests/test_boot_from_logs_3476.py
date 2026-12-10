@@ -68,8 +68,8 @@ def code_only(text):
 
 class Version(unittest.TestCase):
     def test_the_build_is_3_4_83(self):
-        self.assertIn("versionCode = 598", GRADLE)
-        self.assertIn('versionName = "3.4.90"', GRADLE)
+        self.assertIn("versionCode = 599", GRADLE)
+        self.assertIn('versionName = "3.4.91"', GRADLE)
 
 
 class TheModeSelection(unittest.TestCase):
