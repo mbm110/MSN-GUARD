@@ -124,12 +124,32 @@ jobs:
           # IncrementalSplitterRunnable after compile/lint already passed.
           # Serialize packaging so split APK writers cannot race, and retain
           # the stacktrace if the packaging task itself fails again.
-          ./gradlew --no-parallel --max-workers=1 --stacktrace -Dorg.gradle.workers.max=1 testReleaseUnitTest assembleRelease -PaetheryKeystore=release.keystore
+          #
+          # 3.5: the universal APK is built from an ARM-only split config.
+          # `isUniversalApk` packs every ABI in `include()`, so with x86_64 in
+          # the list the universal carried the emulator libraries as well and
+          # weighed 225 MB. The emulator needs its own APK, not a place in the
+          # universal, so x86_64 is built by a second invocation and its
+          # universal is discarded. The published universal is therefore a fat
+          # ARM APK: a 64-bit phone installs it and Android picks lib/arm64-v8a,
+          # a 32-bit phone installs the same file and gets lib/armeabi-v7a.
+          ./gradlew --no-parallel --max-workers=1 --stacktrace -Dorg.gradle.workers.max=1 \
+            testReleaseUnitTest assembleRelease -PaetheryKeystore=release.keystore \
+            -PtargetAbi=arm64-v8a,armeabi-v7a
+          mkdir -p dist
+          mv app/build/outputs/apk/release/*.apk dist/
+          # The emulator APK: x86_64 alone. Its universal carries one ABI and is
+          # not published, so it is dropped here rather than shipped.
+          ./gradlew --no-parallel --max-workers=1 --stacktrace -Dorg.gradle.workers.max=1 \
+            assembleRelease -PaetheryKeystore=release.keystore -PtargetAbi=x86_64
+          mv app/build/outputs/apk/release/app-x86_64-release.apk dist/
+          rm -f app/build/outputs/apk/release/app-universal-release.apk
+          echo "built:"; ls -lh dist/
 
       - name: Verify APK signatures
         run: |
           SIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          for apk in app/build/outputs/apk/release/*.apk; do
+          for apk in dist/*.apk; do
             "$SIGNER" verify --verbose --print-certs "$apk" > "$apk.signing.txt"
             cat "$apk.signing.txt"
             "$SIGNER" verify --verbose --print-certs --min-sdk-version 23 --max-sdk-version 23 "$apk" > "$apk.v1.txt"
@@ -145,20 +165,20 @@ jobs:
           VERSION=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
           test -n "$VERSION"
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
-          for apk in app/build/outputs/apk/release/*.apk; do
+          for apk in dist/*.apk; do
             abi=$(basename "$apk" | sed 's/^app-//; s/-release\.apk$//')
-            mv "$apk" "app/build/outputs/apk/release/MSN-GUARD-v${VERSION}-${abi}.apk"
+            mv "$apk" "dist/MSN-GUARD-v${VERSION}-${abi}.apk"
           done
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
           name: apks-v${{ env.APP_VERSION }}
-          path: app/build/outputs/apk/release/MSN-GUARD-v${{ env.APP_VERSION }}-*.apk
+          path: dist/MSN-GUARD-v${{ env.APP_VERSION }}-*.apk
 
       - name: Upload ARM64 APK only
         uses: actions/upload-artifact@v4
         with:
           name: arm64-v8a-apk-v${{ env.APP_VERSION }}
-          path: app/build/outputs/apk/release/MSN-GUARD-v${{ env.APP_VERSION }}-arm64-v8a.apk
+          path: dist/MSN-GUARD-v${{ env.APP_VERSION }}-arm64-v8a.apk
           if-no-files-found: error
