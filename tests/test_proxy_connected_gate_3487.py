@@ -13,6 +13,11 @@ deadline (3.4.83 removed the last one); the wait ends when the target is
 reached, when the scan finishes with at least one healthy, when the scan
 finishes with none (a failure, never Connected), when the engine dies, or when
 the user cancels.
+
+3.4.88 re-pointed WHICH counter satisfies that target — the engine's live valid
+pool plus the scan — so the assertions below name the 3.4.88 form of the same
+two rules; the pool-counting contract itself lives in
+`test_proxy_gate_pool_3488.py`.
 """
 
 import pathlib
@@ -107,11 +112,15 @@ class TheTargetIsTheEngines(unittest.TestCase):
 
 class TheWaysOut(unittest.TestCase):
     def test_reaching_the_target_connects(self):
-        self.assertIn("if (state.healthy >= target) return", GATE)
+        # 3.4.88: either the engine's live valid pool or the running scan
+        # satisfies the target — the pool is what a cache boot already has.
+        self.assertIn("if (target > 0 && (poolValid >= target || scanHealthy >= target)) return", GATE)
 
     def test_a_finished_scan_with_one_healthy_connects(self):
         self.assertIn("if (state.done >= state.total)", GATE)
-        self.assertIn("if (state.healthy >= 1) return", GATE)
+        # 3.4.88: one valid resolver in the live pool OR one healthy in the
+        # finished scan is enough; the failure case is both empty.
+        self.assertIn("if (poolValid >= 1 || scanHealthy >= 1) return", GATE)
 
     def test_a_finished_scan_with_none_fails(self):
         finished = GATE[GATE.index("if (state.done >= state.total)"):]
@@ -143,7 +152,8 @@ class TheWaitIsVisible(unittest.TestCase):
     def test_the_service_forwards_the_scan_line(self):
         self.assertIn('Strings.t("Scanning resolvers %s / %s · %s healthy")', GATE)
         self.assertIn('Strings.t("Connecting…")', GATE)
-        self.assertIn("sendStatus(STATUS_CONNECTING, line, 85)", GATE)
+        # 3.4.88: steps = 0 — the scan line carries no "· n/N" stage counter.
+        self.assertIn("sendStatus(STATUS_CONNECTING, line, 85, steps = 0)", GATE)
 
     def test_the_activity_labels_the_wait_connecting(self):
         # dnsScanLabel() must say Connecting while this gate waits; the only
@@ -181,8 +191,8 @@ class TheStringsExist(unittest.TestCase):
 
 class TheVersion(unittest.TestCase):
     def test_the_pair(self):
-        self.assertIn("versionCode = 595", GRADLE)
-        self.assertIn('versionName = "3.4.87"', GRADLE)
+        self.assertIn("versionCode = 596", GRADLE)
+        self.assertIn('versionName = "3.4.88"', GRADLE)
 
 
 if __name__ == "__main__":

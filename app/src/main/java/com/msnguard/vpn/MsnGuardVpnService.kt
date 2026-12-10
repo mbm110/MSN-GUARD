@@ -4153,6 +4153,22 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         if (total <= 0) 0 else minOf(DNS_EARLY_START_RESOLVERS, total)
 
     /**
+     * 3.4.88: the list size the early-start target is capped by.
+     *
+     * The engine's own scan line carries the roster it is working through
+     * (`Accepted (16/7629)`), so that is the number whenever it exists. A
+     * session that booted from the resolver cache already holds a live pool
+     * before the scan has printed a single count — there the pool's own size is
+     * the only roster the app knows, and it caps the target the same way, so a
+     * two-resolver cache targets two instead of eight.
+     */
+    private fun dnsRosterSize(state: DnsScanProgress.State?, pool: MasterDnsStats.Resolvers?): Int {
+        if (state != null && state.total > 0) return state.total
+        if (pool == null) return 0
+        return pool.active + pool.standby + pool.valid
+    }
+
+    /**
      * 3.4.87: blocks the proxy connect until the engine has resolvers behind its
      * listener, so "Connected" means traffic can move.
      *
@@ -4160,12 +4176,16 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
      * on purpose (3.4.83 removed the last one, and a timer here would turn a
      * slow scan into a false failure):
      *
-     *   * the scan reached [dnsEarlyStartTarget] healthy → connect;
-     *   * the scan finished (`done >= total`) with at least one healthy →
-     *     connect, because the target is a goal and the floor is one;
-     *   * the scan finished with zero healthy → `error()`, which the caller
-     *     turns into STATUS_FAILED. Reporting Connected on an empty pool is the
-     *     exact lie this release removes.
+     *   * the engine's live pool reached [dnsEarlyStartTarget] valid entries, or
+     *     the running scan reached that many healthy → connect. 3.4.88: the
+     *     pool comes first, because a cache boot already holds one while the
+     *     background scan is still at zero;
+     *   * the scan finished (`done >= total`) with at least one valid resolver
+     *     in the pool or one healthy in the scan → connect, because the target
+     *     is a goal and the floor is one;
+     *   * the scan finished with an empty pool and zero healthy → `error()`,
+     *     which the caller turns into STATUS_FAILED. Reporting Connected on an
+     *     empty pool is the exact lie 3.4.87 removed.
      *
      * It also leaves quietly when the user cancels or the engine dies; the
      * caller's teardown handles both.
@@ -4177,12 +4197,34 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             if (!MasterDnsEngine.isRunning) {
                 error("The DNS engine stopped before a healthy resolver was found")
             }
+            // 3.4.88: the gate counts the engine's LIVE POOL, never the healthy
+            // entries of whichever scan happens to be running.
+            //
+            // The 3.4.87 field log (SOCKS Proxy) is the reason: the session was
+            // ready on a cache boot with `WD_RESOLVERS active=128 valid=128`,
+            // then the engine started a full background scan from zero and the
+            // app read `DnsScanProgress`, which that scan rewrites. The gate
+            // therefore saw "1 healthy", waited for 8 out of a list whose hit
+            // rate is around 2%, and the dial sat on Connecting over a pool that
+            // could already carry traffic. `WD_RESOLVERS valid=` is the same
+            // number the DNS page's Active/Valid cards show: the pool that
+            // exists right now, cache boots included.
             val state = DnsScanProgress.current()
+            val pool = MasterDnsStats.resolvers()
+            val poolValid = pool?.valid ?: 0
+            val scanHealthy = state?.healthy ?: 0
+            val target = dnsEarlyStartTarget(dnsRosterSize(state, pool))
+            // Either counter is enough: an engine that never prints
+            // `WD_RESOLVERS` (or prints it late) keeps the scan-shaped wait it
+            // had in 3.4.87, so this can never hang a session that used to
+            // connect.
+            if (target > 0 && (poolValid >= target || scanHealthy >= target)) return
             if (state != null && state.total > 0) {
-                val target = dnsEarlyStartTarget(state.total)
-                if (state.healthy >= target) return
                 if (state.done >= state.total) {
-                    if (state.healthy >= 1) return
+                    // The scan settled: the pool is what it is now. Only a scan
+                    // that finished on an empty pool with nothing valid behind
+                    // the listener is a failure.
+                    if (poolValid >= 1 || scanHealthy >= 1) return
                     error(Strings.t("Scan finished with no healthy resolvers"))
                 }
                 // The line the prompt names: "Connecting… · Scanning resolvers
@@ -4195,7 +4237,10 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 )
                 if (line != null && line != lastLine) {
                     lastLine = line
-                    sendStatus(STATUS_CONNECTING, line, 85)
+                    // 3.4.88: the scan line is a measurement, not one of the
+                    // five connect stages, so it goes out with steps = 0 and no
+                    // "· 5/5" tail — exactly the line VPN mode shows.
+                    sendStatus(STATUS_CONNECTING, line, 85, steps = 0)
                 }
             }
             // A poll cadence, not a deadline: how often the loop looks, never
@@ -7449,7 +7494,15 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         }
     }
 
-    private fun sendStatus(status: String, detail: String? = null, progress: Int = -1) {
+    /**
+     * [steps] overrides the stage count this broadcast carries: the default -1
+     * means "this session's [connectStepsTotal]", and 0 means "no stage counter
+     * at all". 3.4.88 uses the 0 form for the resolver scan line, which is a
+     * live measurement rather than one of the connect's five stages — the
+     * Activity appends "· n/N" only when steps > 0, so the scan line reads the
+     * same in both modes.
+     */
+    private fun sendStatus(status: String, detail: String? = null, progress: Int = -1, steps: Int = -1) {
         Log.i(LOG_TAG, "status=$status${detail?.let { " detail=$it" } ?: ""}")
         // Stamp the connect moment here rather than at each call site: there are
         // several paths to CONNECTED (native tunnel ready, Psiphon proxy ready,
@@ -7499,7 +7552,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             .setPackage(packageName)
             .putExtra(EXTRA_STATUS, status)
             .putExtra(EXTRA_PROGRESS, connectProgress)
-            .putExtra(EXTRA_STEPS, connectStepsTotal)
+            .putExtra(EXTRA_STEPS, if (steps >= 0) steps else connectStepsTotal)
             .apply { detail?.let { putExtra(EXTRA_DETAIL, it) } })
         // 3.4.23: remember the edge at the exact moment it is broadcast. If
         // the UI is stopped (screen off) its receiver is unregistered and this
