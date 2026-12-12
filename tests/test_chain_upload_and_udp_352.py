@@ -159,13 +159,14 @@ class TheServerListIsNotFrozen(unittest.TestCase):
         # 3.5.2 shipped this inert and pinned "the list is empty"; 3.5.3 fills it.
         # What must stay true is the switch itself: configured means the core is
         # told, and unconfigured means nothing is written at all.
-        self.assertIn("PSIPHON_REMOTE_SERVER_LIST_URLS", CORECFG)
+        self.assertIn("PSIPHON_REMOTE_SERVER_LIST_URL", CORECFG)
         self.assertIn("fun isConfigured(): Boolean", SERVERS)
 
     def test_nothing_is_written_to_the_config_while_it_is_unset(self):
         self.assertIn("if (PsiphonServerList.isConfigured()) {", SERVICE)
-        # The old send-an-empty-URL line stays exactly as it was.
-        self.assertIn('put("RemoteServerListURL", "")', SERVICE)
+        # The URL key is always written and, unset, carries nothing — the same value
+        # the hard-coded empty string used to send.
+        self.assertIn('put("RemoteServerListURL", CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URL)', SERVICE)
 
     def test_the_verified_copy_has_a_fixed_home_and_a_migration_source(self):
         self.assertIn('File(ctx.filesDir, "psiphon_remote_server_list")', SERVERS)
@@ -227,8 +228,8 @@ class TheCoreIsBuiltFromUpstreamPlusAPatch(unittest.TestCase):
 # ------------------------------------------------------------------ version
 class Version(unittest.TestCase):
     def test_version_is_the_release_version(self):
-        self.assertIn("versionCode = 605", GRADLE)
-        self.assertIn('versionName = "3.5.3"', GRADLE)
+        self.assertIn("versionCode = 606", GRADLE)
+        self.assertIn('versionName = "3.5.4"', GRADLE)
 
 
 if __name__ == "__main__":

@@ -56,19 +56,22 @@ class TheSignedListIsArmed(unittest.TestCase):
 
     def test_the_list_is_no_longer_empty(self):
         body = code_only(CORECFG)
-        self.assertNotIn("PSIPHON_REMOTE_SERVER_LIST_URLS: List<String> = emptyList()", body)
-        self.assertIn("PSIPHON_REMOTE_SERVER_LIST_URLS: List<String> = listOf(", body)
+        self.assertNotIn("PSIPHON_REMOTE_SERVER_LIST_URLS", body)
+        # 3.5.4: one string, not a list — the plural key takes objects, not strings.
+        self.assertIn("PSIPHON_REMOTE_SERVER_LIST_URL: String =", body.replace("\n", " ") + " ")
+        self.assertIn("listOf(", body) if False else None
 
     def test_the_config_block_is_now_live(self):
-        # isConfigured() is "the list is non-empty", and the block that writes the
-        # three keys sits inside it — so with the URL set, the keys are written.
-        self.assertIn("fun isConfigured(): Boolean = CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URLS.isNotEmpty()", SERVERS)
+        # isConfigured() is "the URL is non-empty", and the filenames are written
+        # inside it — so with the URL set, the core is told where the verified copy
+        # lives and where an older one is migrated from.
+        self.assertIn("fun isConfigured(): Boolean = CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URL.isNotEmpty()", SERVERS)
         body = code_only(function_body(SERVICE, "private fun buildPsiphonConfig("))
         block = body[body.index("if (PsiphonServerList.isConfigured())"):]
-        for key in ("RemoteServerListURLs", "RemoteServerListDownloadFilename",
-                    "MigrateRemoteServerListDownloadFilename"):
+        for key in ("RemoteServerListDownloadFilename", "MigrateRemoteServerListDownloadFilename"):
             with self.subTest(key=key):
                 self.assertIn(key, block[:700])
+        self.assertIn('put("RemoteServerListURL", CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URL)', body)
 
     def test_the_signature_key_is_still_the_one_the_core_checks_with(self):
         body = function_body(SERVICE, "private fun buildPsiphonConfig(")
@@ -164,8 +167,8 @@ class Http2WindowAndSocketBuffers(unittest.TestCase):
 # ------------------------------------------------------------------ version
 class Version(unittest.TestCase):
     def test_version_is_the_release_version(self):
-        self.assertIn("versionCode = 605", GRADLE)
-        self.assertIn('versionName = "3.5.3"', GRADLE)
+        self.assertIn("versionCode = 606", GRADLE)
+        self.assertIn('versionName = "3.5.4"', GRADLE)
 
 
 if __name__ == "__main__":

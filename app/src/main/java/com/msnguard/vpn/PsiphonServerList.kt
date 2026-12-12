@@ -31,14 +31,14 @@ import java.io.File
  * and behind that, the entries compiled into the core — in place. Nothing here
  * runs on the connect path.
  *
- * ## The URL
+ * ## The URL, and the key it travels in
  *
- * [CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URLS] is empty in this tree. The
- * official signed-list URL is not in this repository, and a guessed URL would
- * fail silently forever — a request to a host that is not the publisher proves
- * nothing and updates nothing. With the list empty the feature is off and the
- * compiled-in entries are the whole list, which is the behaviour every release so
- * far has shipped.
+ * [CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URL] holds the publisher's signed-list
+ * address; empty means the feature is off and the compiled-in entries are the
+ * whole list. It is written into the tunnel config as a single string, because
+ * that is the key whose value is a string: the plural one takes an array of
+ * objects, and an array of strings there fails the entire config before the
+ * tunnel starts. See buildPsiphonConfig for the shape the core actually accepts.
  */
 object PsiphonServerList {
     private const val TAG = "ServerList"
@@ -55,7 +55,7 @@ object PsiphonServerList {
      */
     fun legacyFile(ctx: Context): File = File(ctx.filesDir, "remote_server_list")
 
-    fun isConfigured(): Boolean = CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URLS.isNotEmpty()
+    fun isConfigured(): Boolean = CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URL.isNotEmpty()
 
     /**
      * What is on disk right now, in one line, or null when there is nothing.

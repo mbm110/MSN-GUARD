@@ -1838,16 +1838,21 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             put("DataDirectory", filesDir.absolutePath)
             put("ClientVersion", "1")
             put("TunnelProtocol", "")
-            put("RemoteServerListURL", "")
-            // Work 2: the list stops being only the compiled-in set.
+            // The list is named with the single string key, and only that key.
             //
-            // The core fetches, verifies against the key set below, merges and
-            // de-duplicates; this only says where the verified copy is stored and
-            // migrates a list an older build downloaded. Keyed off an empty URL
-            // list the block writes nothing at all, so an unconfigured build is
-            // byte-for-byte the config it sent before.
+            // The plural key looks like the modern spelling and is not: it takes an
+            // array of objects — parameters.TransferURL, whose URL field is base64 and
+            // whose OnlyAfterAttempts must include a zero — so an array of plain
+            // strings fails the whole config with "cannot unmarshal string into Go
+            // struct field". That is what 3.5.3 died of. The core still promotes the
+            // single key for us: with the plural list unset it converts this string
+            // into exactly that object list before the tunnel reads it, which is why
+            // the single key is not a legacy compromise but the shape to send.
+            //
+            // An empty string writes the key with nothing and the block writes no
+            // filenames, so an unconfigured build sends the config it always sent.
+            put("RemoteServerListURL", CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URL)
             if (PsiphonServerList.isConfigured()) {
-                put("RemoteServerListURLs", org.json.JSONArray(CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URLS))
                 put("RemoteServerListDownloadFilename", PsiphonServerList.downloadFile(this@MsnGuardVpnService).absolutePath)
                 put("MigrateRemoteServerListDownloadFilename", PsiphonServerList.legacyFile(this@MsnGuardVpnService).absolutePath)
             }
