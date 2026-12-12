@@ -1848,8 +1848,8 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             // byte-for-byte the config it sent before.
             if (PsiphonServerList.isConfigured()) {
                 put("RemoteServerListURLs", org.json.JSONArray(CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URLS))
-                put("RemoteServerListDownloadFilename", PsiphonServerList.downloadFile(this).absolutePath)
-                put("MigrateRemoteServerListDownloadFilename", PsiphonServerList.legacyFile(this).absolutePath)
+                put("RemoteServerListDownloadFilename", PsiphonServerList.downloadFile(this@MsnGuardVpnService).absolutePath)
+                put("MigrateRemoteServerListDownloadFilename", PsiphonServerList.legacyFile(this@MsnGuardVpnService).absolutePath)
             }
             put("LocalSocksProxyPort", socksPort)
             // --- LAN sharing, opt-in ---
@@ -2065,7 +2065,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             psiphonGeneration = sessionGeneration
             // One cheap line about the server list, read from disk, before the
             // tunnel comes up — the next check is then a diff, not a guess.
-            PsiphonServerList.logAtConnect(this)
+            PsiphonServerList.logAtConnect(this@MsnGuardVpnService)
             psiphonConfigJson = buildPsiphonConfig()
 
             // Load hex-encoded server entries from assets
