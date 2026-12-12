@@ -275,10 +275,23 @@ object ChainSocksFront {
             val upIn = DataInputStream(BufferedInputStream(upstream.getInputStream()))
             val upOut = BufferedOutputStream(upstream.getOutputStream())
 
-            // Greeting to Psiphon's listener, then the original request verbatim.
+            // The greeting goes out on its own, and nothing else may follow it
+            // before the listener has answered.
+            //
+            // What went wrong the first time this shipped: the greeting and the
+            // CONNECT request were written into the same buffer and flushed
+            // together, so the listener received thirteen bytes, read the three
+            // that are the greeting, and found the remaining ten — a 4-byte header
+            // plus an IPv4 address and port — sitting where it expected a reply of
+            // its own. It answered "socks5NegotiateAuth: Failed to flush buffers: 10
+            // bytes left after s0 message" and closed, once per flow, 563 times in
+            // one session: a tunnel that is up and carries nothing.
+            //
+            // The listener's SOCKS greeting reader consumes exactly the greeting and
+            // nothing past it, so a pipelined request is not a slow path or a
+            // tolerated case there — it is the whole connection failing. One flush
+            // per step is what makes the two steps two steps.
             upOut.write(byteArrayOf(SOCKS_VERSION.toByte(), 1, METHOD_NO_AUTH.toByte()))
-            upOut.write(header)
-            upOut.write(addressBlock)
             upOut.flush()
 
             if (upIn.read() != SOCKS_VERSION || upIn.read() != METHOD_NO_AUTH) {
@@ -287,6 +300,12 @@ object ChainSocksFront {
                 closeQuietly(client)
                 return
             }
+
+            // Answered, so the request may go: version, command, reserved, ATYP,
+            // address and port, byte for byte as the engine sent them.
+            upOut.write(header)
+            upOut.write(addressBlock)
+            upOut.flush()
 
             // Relay the reply as-is: version, reply code, reserved, ATYP, address,
             // port. Reading it exactly is what positions the stream at payload.
@@ -304,13 +323,23 @@ object ChainSocksFront {
 
             // Downstream on this thread, upstream on one more; whichever ends
             // closes both, so half-open sockets cannot accumulate on a phone.
-            // The client input is resolved here, inside the guarded scope, for
-            // the same reason as in TorSocksFront: a throw inside a bare thread
-            // body would otherwise reach the default handler and kill the app.
-            val cIn = client.getInputStream()
+            //
+            // The client side of the pump reads [clientIn] — the very stream the
+            // handshake above read from — and not client.getInputStream(). This is
+            // the second half of the same failure: the greeting and request are
+            // read through a BufferedInputStream, so a client that sent any payload
+            // along with them (a TUN engine replaying an app's first write inside
+            // the same segment) has those bytes sitting in that buffer, not on the
+            // socket. Pumping the raw stream would read from an empty socket, return
+            // zero, and close the flow with the app's first bytes thrown away.
+            //
+            // The upstream side has the same property and is already right: the
+            // pump's other direction reads [upIn], the buffered stream the reply was
+            // read from, so no byte of an early upstream payload is left behind
+            // either.
             Thread({
                 try {
-                    pipe(cIn, upOut)
+                    pipe(clientIn, upOut)
                 } catch (_: Throwable) {
                 } finally {
                     closeQuietly(upstream)
