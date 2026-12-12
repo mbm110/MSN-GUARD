@@ -31,7 +31,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 603
-        versionName = "3.6"
+        versionName = "3.5.1"
 
         // 3.5: the ABIs this build may package at all.
         //

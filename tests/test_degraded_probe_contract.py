@@ -13,5 +13,5 @@ carrier_start = UI.rfind('pingFailureStreak = 0', 0, UI.find('"Health probe fail
 assert carrier_start >= 0
 assert 'not counting against the session' in carrier_branch
 assert 'versionCode = 603' in BUILD
-assert 'versionName = "3.6"' in BUILD
+assert 'versionName = "3.5.1"' in BUILD
 print("PASS carrier-side probe failures do not set DEGRADED; version 3.4.42")

@@ -36,7 +36,7 @@ class MasqueExitNodeContractTest(unittest.TestCase):
     def test_version_is_experimental_and_incremented(self):
         text = BUILD.read_text()
         self.assertIn("versionCode = 603", text)
-        self.assertIn('versionName = "3.6"', text)
+        self.assertIn('versionName = "3.5.1"', text)
 
     def test_custom_exit_clears_freedom_ech_on_main_and_mtu_retry_env(self):
         # The env patching moved from the service into CoreConfig's env map

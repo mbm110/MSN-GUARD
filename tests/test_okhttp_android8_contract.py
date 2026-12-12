@@ -77,6 +77,6 @@ assert BUILD.count('"com.squareup.okhttp3:okhttp:') == 1, "okhttp must stay a si
 
 # 8. Version bump rides along with the fix.
 assert "versionCode = 603" in BUILD
-assert 'versionName = "3.6"' in BUILD
+assert 'versionName = "3.5.1"' in BUILD
 
 print("PASS Android 8 platform pool disabled at process start; 3 management requests never pool; 3.4.58")
