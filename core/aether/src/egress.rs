@@ -83,7 +83,14 @@ pub async fn tcp_connect(address: SocketAddr) -> io::Result<TcpStream> {
     } else {
         TcpSocket::new_v6()?
     };
-    apply(SockRef::from(&socket))?;
+    // Every TCP dial the core makes goes through here, and the chained tunnel's
+    // HTTP/2 carrier is one of them. The buffers are set before connect so the
+    // handshake itself starts on the wider pipe; a kernel that clamps the request
+    // is still better off than one never asked.
+    let sock_ref = SockRef::from(&socket);
+    let _ = sock_ref.set_recv_buffer_size(crate::sysprofile::CHAIN_SOCKET_BUFFER_BYTES);
+    let _ = sock_ref.set_send_buffer_size(crate::sysprofile::CHAIN_SOCKET_BUFFER_BYTES);
+    apply(sock_ref)?;
     crate::platform::protect_socket(&socket)?;
     socket.connect(address).await
 }

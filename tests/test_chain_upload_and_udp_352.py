@@ -155,9 +155,12 @@ class TheChainEngineProfileIsSeparateAndExact(unittest.TestCase):
 
 # ------------------------------------------------------------------ work 2
 class TheServerListIsNotFrozen(unittest.TestCase):
-    def test_the_url_is_empty_on_purpose_and_documented(self):
-        self.assertIn("val PSIPHON_REMOTE_SERVER_LIST_URLS: List<String> = emptyList()", CORECFG)
-        self.assertIn("EMPTY ON PURPOSE", CORECFG)
+    def test_the_feature_is_off_exactly_when_no_url_is_configured(self):
+        # 3.5.2 shipped this inert and pinned "the list is empty"; 3.5.3 fills it.
+        # What must stay true is the switch itself: configured means the core is
+        # told, and unconfigured means nothing is written at all.
+        self.assertIn("PSIPHON_REMOTE_SERVER_LIST_URLS", CORECFG)
+        self.assertIn("fun isConfigured(): Boolean", SERVERS)
 
     def test_nothing_is_written_to_the_config_while_it_is_unset(self):
         self.assertIn("if (PsiphonServerList.isConfigured()) {", SERVICE)
@@ -224,8 +227,8 @@ class TheCoreIsBuiltFromUpstreamPlusAPatch(unittest.TestCase):
 # ------------------------------------------------------------------ version
 class Version(unittest.TestCase):
     def test_version_is_the_release_version(self):
-        self.assertIn("versionCode = 604", GRADLE)
-        self.assertIn('versionName = "3.5.2"', GRADLE)
+        self.assertIn("versionCode = 605", GRADLE)
+        self.assertIn('versionName = "3.5.3"', GRADLE)
 
 
 if __name__ == "__main__":

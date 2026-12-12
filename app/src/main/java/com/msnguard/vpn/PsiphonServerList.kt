@@ -67,20 +67,12 @@ object PsiphonServerList {
     fun describe(ctx: Context): String? {
         val file = downloadFile(ctx)
         if (!file.isFile || file.length() == 0L) return null
-        return try {
-            val text = file.readText()
-            val entries = parseEntries(text)
-            if (entries.isEmpty()) {
-                "file present but no entries parsed (${file.length()} bytes)"
-            } else {
-                val ips = entries.mapNotNull { it.optString("ipAddress", "").ifEmpty { null } }
-                val unique = ips.toSet().size
-                "entries ${entries.size}, unique addresses $unique, duplicates ${ips.size - unique}, " +
-                    "last updated ${java.util.Date(file.lastModified())}"
-            }
-        } catch (e: Exception) {
-            "unreadable: ${e.message}"
-        }
+        val counts = countEntries(file)
+            ?: return "package on disk (${file.length()} bytes), entries not countable, " +
+                "last updated ${java.util.Date(file.lastModified())}"
+        val (entries, unique) = counts
+        return "entries $entries, unique addresses $unique, duplicates ${entries - unique}, " +
+            "last updated ${java.util.Date(file.lastModified())}"
     }
 
     /**
@@ -113,32 +105,62 @@ object PsiphonServerList {
     }
 
     /**
-     * Entries out of a signed list file.
+     * Entries out of the downloaded package, as the core stores it.
      *
-     * The signed file wraps the list; the wrapper's exact shape belongs to the
-     * core, so this tolerates both a bare array and an object holding the array
-     * under the usual key, and returns nothing rather than throwing when neither
-     * is found.
+     * The file is not JSON: it is the publisher's authenticated data package —
+     * zlib-compressed, holding `{data, signature, signingPublicKeyDigest}`, whose
+     * `data` is the hex of a length-prefixed stream of server-entry records. That
+     * layout was read off a live download (2026-12-11, 420 records) rather than
+     * assumed, and the authentication of it stays the core's job: this only counts.
+     *
+     * Returns (entries, uniqueAddresses), or null when the file cannot be read —
+     * a package still being written, or one from a format this does not know.
      */
-    private fun parseEntries(text: String): List<JSONObject> {
-        val trimmed = text.trim()
-        return try {
-            when {
-                trimmed.startsWith("[") -> toObjects(JSONArray(trimmed))
-                trimmed.startsWith("{") -> {
-                    val obj = JSONObject(trimmed)
-                    val array = obj.optJSONArray("servers")
-                        ?: obj.optJSONArray("serverList")
-                        ?: obj.optJSONArray("data")
-                    if (array != null) toObjects(array) else emptyList()
+    private fun countEntries(file: File): Pair<Int, Int>? = try {
+        val inflated = inflate(file.readBytes()) ?: return null
+        val packageJson = JSONObject(String(inflated, Charsets.UTF_8))
+        val hex = packageJson.optString("data", "")
+        if (hex.isEmpty()) return null
+        val stream = String(hexToBytes(hex), Charsets.US_ASCII)
+        val addresses = Regex("\"ipAddress\":\"([^\"]+)\"")
+            .findAll(stream)
+            .map { it.groupValues[1] }
+            .toList()
+        if (addresses.isEmpty()) null else addresses.size to addresses.toSet().size
+    } catch (e: Exception) {
+        null
+    }
+
+    /** zlib inflate of the whole file; null on anything unexpected. */
+    private fun inflate(compressed: ByteArray): ByteArray? {
+        val inflater = java.util.zip.Inflater()
+        try {
+            inflater.setInput(compressed)
+            val out = java.io.ByteArrayOutputStream(compressed.size * 4)
+            val buffer = ByteArray(64 * 1024)
+            while (!inflater.finished()) {
+                val read = try {
+                    inflater.inflate(buffer)
+                } catch (e: java.util.zip.DataFormatException) {
+                    return null
                 }
-                else -> emptyList()
+                if (read == 0) {
+                    if (inflater.needsInput() || inflater.needsDictionary()) return null
+                    continue
+                }
+                out.write(buffer, 0, read)
             }
-        } catch (e: Exception) {
-            emptyList()
+            return out.toByteArray()
+        } finally {
+            inflater.end()
         }
     }
 
-    private fun toObjects(array: JSONArray): List<JSONObject> =
-        (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+    private fun hexToBytes(hex: String): ByteArray {
+        val out = ByteArray(hex.length / 2)
+        for (i in out.indices) {
+            out[i] = hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        return out
+    }
 }

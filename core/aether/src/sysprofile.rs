@@ -24,6 +24,15 @@ pub struct Tuning {
 
 static TUNING: OnceLock<Tuning> = OnceLock::new();
 
+/// The socket buffer the chain path asks for, on both directions.
+///
+/// Specified rather than measured: the owner named 1 MiB for the send and receive
+/// buffers of every socket the chained tunnel's traffic crosses, and nothing here
+/// had ever set them at all — a TCP socket was left on the kernel default, which
+/// on Android is a few dozen kilobytes and is the narrowest pipe in an upload.
+/// Applied as a floor: a tier that already asks for more keeps its own value.
+pub const CHAIN_SOCKET_BUFFER_BYTES: usize = 1024 * 1024;
+
 fn detected_cpus() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get())
@@ -163,7 +172,10 @@ fn build_tuning() -> Tuning {
     let tier = detect_tier(cpus, mem_mb);
 
     let (scan_concurrency_cap, udp_socket_buf, netstack_udp_buf, channel_capacity) = match tier {
-        Tier::Low => (4usize, 256 * 1024, 32 * 1024, 128usize),
+        // The UDP socket buffer is a floor as well: the chain path's carriers run
+        // on it (WireGuard, WoW and QUIC MASQUE all send over UDP), and the Low
+        // tier's 256 KiB is below the 1 MiB the chain path asks for.
+        Tier::Low => (4usize, CHAIN_SOCKET_BUFFER_BYTES, 32 * 1024, 128usize),
         Tier::Medium => (10usize, 2 * 1024 * 1024, 64 * 1024, 512usize),
         Tier::High => (usize::MAX, 7 * 1024 * 1024, 128 * 1024, 1024usize),
     };
@@ -201,8 +213,15 @@ fn build_tuning() -> Tuning {
     // Raised alongside the TCP windows after the same field reports: the
     // carrier RTT is the ceiling on both, and the old Medium values (8/16 MiB)
     // left a second bottleneck even after the TCP side was opened up.
+    // 8 MiB per stream and 16 MiB per connection are the values the chain path is
+    // specified to run with, and the tier table below is already at or above them
+    // except on the Low tier, whose 4/8 MiB is half of it. So the specified pair
+    // is a floor: the Low tier comes up to it, and the tiers that were already
+    // wider keep what they had. Reading it the other way round — replacing the
+    // table with 8/16 outright — would have halved the window on the phones that
+    // were already getting the larger one, which is the opposite of the point.
     let (h2_stream_window, h2_connection_window) = match tier {
-        Tier::Low => (4 * 1024 * 1024, 8 * 1024 * 1024),
+        Tier::Low => (8 * 1024 * 1024, 16 * 1024 * 1024),
         Tier::Medium => (16 * 1024 * 1024, 32 * 1024 * 1024),
         Tier::High => (32 * 1024 * 1024, 64 * 1024 * 1024),
     };

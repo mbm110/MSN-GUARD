@@ -8078,6 +8078,46 @@ index b94a9bf..0bdf8cc 100644
  			TLSProfile:                    meekConfig.TLSProfile,
  			NoDefaultTLSSessionID:         &meekConfig.NoDefaultTLSSessionID,
  			RandomizedTLSProfileSeed:      meekConfig.RandomizedTLSProfileSeed,
+diff --git a/psiphon/net_android_linux.go b/psiphon/net_android_linux.go
+index 142a19f..2a1ce3a 100644
+--- a/psiphon/net_android_linux.go
++++ b/psiphon/net_android_linux.go
+@@ -25,6 +25,7 @@ package psiphon
+ import (
+ 	"net"
+ 	"strconv"
++	"syscall"
+ 	"unsafe"
+ 
+ 	"github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/errors"
+@@ -50,7 +51,26 @@ func setSocketBPF(BPFProgramInstructions []bpf.RawInstruction, socketFD int) err
+ 	return errors.Trace(err)
+ }
+ 
+-func setAdditionalSocketOptions(_ int) {
++// socketBufferBytes is the send/receive buffer set on every TCP socket the core
++// dials: 1 MiB.
++//
++// Specified, not measured. Nothing here had ever set these, so every socket sat
++// on the kernel default — a few dozen kilobytes on Android — and an upload spends
++// its time waiting on a send buffer that fills before the carrier has taken the
++// bytes. The dial's Control hook is the one place both a direct dial and a
++// proxied one pass through, and it hands out the raw fd before connect, so the
++// value is in place for the handshake as well. Callers ignore errors here, as the
++// rest of this hook does: a kernel that clamps the request still gets a working
++// socket, and a failed setsockopt is not a reason to fail a dial.
++const socketBufferBytes = 1024 * 1024
++
++func setAdditionalSocketOptions(socketFd int) {
++	for _, opt := range []int{syscall.SO_RCVBUF, syscall.SO_SNDBUF} {
++		err := syscall.SetsockoptInt(socketFd, syscall.SOL_SOCKET, opt, socketBufferBytes)
++		if err != nil {
++			NoticeError("SetsockoptInt failed: %v", errors.Trace(err))
++		}
++	}
+ }
+ 
+ func makeLocalProxyListener(listenIP string, port int) (net.Listener, bool, error) {
 diff --git a/psiphon/notice.go b/psiphon/notice.go
 index c4e4598..060c0b1 100644
 --- a/psiphon/notice.go

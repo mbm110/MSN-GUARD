@@ -28,7 +28,12 @@ object CoreConfig {
      * machinery (verified-at-the-core fetch, where the file lands, the reporting)
      * takes over with no other change.
      */
-    val PSIPHON_REMOTE_SERVER_LIST_URLS: List<String> = emptyList()
+    val PSIPHON_REMOTE_SERVER_LIST_URLS: List<String> = listOf(
+        // Exactly as supplied, including the double slash after the host: S3
+        // serves it (HTTP 200, 2026-12-11) and normalising it here would make
+        // this the address we decided on rather than the publisher's.
+        "https://s3.amazonaws.com//psiphon/web/mjr4-p23r-puwl/server_list_compressed",
+    )
 
     /**
      * Where the Rust core publishes its SOCKS5 listener in Psiphon-over-WARP mode.
