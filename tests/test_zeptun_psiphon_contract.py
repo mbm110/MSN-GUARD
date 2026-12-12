@@ -25,7 +25,10 @@ class ZeptunPsiphonContract(unittest.TestCase):
         calls = re.findall(r'TunEngineManager\.start\([^\n]+', service)
         opted_in = [call for call in calls if 'psiphon = true' in call]
         self.assertEqual(len(opted_in), 1)
-        self.assertIn('tunFd, port, mtu = currentTunMtu', opted_in[0])
+        # 3.5.2: the engine is pointed at ChainSocksFront on chained runs, so the
+        # argument is the resolved engine port. The contract is unchanged — one
+        # call opts into psiphon, with the TUN fd and the connect-scoped MTU.
+        self.assertIn('tunFd, enginePort, mtu = currentTunMtu', opted_in[0])
         self.assertIn('else engine.start(fd, socksPort, mtu, dnsOnly)', manager)
         self.assertIn('LegacyEngine.start(fd, socksPort, mtu, dnsOnly)', manager)
 

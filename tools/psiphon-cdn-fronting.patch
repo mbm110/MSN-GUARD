@@ -2215,216 +2215,6 @@ index 0000000..a0c02bf
 +	}
 +	return method, output.Bytes()
 +}
-diff --git a/psiphon/common/inproxy/client.go b/psiphon/common/inproxy/client.go
-index 8638575..a6a11b5 100644
---- a/psiphon/common/inproxy/client.go
-+++ b/psiphon/common/inproxy/client.go
-@@ -114,6 +114,20 @@ type ClientConfig struct {
- 	// protocols when its protocol limits allow other tunnel protocols, and
- 	// otherwise shuts down.
- 	MustUpgrade func()
-+
-+	// RejectProxyIP is a callback that is invoked after the WebRTC connection
-+	// to the proxy is established, to check if the proxy's IP address should
-+	// be rejected. If the callback returns true, the connection will be closed
-+	// and the dial will be retried with a different proxy.
-+	//
-+	// This can be used to reject proxies from certain countries or IP ranges.
-+	// The callback receives the proxy's remote IP address.
-+	RejectProxyIP func(proxyIP net.IP) bool
-+
-+	// OnProxyConnected is a callback that is invoked when a proxy connection
-+	// is successfully established and accepted (not rejected). This can be used
-+	// for logging or metrics. The callback receives the proxy's remote IP address.
-+	OnProxyConnected func(proxyIP net.IP)
- }
- 
- // DialClient establishes an in-proxy connection for relaying traffic to the
-@@ -194,8 +208,10 @@ func DialClient(
- 
- 		duration := time.Since(startTime)
- 		metrics["inproxy_dial_nat_discovery_duration"] = fmt.Sprintf("%d", duration/time.Millisecond)
--		config.Logger.WithTraceFields(
--			common.LogFields{"duration": duration.String()}).Info("NAT discovery complete")
-+		config.Logger.WithTraceFields(common.LogFields{
-+			"duration": duration.String(),
-+			"natType":  config.WebRTCDialCoordinator.NATType().String(),
-+		}).Info("inproxy-dial: NAT discovery OK")
- 	}
- 
- 	// A broker transport failure invokes the BrokerDialCoordinator
-@@ -206,6 +222,10 @@ func DialClient(
- 	// server parameters -- although, in this failure case, the WebRTC
- 	// connection attempt can succeed with other ICE candidates or no ICE
- 	// candidates.
-+		config.Logger.WithTraceFields(common.LogFields{
-+			"attempt": attempt + 1,
-+		}).Info("inproxy-dial: attempt starting")
-+
- 
- 	result, err := dialClientWebRTCConn(ctx, config)
- 	if err != nil {
-@@ -225,6 +245,10 @@ func DialClient(
- }
- 
- // GetConnectionID returns the in-proxy connection ID, which the client should
-+			config.Logger.WithTraceFields(common.LogFields{
-+				"attempt": attempt + 1,
-+				"error":   err.Error(),
-+			}).Info("inproxy-dial: dial context done")
- // include with its Psiphon handshake parameters.
- func (conn *ClientConn) GetConnectionID() ID {
- 	return conn.connectionID
-@@ -232,6 +256,37 @@ func (conn *ClientConn) GetConnectionID() ID {
- 
- // InitialRelayPacket returns the initial packet in the broker->server
- // messaging session. The client must relay these packets to facilitate this
-+			config.Logger.WithTraceFields(common.LogFields{
-+				"attempt": attempt + 1,
-+			}).Info("inproxy-dial: attempt connected")
-+
-+			// Check if the proxy IP should be rejected
-+			if config.RejectProxyIP != nil && result.conn != nil {
-+				proxyIP := result.conn.GetRemoteProxyIP()
-+				if proxyIP != nil && config.RejectProxyIP(proxyIP) {
-+					config.Logger.WithTraceFields(common.LogFields{
-+						"proxy_ip": proxyIP.String(),
-+					}).Warning("rejecting proxy due to excluded IP")
-+					result.conn.Close()
-+					lastErr = errors.TraceNew("proxy IP rejected")
-+					// Retry with a different proxy
-+					brokerCoordinator := config.BrokerClient.GetBrokerDialCoordinator()
-+					common.SleepWithJitter(
-+						ctx,
-+						common.ValueOrDefault(brokerCoordinator.OfferRetryDelay(), clientOfferRetryDelay),
-+						common.ValueOrDefault(brokerCoordinator.OfferRetryJitter(), clientOfferRetryJitter))
-+					continue
-+				}
-+			}
-+
-+			// Notify that a proxy connection was accepted
-+			if config.OnProxyConnected != nil && result.conn != nil {
-+				proxyIP := result.conn.GetRemoteProxyIP()
-+				if proxyIP != nil {
-+					config.OnProxyConnected(proxyIP)
-+				}
-+			}
-+
- // message exchange. Session security ensures clients cannot decrypt, modify,
- // or replay these session packets. The Psiphon client will sent the initial
- // packet as a parameter in the Psiphon server handshake request.
-@@ -247,6 +302,11 @@ func (conn *ClientConn) InitialRelayPacket() []byte {
- // RelayPacket takes any server->broker messaging session packets the client
- // receives and relays them back to the broker. RelayPacket returns the next
- // broker->server packet, if any, or nil when the message exchange is
-+			config.Logger.WithTraceFields(common.LogFields{
-+				"attempt": attempt + 1,
-+				"error":   err.Error(),
-+			}).Info("inproxy-dial: attempt failed (will retry)")
-+
- // complete. Psiphon clients receive a server->broker packet in the Psiphon
- // server handshake response and exchange additional packets in a
- // post-handshake Psiphon server request.
-@@ -262,6 +322,11 @@ func (conn *ClientConn) RelayPacket(
- 	// tunnel, resuming its broker session and relaying any further packets.
- 
- 	// Limitation: here, this mutex only ensures that this ClientConn doesn't
-+		config.Logger.WithTraceFields(common.LogFields{
-+			"attempt": attempt + 1,
-+			"error":   err.Error(),
-+		}).Info("inproxy-dial: attempt failed (no retry)")
-+
- 	// make concurrent ClientRelayedPacket requests. The client must still
- 	// ensure that the packets are delivered in the correct relay sequence.
- 	conn.relayMutex.Lock()
-@@ -283,6 +348,14 @@ func (conn *ClientConn) RelayPacket(
- 	return relayResponse.PacketToServer, nil
- }
- 
-+// GetRemoteProxyIP returns the IP address of the remote proxy.
-+func (conn *ClientConn) GetRemoteProxyIP() net.IP {
-+	if conn.webRTCConn != nil {
-+		return conn.webRTCConn.GetRemoteProxyIP()
-+	}
-+	return nil
-+}
-+
- type clientWebRTCDialResult struct {
- 	conn         *webRTCConn
- 	connectionID ID
-@@ -382,6 +455,11 @@ func dialClientWebRTCConn(
- 			// DTLS handshake. New proxies ignore this field and select
- 			// their own fingerprint via selectDTLSFingerprint.
- 			DoDTLSRandomization: true,
-+		duration := time.Since(startTime)
-+		config.Logger.WithTraceFields(common.LogFields{
-+			"duration": duration.String(),
-+			"error":    err.Error(),
-+		}).Info("inproxy-dial: ICE gathering FAILED")
- 
- 			UseMediaStreams:              useMediaStreams,
- 			TrafficShapingParameters:     trafficShapingParameters,
-@@ -406,6 +484,10 @@ func dialClientWebRTCConn(
- 
- 	if offerResponse.MustUpgrade {
- 
-+		config.Logger.WithTraceFields(common.LogFields{
-+			"duration": duration.String(),
-+		}).Info("inproxy-dial: broker offer MUST_UPGRADE")
-+
- 		if config.MustUpgrade != nil {
- 			config.MustUpgrade()
- 		}
-diff --git a/psiphon/common/inproxy/inproxy_disabled.go b/psiphon/common/inproxy/inproxy_disabled.go
-index 3c6b6b6..c4d5c48 100644
---- a/psiphon/common/inproxy/inproxy_disabled.go
-+++ b/psiphon/common/inproxy/inproxy_disabled.go
-@@ -121,6 +121,10 @@ func (conn *webRTCConn) GetMetrics() common.LogFields {
- 	return nil
- }
- 
-+func (conn *webRTCConn) GetRemoteProxyIP() net.IP {
-+	return nil
-+}
-+
- func GetQUICMaxPacketSizeAdjustment() int {
- 	return 0
- }
-diff --git a/psiphon/common/inproxy/webrtc.go b/psiphon/common/inproxy/webrtc.go
-index f147bed..3df3703 100644
---- a/psiphon/common/inproxy/webrtc.go
-+++ b/psiphon/common/inproxy/webrtc.go
-@@ -101,6 +101,7 @@ type webRTCConn struct {
- 	receiveMediaTrackOpenedSignal chan struct{}
- 	mediaTrackReliabilityLayer    *reliableConn
- 	iceCandidatePairMetrics       common.LogFields
-+	remoteProxyIP                 net.IP
- 
- 	readMutex               sync.Mutex
- 	readBuffer              []byte
-@@ -1357,6 +1358,7 @@ func (conn *webRTCConn) recordSelectedICECandidateStats() error {
- 		conn.iceCandidatePairMetrics["inproxy_webrtc_remote_ice_candidate_type"] =
- 			logCandidateType(remoteCandidateStats.CandidateType)
- 		remoteIP := net.ParseIP(remoteCandidateStats.IP)
-+		conn.remoteProxyIP = remoteIP
- 		isIPv6 = "0"
- 		if remoteIP != nil && remoteIP.To4() == nil {
- 			isIPv6 = "1"
-@@ -1528,6 +1530,14 @@ func (conn *webRTCConn) RemoteAddr() net.Addr {
- 	return nil
- }
- 
-+// GetRemoteProxyIP returns the remote proxy's IP address extracted from the
-+// selected ICE candidate pair after the connection is established.
-+func (conn *webRTCConn) GetRemoteProxyIP() net.IP {
-+	conn.mutex.Lock()
-+	defer conn.mutex.Unlock()
-+	return conn.remoteProxyIP
-+}
-+
- func (conn *webRTCConn) SetDeadline(t time.Time) error {
- 	conn.mutex.Lock()
- 	defer conn.mutex.Unlock()
 diff --git a/psiphon/common/parameters/frontingSpec.go b/psiphon/common/parameters/frontingSpec.go
 index 577fc61..a2096a0 100755
 --- a/psiphon/common/parameters/frontingSpec.go
@@ -4443,7 +4233,7 @@ index c18c7fe..7bfc2e5 100644
  		hash.Write([]byte("LightProxyCustomHostNameRegexes"))
  		for _, regex := range config.LightProxyCustomHostNameRegexes {
 diff --git a/psiphon/controller.go b/psiphon/controller.go
-index 732d075..9ab1f2f 100644
+index 732d075..48686b4 100644
 --- a/psiphon/controller.go
 +++ b/psiphon/controller.go
 @@ -79,6 +79,7 @@ type Controller struct {
@@ -4502,29 +4292,11 @@ index 732d075..9ab1f2f 100644
  			if !discardTunnel {
  
  				if isLastTunnel {
-@@ -1553,6 +1574,38 @@ loop:
+@@ -1553,6 +1574,20 @@ loop:
  
  			NoticeConnectedServerRegion(connectedTunnel.dialParams.ServerEntry.Region)
  
-+			// Emit notice for Conduit proxy country when using inproxy protocols
-+			if protocol.TunnelProtocolUsesInproxy(connectedTunnel.dialParams.TunnelProtocol) {
-+				if conn := connectedTunnel.dialParams.inproxyConn.Load(); conn != nil {
-+					if clientConn, ok := conn.(*inproxy.ClientConn); ok && clientConn != nil {
-+						proxyIP := clientConn.GetRemoteProxyIP()
-+						if proxyIP != nil {
-+							country := ""
-+							if IsGeoIPAvailable() {
-+								country = LookupIPCountry(proxyIP)
-+							}
-+							if country != "" {
-+								NoticeInfo("tunnel connected via Conduit relay (protocol: %s, country: %s)", connectedTunnel.dialParams.TunnelProtocol, country)
-+							} else {
-+								NoticeInfo("tunnel connected via Conduit relay (protocol: %s)", connectedTunnel.dialParams.TunnelProtocol)
-+							}
-+						}
-+					}
-+				}
-+			} else {
++
 +				// Emit notice for non-Conduit protocols
 +				NoticeInfo("tunnel connected (protocol: %s)", connectedTunnel.dialParams.TunnelProtocol)
 +			}
@@ -4541,7 +4313,7 @@ index 732d075..9ab1f2f 100644
  			if isFirstTunnel {
  
  				// Signal a connected request on each 1st tunnel establishment. For
-@@ -2269,6 +2322,12 @@ func (p *protocolSelectionConstraints) hasInitialProtocols() bool {
+@@ -2269,6 +2304,12 @@ func (p *protocolSelectionConstraints) hasInitialProtocols() bool {
  	return len(p.initialLimitTunnelProtocols) > 0 && p.initialLimitTunnelProtocolsCandidateCount > 0
  }
  
@@ -4554,7 +4326,7 @@ index 732d075..9ab1f2f 100644
  func (p *protocolSelectionConstraints) isInitialCandidate(
  	excludeIntensive bool,
  	serverEntry *protocol.ServerEntry) bool {
-@@ -2276,7 +2335,7 @@ func (p *protocolSelectionConstraints) isInitialCandidate(
+@@ -2276,7 +2317,7 @@ func (p *protocolSelectionConstraints) isInitialCandidate(
  	return serverEntry.SupportsSSHAPIRequests() &&
  		p.hasInitialProtocols() &&
  		len(serverEntry.GetSupportedProtocols(
@@ -4563,7 +4335,7 @@ index 732d075..9ab1f2f 100644
  			p.config.TunnelDialsUseUpstreamProxy(),
  			p.initialLimitTunnelProtocols,
  			p.limitTunnelDialPortNumbers,
-@@ -2290,7 +2349,7 @@ func (p *protocolSelectionConstraints) isCandidate(
+@@ -2290,7 +2331,7 @@ func (p *protocolSelectionConstraints) isCandidate(
  
  	return serverEntry.SupportsSSHAPIRequests() &&
  		len(serverEntry.GetSupportedProtocols(
@@ -4572,7 +4344,7 @@ index 732d075..9ab1f2f 100644
  			p.config.TunnelDialsUseUpstreamProxy(),
  			p.limitTunnelProtocols,
  			p.limitTunnelDialPortNumbers,
-@@ -2400,7 +2459,7 @@ func (p *protocolSelectionConstraints) supportedProtocols(
+@@ -2400,7 +2441,7 @@ func (p *protocolSelectionConstraints) supportedProtocols(
  	serverEntry *protocol.ServerEntry) protocol.TunnelProtocols {
  
  	return serverEntry.GetSupportedProtocols(
@@ -4581,7 +4353,7 @@ index 732d075..9ab1f2f 100644
  		p.config.TunnelDialsUseUpstreamProxy(),
  		p.getLimitTunnelProtocols(connectTunnelCount),
  		p.limitTunnelDialPortNumbers,
-@@ -2597,6 +2656,19 @@ type candidateServerEntry struct {
+@@ -2597,6 +2638,19 @@ type candidateServerEntry struct {
  	isDeferred                 bool
  	isServerAffinityCandidate  bool
  	adjustedEstablishStartTime time.Time
@@ -4601,7 +4373,7 @@ index 732d075..9ab1f2f 100644
  }
  
  // startEstablishing creates a pool of worker goroutines which will
-@@ -2621,12 +2693,14 @@ func (controller *Controller) startEstablishing() {
+@@ -2621,12 +2675,14 @@ func (controller *Controller) startEstablishing() {
  
  	controller.concurrentEstablishTunnelsMutex.Lock()
  	controller.establishConnectTunnelCount = 0
@@ -4616,7 +4388,7 @@ index 732d075..9ab1f2f 100644
  
  	DoGarbageCollection()
  	emitMemoryMetrics()
-@@ -2860,6 +2934,15 @@ func (controller *Controller) launchEstablishing() {
+@@ -2860,6 +2916,15 @@ func (controller *Controller) launchEstablishing() {
  
  	workerPoolSize := controller.getConnectionWorkerPoolSize(p)
  
@@ -4632,7 +4404,7 @@ index 732d075..9ab1f2f 100644
  	// TunnelPoolSize may be set by tactics, subject to local constraints. A pool
  	// size of one is forced in packet tunnel mode or when using a
  	// TargetServerEntry. The tunnel pool size is reduced when there are
-@@ -2979,6 +3062,18 @@ func (controller *Controller) getConnectionWorkerPoolSize(
+@@ -2979,6 +3044,18 @@ func (controller *Controller) getConnectionWorkerPoolSize(
  		workerPoolSize = controller.config.ConnectionWorkerPoolMaxSize
  	}
  
@@ -4651,7 +4423,7 @@ index 732d075..9ab1f2f 100644
  	// When TargetServerEntry is used, override any worker pool size config or
  	// tactic parameter and use a pool size of 1. The typical use case for
  	// TargetServerEntry is to test a specific server with a single connection
-@@ -3130,6 +3225,7 @@ func (controller *Controller) stopEstablishing() {
+@@ -3130,6 +3207,7 @@ func (controller *Controller) stopEstablishing() {
  	peakConcurrent := controller.peakConcurrentEstablishTunnels
  	peakConcurrentIntensive := controller.peakConcurrentIntensiveEstablishTunnels
  	controller.establishConnectTunnelCount = 0
@@ -4659,7 +4431,7 @@ index 732d075..9ab1f2f 100644
  	controller.concurrentEstablishTunnels = 0
  	controller.concurrentIntensiveEstablishTunnels = 0
  	controller.peakConcurrentEstablishTunnels = 0
-@@ -3163,6 +3259,7 @@ func (controller *Controller) resetServerEntryIterationMetrics() {
+@@ -3163,6 +3241,7 @@ func (controller *Controller) resetServerEntryIterationMetrics() {
  
  	controller.serverEntryIterationUniqueCandidates = hyperloglog.New()
  	controller.serverEntryIterationFirstFrontedMeekCandidateNumber = -1
@@ -4667,7 +4439,7 @@ index 732d075..9ab1f2f 100644
  	controller.serverEntryIterationMovedToFrontCount = 0
  }
  
-@@ -3345,6 +3442,12 @@ loop:
+@@ -3345,6 +3424,12 @@ loop:
  
  			candidateServerEntryCount += 1
  
@@ -4680,7 +4452,7 @@ index 732d075..9ab1f2f 100644
  			// adjustedEstablishStartTime is establishStartTime shifted
  			// to exclude time spent waiting for network connectivity.
  			adjustedEstablishStartTime := controller.establishStartTime.Add(
-@@ -3366,13 +3469,55 @@ loop:
+@@ -3366,13 +3451,55 @@ loop:
  			// closes the serverAffinityDoneBroadcast channel.
  			isServerAffinityCandidate = false
  
@@ -4743,7 +4515,7 @@ index 732d075..9ab1f2f 100644
  			}
  
  			if time.Since(roundStartTime)-roundNetworkWaitDuration > workTime {
-@@ -3560,6 +3705,12 @@ loop:
+@@ -3560,6 +3687,12 @@ loop:
  			break loop
  		}
  
@@ -4756,7 +4528,7 @@ index 732d075..9ab1f2f 100644
  		// There may already be a tunnel to this candidate. If so, skip it.
  		if controller.isActiveTunnelServerEntry(candidateServerEntry.serverEntry) {
  			continue
-@@ -3861,6 +4012,12 @@ loop:
+@@ -3861,6 +3994,12 @@ loop:
  			isPrioritized bool,
  			prioritizeTunnelProtocol string) (string, bool) {
  
@@ -4769,7 +4541,7 @@ index 732d075..9ab1f2f 100644
  			preferInproxy := inproxyForceSelection || prng.FlipWeightedCoin(inproxyPreferProbability)
  
  			selectedProtocol, rateLimitDelay, ok := controller.protocolSelectionConstraints.selectProtocol(
-@@ -3919,7 +4076,8 @@ loop:
+@@ -3919,7 +4058,8 @@ loop:
  			controller.inproxyClientBrokerClientManager,
  			controller.inproxyNATStateManager,
  			false,
@@ -4779,7 +4551,7 @@ index 732d075..9ab1f2f 100644
  		if dialParams == nil || err != nil {
  
  			if concurrentEstablishTunnelsMutexLocked {
-@@ -3955,6 +4113,17 @@ loop:
+@@ -3955,6 +4095,17 @@ loop:
  			continue
  		}
  
@@ -4797,7 +4569,7 @@ index 732d075..9ab1f2f 100644
  		// Increment establishConnectTunnelCount only after selectProtocol has
  		// succeeded to ensure InitialLimitTunnelProtocolsCandidateCount
  		// candidates use InitialLimitTunnelProtocols.
-@@ -3973,6 +4142,10 @@ loop:
+@@ -3973,6 +4124,10 @@ loop:
  			controller.serverEntryIterator.UseDeferred()
  		}
  
@@ -4808,7 +4580,7 @@ index 732d075..9ab1f2f 100644
  		isIntensive := protocol.TunnelProtocolIsResourceIntensive(dialParams.TunnelProtocol)
  
  		if isIntensive {
-@@ -4022,6 +4195,23 @@ loop:
+@@ -4022,6 +4177,23 @@ loop:
  			common.SleepWithContext(controller.establishCtx, dialRateLimitDelay)
  		}
  
@@ -4832,7 +4604,7 @@ index 732d075..9ab1f2f 100644
  		// Now that this candidate will be dialed, update the server entry
  		// iteration metrics to reflect this dial. This call also populates
  		// dialParams with a snapshot of the current iteration metrics.
-@@ -4061,7 +4251,6 @@ loop:
+@@ -4061,7 +4233,6 @@ loop:
  		DoGarbageCollection()
  
  		if err != nil {
@@ -4840,16 +4612,16 @@ index 732d075..9ab1f2f 100644
  			// Unblock other candidates immediately when server affinity
  			// candidate fails.
  			if candidateServerEntry.isServerAffinityCandidate {
-@@ -4074,6 +4263,8 @@ loop:
- 				break loop
- 			}
- 
+@@ -4083,6 +4254,8 @@ loop:
+ 					brokerDialParams.brokerClientID,
+ 					errors.Trace(err))
+ 			} else {
 +			recordFrontedMeekCDNScanResult(dialParams, false)
 +
- 			// The in-proxy broker client ID is logged here rather than added
- 			// to the error, as the error is also sent to the server in the
- 			// failed tunnel stat.
-@@ -4091,6 +4282,11 @@ loop:
+ 				NoticeInfo("failed to connect to %s: %v",
+ 					candidateServerEntry.serverEntry.GetDiagnosticID(),
+ 					errors.Trace(err))
+@@ -4091,6 +4264,11 @@ loop:
  			continue
  		}
  
@@ -8583,98 +8355,6 @@ index 7fe8f63..582daf5 100644
  func (proxy *SocksProxy) serve() {
  	defer proxy.listener.Close()
  	defer proxy.serveWaitGroup.Done()
-diff --git a/psiphon/tunnel.go b/psiphon/tunnel.go
-index 6f2e2fe..b7eb024 100644
---- a/psiphon/tunnel.go
-+++ b/psiphon/tunnel.go
-@@ -1769,6 +1769,8 @@ func dialInproxy(
- 		RemoteAddrOverride:           remoteAddrOverride,
- 		PackedDestinationServerEntry: dialParams.inproxyPackedSignedServerEntry,
- 		MustUpgrade:                  config.OnInproxyMustUpgrade,
-+		RejectProxyIP:                makeRejectProxyIPCallback(config),
-+		OnProxyConnected:             makeOnProxyConnectedCallback(config),
- 	}
- 
- 	conn, err := inproxy.DialClient(ctx, clientConfig)
-@@ -1814,6 +1816,78 @@ func (conn *inproxyBrokerOwnedConn) Close() error {
- 	return err
- }
- 
-+// makeRejectProxyIPCallback creates a callback function that checks if a proxy
-+// IP address should be rejected based on:
-+// 1. InproxyRejectProxyCountryCodes - country codes using GeoIP lookup (requires GeoIPDatabasePath)
-+// 2. InproxyRejectProxyCIDRs - explicit CIDR ranges
-+//
-+// Returns nil if neither are configured.
-+func makeRejectProxyIPCallback(config *Config) func(net.IP) bool {
-+	hasCountryCodes := len(config.InproxyRejectProxyCountryCodes) > 0 && IsGeoIPAvailable()
-+	hasCIDRs := len(config.InproxyRejectProxyCIDRs) > 0
-+
-+	if !hasCountryCodes && !hasCIDRs {
-+		return nil
-+	}
-+
-+	// Build country code lookup set for O(1) lookups
-+	var rejectCountries map[string]bool
-+	if hasCountryCodes {
-+		rejectCountries = make(map[string]bool)
-+		for _, code := range config.InproxyRejectProxyCountryCodes {
-+			rejectCountries[code] = true
-+		}
-+		NoticeInfo("configured to reject in-proxy proxies from countries: %v", config.InproxyRejectProxyCountryCodes)
-+	}
-+
-+	// Build CIDR subnet lookup
-+	var rejectSubnets common.SubnetLookup
-+	if hasCIDRs {
-+		var err error
-+		rejectSubnets, err = common.NewSubnetLookup(config.InproxyRejectProxyCIDRs)
-+		if err != nil {
-+			NoticeWarning("failed to create reject proxy subnet lookup: %v", err)
-+			rejectSubnets = nil
-+		}
-+	}
-+
-+	return func(proxyIP net.IP) bool {
-+		// Check country code first (if available)
-+		if rejectCountries != nil {
-+			country := LookupIPCountry(proxyIP)
-+			if country != "" && rejectCountries[country] {
-+				NoticeWarning("rejecting in-proxy from country %s (IP: %s)", country, proxyIP.String())
-+				return true
-+			}
-+		}
-+
-+		// Check CIDR ranges
-+		if rejectSubnets != nil && rejectSubnets.ContainsIPAddress(proxyIP) {
-+			NoticeWarning("rejecting in-proxy from excluded CIDR range (IP: %s)", proxyIP.String())
-+			return true
-+		}
-+
-+		return false
-+	}
-+}
-+
-+// makeOnProxyConnectedCallback creates a callback function that logs when
-+// a Conduit proxy connection is successfully established. It logs the proxy's
-+// IP address and country (if GeoIP is available).
-+func makeOnProxyConnectedCallback(config *Config) func(net.IP) {
-+	return func(proxyIP net.IP) {
-+		country := ""
-+		if IsGeoIPAvailable() {
-+			country = LookupIPCountry(proxyIP)
-+		}
-+		if country != "" {
-+			NoticeInfo("trying Conduit relay (country: %s)", country)
-+		} else {
-+			NoticeInfo("trying Conduit relay")
-+		}
-+	}
-+}
-+
- // Fields are exported for JSON encoding in NoticeLivenessTest.
- type livenessTestMetrics struct {
- 	Duration                string
 diff --git a/psiphon/utils.go b/psiphon/utils.go
 index f934fbf..ff3275a 100755
 --- a/psiphon/utils.go

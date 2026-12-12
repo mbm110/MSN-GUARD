@@ -28,6 +28,31 @@ object HevEngine : TunEngine {
 
     @Volatile private var lastConfigPath: String? = null
 
+    /**
+     * Chain-path tuning. Set by the service for a chained Psiphon session only,
+     * and cleared on every teardown, so no other transport inherits it.
+     *
+     * Why the chained path wants different values: its upstream is a TCP-only
+     * SOCKS listener reached through a WARP leg, and the upload direction is the
+     * one that stalls — small writes queue behind a task stack and a TCP buffer
+     * sized for the direct case. The three values below were specified by the
+     * owner; they are not measured here and are not applied outside this path.
+     */
+    @Volatile var chainTuning: Boolean = false
+
+    /** 256 KiB — the task stack for the chained path. */
+    private const val CHAIN_TASK_STACK_SIZE = 262144
+
+    /** 256 KiB — the lwIP TCP send/receive buffer for the chained path. */
+    private const val CHAIN_TCP_BUFFER_SIZE = 262144
+
+    /** 32000 — mapdns cache entries for the chained path. */
+    private const val CHAIN_MAPDNS_CACHE_SIZE = 32000
+
+    /** The values everything except the chained path keeps using. */
+    private const val DEFAULT_TASK_STACK_SIZE = 81920
+    private const val DEFAULT_MAPDNS_CACHE_SIZE = 10000
+
     // Raw fd detached from the dup and handed to libhev (see start()).
     // detachFd() strips ownership from ParcelFileDescriptor, so we must close
     // it ourselves — same fix as ZeptunEngine.ownedFd (37e2ae8).
@@ -98,8 +123,16 @@ object HevEngine : TunEngine {
             // No fwmark: upstream sockets are already protect()ed by the
             // VpnService or by Zeptun's protect path. Hev's set_sock_mark
             // would only matter with a real mark value.
+            // tcp-buffer-size is a real libhev key (hev_config_get_misc_tcp_buffer_size),
+            // and it is written only on the chained path: on the direct path the
+            // default is left alone so nothing else changes behaviour.
             appendLine("misc:")
-            appendLine("  task-stack-size: 81920")
+            if (chainTuning) {
+                appendLine("  tcp-buffer-size: $CHAIN_TCP_BUFFER_SIZE")
+                appendLine("  task-stack-size: $CHAIN_TASK_STACK_SIZE")
+            } else {
+                appendLine("  task-stack-size: $DEFAULT_TASK_STACK_SIZE")
+            }
             appendLine("  connect-timeout: 5000")
             appendLine("  read-write-timeout: 60000")
             appendLine("  log-file: stderr")
@@ -109,7 +142,7 @@ object HevEngine : TunEngine {
             appendLine("  port: 53")
             appendLine("  network: 100.64.0.0")
             appendLine("  netmask: 255.192.0.0")
-            appendLine("  cache-size: 10000")
+            appendLine("  cache-size: ${if (chainTuning) CHAIN_MAPDNS_CACHE_SIZE else DEFAULT_MAPDNS_CACHE_SIZE}")
         }
         try {
             cfgFile.writeText(yaml)
@@ -124,7 +157,12 @@ object HevEngine : TunEngine {
                 // We now own the process-wide native thread; the lease tells
                 // the FOXY engine (and us in stop()) who may stop it.
                 HevNativeLease.claim(HevNativeLease.SHARED)
-                ConnectionLog.record("Hev started → SOCKS 127.0.0.1:$socksPort mtu=$mtu")
+                ConnectionLog.record(
+                    "Hev started → SOCKS 127.0.0.1:$socksPort mtu=$mtu" +
+                        if (chainTuning) {
+                            " (chain profile: task-stack $CHAIN_TASK_STACK_SIZE, tcp-buffer $CHAIN_TCP_BUFFER_SIZE, mapdns cache $CHAIN_MAPDNS_CACHE_SIZE)"
+                        } else ""
+                )
             } else {
                 ConnectionLog.record("Hev start returned false (check logcat hev)")
                 // libhev may still hold the fd on a failed start — but ours is

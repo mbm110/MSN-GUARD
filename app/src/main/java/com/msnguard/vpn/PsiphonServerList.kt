@@ -1,0 +1,144 @@
+package com.msnguard.vpn
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Keeps the server list from going stale by having the core fetch Psiphon's own
+ * signed list, with everything around that fetch handled here: where it lands,
+ * what is reported about it, and what happens when it fails.
+ *
+ * ## Who verifies what, and why this split
+ *
+ * The list is signed, and the signature is checked against the key already set in
+ * the tunnel config ([MsnGuardVpnService]'s `RemoteServerListSignaturePublicKey`).
+ * That check is left to the core on purpose: it is the only component that knows
+ * the exact signed-file layout, and re-implementing that parser here to "verify"
+ * it a second time would be a second implementation of a security check — one
+ * more place to get it wrong, with no gain.
+ *
+ * So the split is:
+ *   - the core fetches, verifies, merges and de-duplicates;
+ *   - this object decides *where* the verified copy is written, reports what is
+ *     actually in it, and proves the session still works when the fetch fails.
+ *
+ * ## Never in the way
+ *
+ * The fetch is the core's background work: it starts after the tunnel is up,
+ * never blocks the connect, and a failure leaves the previous verified file —
+ * and behind that, the entries compiled into the core — in place. Nothing here
+ * runs on the connect path.
+ *
+ * ## The URL
+ *
+ * [CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URLS] is empty in this tree. The
+ * official signed-list URL is not in this repository, and a guessed URL would
+ * fail silently forever — a request to a host that is not the publisher proves
+ * nothing and updates nothing. With the list empty the feature is off and the
+ * compiled-in entries are the whole list, which is the behaviour every release so
+ * far has shipped.
+ */
+object PsiphonServerList {
+    private const val TAG = "ServerList"
+
+    /**
+     * Where the core writes the verified list. Kept next to the other Psiphon
+     * state under filesDir so a backup/restore of app data carries it too.
+     */
+    fun downloadFile(ctx: Context): File = File(ctx.filesDir, "psiphon_remote_server_list")
+
+    /**
+     * Where a list downloaded by an older build may be sitting. The core migrates
+     * it once, so an upgrade does not throw away a verified list and refetch it.
+     */
+    fun legacyFile(ctx: Context): File = File(ctx.filesDir, "remote_server_list")
+
+    fun isConfigured(): Boolean = CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URLS.isNotEmpty()
+
+    /**
+     * What is on disk right now, in one line, or null when there is nothing.
+     *
+     * Entry count, unique addresses and duplicate count are computed from the
+     * file itself rather than tracked as counters: a counter can drift from the
+     * file after a crash, and the point of this line is to be checkable.
+     */
+    fun describe(ctx: Context): String? {
+        val file = downloadFile(ctx)
+        if (!file.isFile || file.length() == 0L) return null
+        return try {
+            val text = file.readText()
+            val entries = parseEntries(text)
+            if (entries.isEmpty()) {
+                "file present but no entries parsed (${file.length()} bytes)"
+            } else {
+                val ips = entries.mapNotNull { it.optString("ipAddress", "").ifEmpty { null } }
+                val unique = ips.toSet().size
+                "entries ${entries.size}, unique addresses $unique, duplicates ${ips.size - unique}, " +
+                    "last updated ${java.util.Date(file.lastModified())}"
+            }
+        } catch (e: Exception) {
+            "unreadable: ${e.message}"
+        }
+    }
+
+    /**
+     * One line at connect time, from the file, never from the network.
+     *
+     * Deliberately cheap: this runs on the connect path and must not add a
+     * request, a lock or a wait there.
+     */
+    fun logAtConnect(ctx: Context) {
+        if (!isConfigured()) {
+            ConnectionLog.record(
+                "$TAG: remote list off (no official URL configured) — the compiled-in entries are the list"
+            )
+            return
+        }
+        val state = describe(ctx)
+        ConnectionLog.record(
+            if (state == null) {
+                "$TAG: no verified list on disk yet — compiled-in entries in use until the first fetch"
+            } else {
+                "$TAG: verified list on disk — $state"
+            }
+        )
+    }
+
+    /** The core reports its own fetch failures; this names the file it left alone. */
+    fun logFetchFailure(ctx: Context) {
+        val kept = if (downloadFile(ctx).isFile) "previous verified list kept" else "compiled-in entries still in use"
+        ConnectionLog.record("$TAG: fetch failed — $kept")
+    }
+
+    /**
+     * Entries out of a signed list file.
+     *
+     * The signed file wraps the list; the wrapper's exact shape belongs to the
+     * core, so this tolerates both a bare array and an object holding the array
+     * under the usual key, and returns nothing rather than throwing when neither
+     * is found.
+     */
+    private fun parseEntries(text: String): List<JSONObject> {
+        val trimmed = text.trim()
+        return try {
+            when {
+                trimmed.startsWith("[") -> toObjects(JSONArray(trimmed))
+                trimmed.startsWith("{") -> {
+                    val obj = JSONObject(trimmed)
+                    val array = obj.optJSONArray("servers")
+                        ?: obj.optJSONArray("serverList")
+                        ?: obj.optJSONArray("data")
+                    if (array != null) toObjects(array) else emptyList()
+                }
+                else -> emptyList()
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun toObjects(array: JSONArray): List<JSONObject> =
+        (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+}

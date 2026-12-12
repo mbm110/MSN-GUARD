@@ -634,6 +634,18 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
     @Volatile
     private var chainOuterCommitted = false
 
+    /**
+     * Clock for a chained session, in System.currentTimeMillis().
+     *
+     * 0 means "not reached". They exist so the session log can state the three
+     * figures a speed report needs — when the outer leg was ready, when the device
+     * tunnel came up, and how long the whole thing took — instead of a summary
+     * reconstructed after the fact from timestamps that never existed.
+     */
+    private var chainStartedAtMs = 0L
+    private var chainOuterReadyAtMs = 0L
+    private var chainConnectedAtMs = 0L
+
     // Evidence about how the tunnel was actually established, gathered from
     // Psiphon's own notices rather than inferred from which rung was active.
     private var activeTunnelProtocol = ""
@@ -1451,12 +1463,56 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         // Engine MTU = the TUN's MTU (currentTunMtu): the Psiphon onConnected
         // path has no local MTU variable in scope — plain and chained runs
         // land here — so it reads the connect-scoped field the builder wrote.
-        if (!TunEngineManager.start(this, tunFd, port, mtu = currentTunMtu, psiphon = true)) {
+        //
+        // Chained runs point the engine at [ChainSocksFront] instead of at
+        // Psiphon's listener. The front exists to answer UDP ASSOCIATE at once:
+        // the engine sends one per UDP flow, Psiphon's listener is CONNECT-only,
+        // and every rejection cost the app a silent timeout before it fell back
+        // to TCP. CONNECT is relayed verbatim, so the data path is unchanged.
+        val enginePort = if (chainMode) {
+            if (!ChainSocksFront.start(ChainSocksFront.LISTEN_PORT, port)) {
+                // Not fatal: without the front the session behaves exactly as it
+                // did before this change, which is worse but still a session.
+                ConnectionLog.record("Chain: SOCKS front unavailable — engine talks to Psiphon directly")
+                port
+            } else {
+                ChainSocksFront.LISTEN_PORT
+            }
+        } else {
+            port
+        }
+        // Chain-only engine tuning: set immediately before the start so nothing
+        // else can read it, and it is cleared in stopTunnel.
+        HevEngine.chainTuning = chainMode
+        if (!TunEngineManager.start(this, tunFd, enginePort, mtu = currentTunMtu, psiphon = true)) {
             failAndStop(Strings.t("Could not start whole-device routing"))
             return
         }
         psiphonVpnActivated = true
         ConnectionLog.record("Whole-device routing active via tun2socks → $socksProxy")
+
+        // Work 6: the timing landmarks of a chained session, in one place.
+        //
+        // Written after routing is up so the figure is the real total from the
+        // user's tap to a working device tunnel, not an estimate. The winning
+        // protocol arrives in Psiphon's ActiveTunnel notice a moment later and is
+        // reported by the attribution path; this line is the clock.
+        if (chainMode) {
+            val now = System.currentTimeMillis()
+            val sinceStart = if (chainStartedAtMs > 0) now - chainStartedAtMs else -1
+            val sinceOuter = if (chainOuterReadyAtMs > 0) now - chainOuterReadyAtMs else -1
+            chainConnectedAtMs = now
+            ConnectionLog.record(
+                "Chain timings: outer leg ready at +${if (chainOuterReadyAtMs > 0 && chainStartedAtMs > 0) chainOuterReadyAtMs - chainStartedAtMs else -1} ms, " +
+                    "device tunnel up at +$sinceStart ms (${if (sinceOuter >= 0) "$sinceOuter ms after the outer leg" else "outer leg time unknown"})"
+            )
+        }
+
+        // Warm the exit's resolver for the names that are about to be asked for.
+        // Started only now, never before: the tunnel is already reported connected
+        // and this runs on its own thread, so it cannot delay the connection and
+        // cannot sit in front of the user's first request.
+        if (chainMode) ExitWarmup.start(port)
         connected.set(true)
         // Replace the placeholder "Connecting..." notification immediately. It used
         // to be overwritten by the first traffic sample from the Rust core; with
@@ -1783,6 +1839,18 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             put("ClientVersion", "1")
             put("TunnelProtocol", "")
             put("RemoteServerListURL", "")
+            // Work 2: the list stops being only the compiled-in set.
+            //
+            // The core fetches, verifies against the key set below, merges and
+            // de-duplicates; this only says where the verified copy is stored and
+            // migrates a list an older build downloaded. Keyed off an empty URL
+            // list the block writes nothing at all, so an unconfigured build is
+            // byte-for-byte the config it sent before.
+            if (PsiphonServerList.isConfigured()) {
+                put("RemoteServerListURLs", org.json.JSONArray(CoreConfig.PSIPHON_REMOTE_SERVER_LIST_URLS))
+                put("RemoteServerListDownloadFilename", PsiphonServerList.downloadFile(this).absolutePath)
+                put("MigrateRemoteServerListDownloadFilename", PsiphonServerList.legacyFile(this).absolutePath)
+            }
             put("LocalSocksProxyPort", socksPort)
             // --- LAN sharing, opt-in ---
             //
@@ -1995,6 +2063,9 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             // Stamped so this controller's callbacks can be told from an older
             // controller's. See [psiphonGeneration].
             psiphonGeneration = sessionGeneration
+            // One cheap line about the server list, read from disk, before the
+            // tunnel comes up — the next check is then a diff, not a guess.
+            PsiphonServerList.logAtConnect(this)
             psiphonConfigJson = buildPsiphonConfig()
 
             // Load hex-encoded server entries from assets
@@ -2944,6 +3015,12 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
      */
     private fun startChainTunnel() {
         chainMode = true
+        // Start of the clock the session log reports against. Set here, at the
+        // entry point, so the figure includes the outer-leg search the user
+        // actually waited through.
+        chainStartedAtMs = System.currentTimeMillis()
+        chainOuterReadyAtMs = 0L
+        chainConnectedAtMs = 0L
         chainOuterCommitted = false
         // FALSE in SOCKS mode, and this single line is the difference between the
         // two shapes of a chained run:
@@ -3025,7 +3102,11 @@ ConnectionLog.record("MTU: $psiphonChainMtu for ${chainMethod.title} (chain)")
                         "$pinned could not carry Psiphon; try Auto in settings"
                     }
                 )
-                ConnectionLog.record("Chain: outer leg ready — starting Psiphon through it")
+                chainOuterReadyAtMs = System.currentTimeMillis()
+                ConnectionLog.record(
+                    "Chain: outer leg ready — starting Psiphon through it" +
+                        if (chainStartedAtMs > 0) " (+${chainOuterReadyAtMs - chainStartedAtMs} ms)" else ""
+                )
 
                 // --- Inner leg: Psiphon, dialling out through the outer SOCKS ---
                 //
@@ -6756,6 +6837,24 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
 
     private fun stopTunnel(notify: Boolean = true, teardownService: Boolean = true) {
         stopRequested.set(true)
+        // Work 6: one line per chained session with the facts a speed report needs
+        // — what carried it, which country it exited from, how long the warm-up
+        // took, and what actually crossed the tunnel. Written here, before any
+        // state is cleared, because everything it names is about to be reset.
+        if (chainMode) {
+            val elapsed = if (chainConnectedAtMs > 0) System.currentTimeMillis() - chainConnectedAtMs else -1
+            val warm = if (ExitWarmup.lastAttempted > 0) {
+                "${ExitWarmup.lastResolved}/${ExitWarmup.lastAttempted} names in ${ExitWarmup.lastDurationMs} ms"
+            } else {
+                "not run"
+            }
+            ConnectionLog.record(
+                "Chain session: protocol=${activeTunnelProtocol.ifEmpty { "unknown" }}, " +
+                    "tunnel up for ${if (elapsed >= 0) "${elapsed / 1000}s" else "unknown"}, " +
+                    "warm-up $warm, " +
+                    "upload ${currentTx / 1024} KB / download ${currentRx / 1024} KB"
+            )
+        }
         val stoppingLantern = currentProtocol.contains("LANTERN")
         if (stoppingLantern) LanternEngine.cancelConnect()
         // The watchdog must go first: it is what turns a teardown into a
@@ -6788,6 +6887,13 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // Order matters: stop routing first so no more packets enter a tunnel
         // that is being torn down, then stop Psiphon itself.
         SmartDnsFront.stop()
+        // The chained Psiphon path's SOCKS front is ours alone, so it comes down
+        // on every teardown path — left listening it would hold 1828 and make the
+        // next chained session fail to bind.
+        ChainSocksFront.stop()
+        // The engine profile is per-session: leaving it set would hand the chained
+        // tuning to whatever transport runs next on this same Hev engine.
+        HevEngine.chainTuning = false
         if (stoppingLantern) {
             // Keep the complete Lantern TUN/Hev/sidecar teardown atomic with
             // respect to a worker that may still be establishing the TUN.

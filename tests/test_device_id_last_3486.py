@@ -75,8 +75,8 @@ class Item2TheRowIsUnchanged(unittest.TestCase):
 class Item2TheVersionMovedOn(unittest.TestCase):
     def test_the_build_is_3486(self):
         gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-        self.assertIn("versionCode = 603", gradle)
-        self.assertIn('versionName = "3.5.1"', gradle)
+        self.assertIn("versionCode = 604", gradle)
+        self.assertIn('versionName = "3.5.2"', gradle)
 
 if __name__ == "__main__":
     unittest.main()

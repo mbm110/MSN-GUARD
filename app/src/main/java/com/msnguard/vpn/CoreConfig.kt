@@ -17,6 +17,20 @@ object CoreConfig {
     const val SOCKS_PORT = 1819
 
     /**
+     * Official signed server-list URLs for the Psiphon core to fetch and verify.
+     *
+     * EMPTY ON PURPOSE. The publisher's list URL is not part of this repository,
+     * and a guessed one is worse than none: the request would go somewhere that
+     * is not the publisher, fail, and leave the list exactly as stale as before
+     * while looking configured. Empty means the feature is off and the entries
+     * compiled into the core are the whole list — the behaviour every release so
+     * far has shipped. Fill this in with the official URL(s) and the rest of the
+     * machinery (verified-at-the-core fetch, where the file lands, the reporting)
+     * takes over with no other change.
+     */
+    val PSIPHON_REMOTE_SERVER_LIST_URLS: List<String> = emptyList()
+
+    /**
      * Where the Rust core publishes its SOCKS5 listener in Psiphon-over-WARP mode.
      *
      * Must differ from [SOCKS_PORT]: in that mode both listeners exist at once —
