@@ -4233,7 +4233,7 @@ index c18c7fe..7bfc2e5 100644
  		hash.Write([]byte("LightProxyCustomHostNameRegexes"))
  		for _, regex := range config.LightProxyCustomHostNameRegexes {
 diff --git a/psiphon/controller.go b/psiphon/controller.go
-index 732d075..48686b4 100644
+index 732d075..2473ba6 100644
 --- a/psiphon/controller.go
 +++ b/psiphon/controller.go
 @@ -79,6 +79,7 @@ type Controller struct {
@@ -4292,15 +4292,10 @@ index 732d075..48686b4 100644
  			if !discardTunnel {
  
  				if isLastTunnel {
-@@ -1553,6 +1574,20 @@ loop:
+@@ -1553,6 +1574,15 @@ loop:
  
  			NoticeConnectedServerRegion(connectedTunnel.dialParams.ServerEntry.Region)
  
-+
-+				// Emit notice for non-Conduit protocols
-+				NoticeInfo("tunnel connected (protocol: %s)", connectedTunnel.dialParams.TunnelProtocol)
-+			}
-+			noticeFrontedMeekCDNScanConnected(connectedTunnel.dialParams)
 +
 +			// Emit beast mode stats when aggressive establishment is active.
 +			if controller.config.AggressiveEstablishment && beastModeAttempts > 0 {
@@ -4313,7 +4308,7 @@ index 732d075..48686b4 100644
  			if isFirstTunnel {
  
  				// Signal a connected request on each 1st tunnel establishment. For
-@@ -2269,6 +2304,12 @@ func (p *protocolSelectionConstraints) hasInitialProtocols() bool {
+@@ -2269,6 +2299,12 @@ func (p *protocolSelectionConstraints) hasInitialProtocols() bool {
  	return len(p.initialLimitTunnelProtocols) > 0 && p.initialLimitTunnelProtocolsCandidateCount > 0
  }
  
@@ -4326,7 +4321,7 @@ index 732d075..48686b4 100644
  func (p *protocolSelectionConstraints) isInitialCandidate(
  	excludeIntensive bool,
  	serverEntry *protocol.ServerEntry) bool {
-@@ -2276,7 +2317,7 @@ func (p *protocolSelectionConstraints) isInitialCandidate(
+@@ -2276,7 +2312,7 @@ func (p *protocolSelectionConstraints) isInitialCandidate(
  	return serverEntry.SupportsSSHAPIRequests() &&
  		p.hasInitialProtocols() &&
  		len(serverEntry.GetSupportedProtocols(
@@ -4335,7 +4330,7 @@ index 732d075..48686b4 100644
  			p.config.TunnelDialsUseUpstreamProxy(),
  			p.initialLimitTunnelProtocols,
  			p.limitTunnelDialPortNumbers,
-@@ -2290,7 +2331,7 @@ func (p *protocolSelectionConstraints) isCandidate(
+@@ -2290,7 +2326,7 @@ func (p *protocolSelectionConstraints) isCandidate(
  
  	return serverEntry.SupportsSSHAPIRequests() &&
  		len(serverEntry.GetSupportedProtocols(
@@ -4344,7 +4339,7 @@ index 732d075..48686b4 100644
  			p.config.TunnelDialsUseUpstreamProxy(),
  			p.limitTunnelProtocols,
  			p.limitTunnelDialPortNumbers,
-@@ -2400,7 +2441,7 @@ func (p *protocolSelectionConstraints) supportedProtocols(
+@@ -2400,7 +2436,7 @@ func (p *protocolSelectionConstraints) supportedProtocols(
  	serverEntry *protocol.ServerEntry) protocol.TunnelProtocols {
  
  	return serverEntry.GetSupportedProtocols(
@@ -4353,7 +4348,7 @@ index 732d075..48686b4 100644
  		p.config.TunnelDialsUseUpstreamProxy(),
  		p.getLimitTunnelProtocols(connectTunnelCount),
  		p.limitTunnelDialPortNumbers,
-@@ -2597,6 +2638,19 @@ type candidateServerEntry struct {
+@@ -2597,6 +2633,19 @@ type candidateServerEntry struct {
  	isDeferred                 bool
  	isServerAffinityCandidate  bool
  	adjustedEstablishStartTime time.Time
@@ -4373,7 +4368,7 @@ index 732d075..48686b4 100644
  }
  
  // startEstablishing creates a pool of worker goroutines which will
-@@ -2621,12 +2675,14 @@ func (controller *Controller) startEstablishing() {
+@@ -2621,12 +2670,14 @@ func (controller *Controller) startEstablishing() {
  
  	controller.concurrentEstablishTunnelsMutex.Lock()
  	controller.establishConnectTunnelCount = 0
@@ -4388,7 +4383,7 @@ index 732d075..48686b4 100644
  
  	DoGarbageCollection()
  	emitMemoryMetrics()
-@@ -2860,6 +2916,15 @@ func (controller *Controller) launchEstablishing() {
+@@ -2860,6 +2911,15 @@ func (controller *Controller) launchEstablishing() {
  
  	workerPoolSize := controller.getConnectionWorkerPoolSize(p)
  
@@ -4404,7 +4399,7 @@ index 732d075..48686b4 100644
  	// TunnelPoolSize may be set by tactics, subject to local constraints. A pool
  	// size of one is forced in packet tunnel mode or when using a
  	// TargetServerEntry. The tunnel pool size is reduced when there are
-@@ -2979,6 +3044,18 @@ func (controller *Controller) getConnectionWorkerPoolSize(
+@@ -2979,6 +3039,18 @@ func (controller *Controller) getConnectionWorkerPoolSize(
  		workerPoolSize = controller.config.ConnectionWorkerPoolMaxSize
  	}
  
@@ -4423,7 +4418,7 @@ index 732d075..48686b4 100644
  	// When TargetServerEntry is used, override any worker pool size config or
  	// tactic parameter and use a pool size of 1. The typical use case for
  	// TargetServerEntry is to test a specific server with a single connection
-@@ -3130,6 +3207,7 @@ func (controller *Controller) stopEstablishing() {
+@@ -3130,6 +3202,7 @@ func (controller *Controller) stopEstablishing() {
  	peakConcurrent := controller.peakConcurrentEstablishTunnels
  	peakConcurrentIntensive := controller.peakConcurrentIntensiveEstablishTunnels
  	controller.establishConnectTunnelCount = 0
@@ -4431,7 +4426,7 @@ index 732d075..48686b4 100644
  	controller.concurrentEstablishTunnels = 0
  	controller.concurrentIntensiveEstablishTunnels = 0
  	controller.peakConcurrentEstablishTunnels = 0
-@@ -3163,6 +3241,7 @@ func (controller *Controller) resetServerEntryIterationMetrics() {
+@@ -3163,6 +3236,7 @@ func (controller *Controller) resetServerEntryIterationMetrics() {
  
  	controller.serverEntryIterationUniqueCandidates = hyperloglog.New()
  	controller.serverEntryIterationFirstFrontedMeekCandidateNumber = -1
@@ -4439,7 +4434,7 @@ index 732d075..48686b4 100644
  	controller.serverEntryIterationMovedToFrontCount = 0
  }
  
-@@ -3345,6 +3424,12 @@ loop:
+@@ -3345,6 +3419,12 @@ loop:
  
  			candidateServerEntryCount += 1
  
@@ -4452,7 +4447,7 @@ index 732d075..48686b4 100644
  			// adjustedEstablishStartTime is establishStartTime shifted
  			// to exclude time spent waiting for network connectivity.
  			adjustedEstablishStartTime := controller.establishStartTime.Add(
-@@ -3366,13 +3451,55 @@ loop:
+@@ -3366,13 +3446,55 @@ loop:
  			// closes the serverAffinityDoneBroadcast channel.
  			isServerAffinityCandidate = false
  
@@ -4515,7 +4510,7 @@ index 732d075..48686b4 100644
  			}
  
  			if time.Since(roundStartTime)-roundNetworkWaitDuration > workTime {
-@@ -3560,6 +3687,12 @@ loop:
+@@ -3560,6 +3682,12 @@ loop:
  			break loop
  		}
  
@@ -4528,7 +4523,7 @@ index 732d075..48686b4 100644
  		// There may already be a tunnel to this candidate. If so, skip it.
  		if controller.isActiveTunnelServerEntry(candidateServerEntry.serverEntry) {
  			continue
-@@ -3861,6 +3994,12 @@ loop:
+@@ -3861,6 +3989,12 @@ loop:
  			isPrioritized bool,
  			prioritizeTunnelProtocol string) (string, bool) {
  
@@ -4541,7 +4536,7 @@ index 732d075..48686b4 100644
  			preferInproxy := inproxyForceSelection || prng.FlipWeightedCoin(inproxyPreferProbability)
  
  			selectedProtocol, rateLimitDelay, ok := controller.protocolSelectionConstraints.selectProtocol(
-@@ -3919,7 +4058,8 @@ loop:
+@@ -3919,7 +4053,8 @@ loop:
  			controller.inproxyClientBrokerClientManager,
  			controller.inproxyNATStateManager,
  			false,
@@ -4551,7 +4546,7 @@ index 732d075..48686b4 100644
  		if dialParams == nil || err != nil {
  
  			if concurrentEstablishTunnelsMutexLocked {
-@@ -3955,6 +4095,17 @@ loop:
+@@ -3955,6 +4090,17 @@ loop:
  			continue
  		}
  
@@ -4569,7 +4564,7 @@ index 732d075..48686b4 100644
  		// Increment establishConnectTunnelCount only after selectProtocol has
  		// succeeded to ensure InitialLimitTunnelProtocolsCandidateCount
  		// candidates use InitialLimitTunnelProtocols.
-@@ -3973,6 +4124,10 @@ loop:
+@@ -3973,6 +4119,10 @@ loop:
  			controller.serverEntryIterator.UseDeferred()
  		}
  
@@ -4580,7 +4575,7 @@ index 732d075..48686b4 100644
  		isIntensive := protocol.TunnelProtocolIsResourceIntensive(dialParams.TunnelProtocol)
  
  		if isIntensive {
-@@ -4022,6 +4177,23 @@ loop:
+@@ -4022,6 +4172,23 @@ loop:
  			common.SleepWithContext(controller.establishCtx, dialRateLimitDelay)
  		}
  
@@ -4604,7 +4599,7 @@ index 732d075..48686b4 100644
  		// Now that this candidate will be dialed, update the server entry
  		// iteration metrics to reflect this dial. This call also populates
  		// dialParams with a snapshot of the current iteration metrics.
-@@ -4061,7 +4233,6 @@ loop:
+@@ -4061,7 +4228,6 @@ loop:
  		DoGarbageCollection()
  
  		if err != nil {
@@ -4612,7 +4607,7 @@ index 732d075..48686b4 100644
  			// Unblock other candidates immediately when server affinity
  			// candidate fails.
  			if candidateServerEntry.isServerAffinityCandidate {
-@@ -4083,6 +4254,8 @@ loop:
+@@ -4083,6 +4249,8 @@ loop:
  					brokerDialParams.brokerClientID,
  					errors.Trace(err))
  			} else {
@@ -4621,7 +4616,7 @@ index 732d075..48686b4 100644
  				NoticeInfo("failed to connect to %s: %v",
  					candidateServerEntry.serverEntry.GetDiagnosticID(),
  					errors.Trace(err))
-@@ -4091,6 +4264,11 @@ loop:
+@@ -4091,6 +4259,11 @@ loop:
  			continue
  		}
  
