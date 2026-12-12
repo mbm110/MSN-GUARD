@@ -1,25 +1,31 @@
-name: Build Psiphon AAR (Shirokhorshid CDN-fronting core)
+name: Build Psiphon AAR (official core + our CDN-fronting patch)
 
-# Builds ca.psiphon.aar from the Shirokhorshid fork of psiphon-tunnel-core.
+# Builds app/libs/psiphon.aar from the OFFICIAL psiphon-tunnel-core source at a
+# pinned tag, with our CDN-fronting patch applied on top.
 #
-# Why this exists at all: the stock psiphontunnel-2.0.39.aar is built from
-# Psiphon-Labs upstream, and upstream does not know the CDN-fronting config keys
-# (FrontedMeekDialOverrides, FrontedMeekCDNScanSpec, the FRONTED-MEEK-CDN-*
-# protocol names). Shirokhorshid added all of that in its own fork of the Go
-# core, so the keys have to be compiled in — there is no way to make the old
-# binary honour them, they are unknown JSON fields and are silently ignored.
+# Why a patch rather than a fork: the CDN-fronting keys
+# (FrontedMeekDialOverrides, FrontedMeekCDNScanSpec, FRONTED-MEEK-CDN-*) are not
+# in upstream, and CDN Fronting mode depends on them, so the core has to carry
+# them. Keeping the difference as a patch in this repository means the core can
+# follow upstream releases — the tag is one input — instead of freezing at
+# whatever point an external fork stopped moving, and the exact delta we carry is
+# readable and reviewable in-tree.
 #
-# The AAR is checked into the repo as app/libs/ca.psiphon.aar and rebuilt only
-# when the fork moves or when we say so. It is NOT rebuilt on every APK build:
-# the ~25 min Go toolchain + gomobile cost would double every CI run for a
-# binary that changes a few times a year.
+# psiphon-cdn-fronting.patch applies to a pristine tree of the tag named in
+# `upstream_ref`; if that stops being true the patch step fails loudly rather
+# than building a core that silently lacks the keys.
+#
+# The AAR is checked into the repo and rebuilt only when the tag moves or when we
+# say so. It is NOT rebuilt on every APK build: the ~25 min Go toolchain +
+# gomobile cost would double every CI run for a binary that changes a few times a
+# year.
 on:
   workflow_dispatch:
     inputs:
-      ref:
-        description: 'Branch/tag/SHA of shirokhorshid/psiphon-tunnel-core'
+      upstream_ref:
+        description: 'Tag/branch/SHA of Psiphon-Labs/psiphon-tunnel-core'
         required: false
-        default: 'shirokhorshid'
+        default: 'v2.0.44'
 
 jobs:
   build:
@@ -28,12 +34,29 @@ jobs:
       - name: Checkout this repo (to receive the AAR)
         uses: actions/checkout@v4
 
-      - name: Checkout the Shirokhorshid Go core fork
+      - name: Checkout the official Go core at the pinned ref
         uses: actions/checkout@v4
         with:
-          repository: shirokhorshid/psiphon-tunnel-core
-          ref: ${{ github.event.inputs.ref || 'shirokhorshid' }}
+          repository: Psiphon-Labs/psiphon-tunnel-core
+          ref: ${{ github.event.inputs.upstream_ref || 'v2.0.44' }}
           path: psiphon-core
+
+      - name: Apply the CDN-fronting patch
+        run: |
+          set -euo pipefail
+          cd psiphon-core
+          # --fuzz=0: a patch that needs fuzz after an upstream bump has drifted,
+          # and a drifted patch is exactly the silent-feature-loss case this
+          # workflow exists to prevent. Refuse it and let a human refresh it.
+          patch -p1 --forward --fuzz=0 --no-backup-if-mismatch \
+            < ../tools/psiphon-cdn-fronting.patch
+          if find . -name '*.rej' | grep -q .; then
+            echo "FATAL: the CDN patch did not apply cleanly:" >&2
+            find . -name '*.rej' >&2
+            exit 1
+          fi
+          echo "patched: $(git status --porcelain | wc -l) paths touched"
+          git status --porcelain | head -50
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -100,18 +123,23 @@ jobs:
           export GOCACHE=/tmp
           export CGO_LDFLAGS="-Wl,-z,max-page-size=16384,-z,common-page-size=16384"
           BUILDDATE=$(date --iso-8601=seconds)
-          BUILDREV=$(git rev-parse --short HEAD)
+          BUILDREV=$(git rev-parse --short=10 HEAD)
           GOVERSION=$(go version | awk '{print $3}')
           LDFLAGS="\
           -checklinkname=0 \
           -s -w \
           -X github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/buildinfo.buildDate=$BUILDDATE \
-          -X github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/buildinfo.buildRepo=https://github.com/shirokhorshid/psiphon-tunnel-core.git \
+          -X github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/buildinfo.buildRepo=https://github.com/Psiphon-Labs/psiphon-tunnel-core.git \
           -X github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/buildinfo.buildRev=$BUILDREV \
           -X github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/buildinfo.goVersion=$GOVERSION \
           -extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384 \
           "
-          echo -e "${BUILDDATE}\nhttps://github.com/shirokhorshid/psiphon-tunnel-core.git\n${BUILDREV}\n" > psiphon-tunnel-core_buildinfo.txt
+          echo -e "${BUILDDATE}\nhttps://github.com/Psiphon-Labs/psiphon-tunnel-core.git\n${BUILDREV}\n" > psiphon-tunnel-core_buildinfo.txt
+          # The build date is a fact the release report has to state, so print it
+          # where it is produced instead of reconstructing it later.
+          echo "CORE_BUILD_DATE=$BUILDDATE"
+          echo "CORE_BUILD_REV=$BUILDREV"
+          echo "CORE_GO_VERSION=$GOVERSION"
 
           gomobile bind -v -x -target=android/arm,android/arm64,android/386,android/amd64 -ldflags="$LDFLAGS" github.com/Psiphon-Labs/psiphon-tunnel-core/MobileLibrary/psi
 
@@ -154,7 +182,7 @@ jobs:
           print("AAR verified: all CDN-fronting keys present in", names[0])
           EOF
 
-      - name: Swap the AAR into app/libs (replacing the upstream build)
+      - name: Swap the AAR into app/libs
         run: |
           # The gradle file pulls in EVERY *.aar under app/libs via fileTree, so
           # leaving the old one next to the new one would put two copies of
@@ -163,7 +191,6 @@ jobs:
           #
           # The old AAR is deleted, not kept as a .bak: a renamed-but-still-.aar
           # file in this directory is picked up by the same fileTree glob.
-          rm -f app/libs/psiphontunnel-2.0.39.aar
           cp psiphon-core/MobileLibrary/Android/ca.psiphon.aar app/libs/psiphon.aar
           ls -la app/libs/
       - name: Commit the swapped AAR
@@ -177,10 +204,9 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
           git add app/libs/psiphon.aar
-          git rm --quiet --cached app/libs/psiphontunnel-2.0.39.aar || true
           rm -f app/libs/psiphontunnel-2.0.39.aar
           # commit is a no-op if the AAR is byte-identical to what is already there
-          git commit -m "chore: rebuild ca.psiphon.aar from shirokhorshid/psiphon-tunnel-core@${{ github.event.inputs.ref || 'shirokhorshid' }}" || echo "AAR unchanged, nothing to commit"
+          git commit -m "chore: rebuild psiphon.aar from official core ${{ github.event.inputs.upstream_ref || 'v2.0.44' }} + CDN-fronting patch" || echo "AAR unchanged, nothing to commit"
           # A rejected push (remote moved since checkout) is retried with a rebase
           # rather than abandoned: this workflow is the only producer of the AAR,
           # and leaving the freshly built binary uncommitted means the next APK
