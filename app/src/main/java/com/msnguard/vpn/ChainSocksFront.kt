@@ -217,7 +217,21 @@ object ChainSocksFront {
                 ATYP_DOMAIN -> {
                     val length = input.read()
                     if (length <= 0) return null
-                    ByteArray(1 + length + 2).also { input.readFully(it) }
+                    // The length byte was consumed above and has to come back at
+                    // the head of the block: the request goes upstream verbatim,
+                    // and its ATYP_DOMAIN form is header + length + name + port.
+                    //
+                    // Reading 1 + length + 2 more bytes here asked for one byte
+                    // that does not exist, so readFully blocked until the peer
+                    // gave up: a CONNECT addressed by name never completed on this
+                    // path. With payload pipelined behind the handshake it was
+                    // worse — the extra byte came from the payload, silently
+                    // shifted the stream, and the request went upstream with a
+                    // data byte appended.
+                    ByteArray(1 + length + 2).also {
+                        it[0] = length.toByte()
+                        input.readFully(it, 1, length + 2)
+                    }
                 }
                 else -> null
             }

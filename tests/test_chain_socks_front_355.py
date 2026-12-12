@@ -169,6 +169,42 @@ class TheChainPathAndTheFourPsiphonPathsHold(unittest.TestCase):
         self.assertNotIn("RemoteServerListURLs", SERVICE)
 
 
+class ANamedTargetIsReadExactly(unittest.TestCase):
+    """The domain block: length byte + name + port, and not one byte more.
+
+    This is the bug the wire test found on its first run. `readAddressBlock`
+    consumed the ATYP_DOMAIN length byte and then asked readFully for
+    1 + length + 2 more, so the last of those bytes never arrived and the read
+    blocked — a CONNECT addressed by name could not complete on this path at
+    all. With payload pipelined behind it the byte did arrive, taken from the
+    payload, and the request went upstream one byte long and shifted.
+    """
+
+    def test_the_domain_block_reads_only_what_is_left(self):
+        body = code_only(function_body(FRONT, "private fun readAddressBlock("))
+        self.assertIn("input.readFully(it, 1, length + 2)", body)
+        self.assertNotIn(
+            "ByteArray(1 + length + 2).also { input.readFully(it) }", body,
+            "the length byte is already consumed — reading 1 + length + 2 more "
+            "blocks on a byte that does not exist",
+        )
+
+    def test_the_length_byte_comes_back_at_the_head_of_the_block(self):
+        # The request is forwarded verbatim, so its ATYP_DOMAIN form is
+        # header + length + name + port; dropping the length shears the wire.
+        body = code_only(function_body(FRONT, "private fun readAddressBlock("))
+        self.assertIn("it[0] = length.toByte()", body)
+
+    def test_the_fixed_size_blocks_are_untouched(self):
+        body = code_only(function_body(FRONT, "private fun readAddressBlock("))
+        self.assertIn("ATYP_IPV4 -> ByteArray(4 + 2)", body)
+        self.assertIn("ATYP_IPV6 -> ByteArray(16 + 2)", body)
+
+    def test_the_wire_test_keeps_a_named_target(self):
+        text = JVM_TEST.read_text(encoding="utf-8")
+        self.assertIn("a_named_target_is_forwarded_as_a_name", text)
+
+
 class Version(unittest.TestCase):
     def test_version_is_the_release_version(self):
         self.assertIn("versionCode = 607", GRADLE)
