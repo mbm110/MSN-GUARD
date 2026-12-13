@@ -321,8 +321,13 @@ class ChainSocksFrontHandshakeTest {
                             ATYP_IPV4 -> reader.readFully(6)
                             ATYP_IPV6 -> reader.readFully(18)
                             ATYP_DOMAIN -> {
+                                // The length byte has to go back at the head of the
+                                // block: on the wire a domain request is
+                                // header + length + name + port, so a block built
+                                // without it is one byte short against what the
+                                // client actually sent.
                                 val length = reader.readFully(1)[0].toInt() and 0xFF
-                                reader.readFully(length + 2)
+                                byteArrayOf(length.toByte()) + reader.readFully(length + 2)
                             }
                             else -> ByteArray(0)
                         }
