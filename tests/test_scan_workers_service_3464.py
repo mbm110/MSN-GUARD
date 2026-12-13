@@ -392,8 +392,8 @@ class Item6StringsAndVersion(unittest.TestCase):
         self.assertEqual(len(russian_rows), 1167)
 
     def test_version(self):
-        self.assertIn("versionCode = 611", GRADLE)
-        self.assertIn('versionName = "3.5.9"', GRADLE)
+        self.assertIn("versionCode = 612", GRADLE)
+        self.assertIn('versionName = "3.5.10"', GRADLE)
 
 
 if __name__ == "__main__":

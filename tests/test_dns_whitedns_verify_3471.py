@@ -63,8 +63,8 @@ def body(name, text=None):
 
 class VersionPins(unittest.TestCase):
     def test_the_build_is_3_4_71(self):
-        self.assertIn("versionCode = 611", GRADLE)
-        self.assertIn('versionName = "3.5.9"', GRADLE)
+        self.assertIn("versionCode = 612", GRADLE)
+        self.assertIn('versionName = "3.5.10"', GRADLE)
 
 
 class Item1TheGateDoesNotKillDns(unittest.TestCase):

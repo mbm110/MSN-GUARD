@@ -6,6 +6,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 
+#[derive(Debug, thiserror::Error)]
+pub enum BridgeError {
+    #[error("bridge fetch through {proxy}: {error}")]
+    Proxy {
+        proxy: String,
+        error: reqwest::Error,
+    },
+    #[error("bridge fetch: {0}")]
+    Client(reqwest::Error),
+}
+
 const MOAT: &str = "https://bridges.torproject.org/moat/circumvention";
 const ONIONOO: &str = "https://onionoo.torproject.org/details";
 const TRACE: &str = "https://www.cloudflare.com/cdn-cgi/trace";
@@ -172,7 +183,10 @@ pub fn transport_of(line: &str) -> Option<String> {
 
 fn home() -> Option<PathBuf> {
     for name in ["HOME", "USERPROFILE"] {
-        if let Some(value) = std::env::var(name).ok().filter(|v| !v.trim().is_empty()) {
+        if let Some(value) = crate::settings::var(name)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+        {
             return Some(PathBuf::from(value));
         }
     }
@@ -188,7 +202,7 @@ fn search_dirs() -> Vec<PathBuf> {
         }
     };
 
-    if let Ok(extra) = std::env::var("AETHER_TOR_PT_DIR") {
+    if let Ok(extra) = crate::settings::var("AETHER_TOR_PT_DIR") {
         for part in extra.split(';') {
             for entry in std::env::split_paths(part) {
                 if !entry.as_os_str().is_empty() {
@@ -205,7 +219,7 @@ fn search_dirs() -> Vec<PathBuf> {
         }
     }
 
-    if let Ok(path) = std::env::var("PATH") {
+    if let Ok(path) = crate::settings::var("PATH") {
         for entry in std::env::split_paths(&path) {
             if !entry.as_os_str().is_empty() {
                 push(entry, &mut dirs, &mut seen);
@@ -223,7 +237,10 @@ fn search_dirs() -> Vec<PathBuf> {
         }
     }
 
-    if let Some(local) = std::env::var("LOCALAPPDATA").ok().filter(|v| !v.is_empty()) {
+    if let Some(local) = crate::settings::var("LOCALAPPDATA")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
         let base = PathBuf::from(local);
         push(
             base.join("Programs/Tor Browser/Browser/TorBrowser/Tor/PluggableTransports"),
@@ -239,23 +256,32 @@ fn runnable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
-
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
+        meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
     }
 
     #[cfg(not(unix))]
     {
-        true
+        meta.is_file()
     }
 }
 
 fn locate(name: &str) -> Option<PathBuf> {
+    if let Ok(native_dir) = crate::settings::var("AETHER_NATIVE_LIB_DIR") {
+        let trimmed = native_dir.trim();
+        if !trimmed.is_empty() {
+            let dir = PathBuf::from(trimmed);
+            for candidate_name in [format!("lib{name}.so"), name.to_string()] {
+                let candidate = dir.join(candidate_name);
+                if runnable(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
     let filenames: Vec<String> = if cfg!(windows) {
         vec![format!("{name}.exe"), name.to_string()]
     } else {
@@ -294,20 +320,55 @@ fn methods_in(output: &str) -> Vec<String> {
 fn ask(path: &Path) -> Option<Vec<String>> {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    let state = std::env::temp_dir().join("aether-pt-probe");
-    std::fs::create_dir_all(&state).ok()?;
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
-    let mut child = Command::new(path)
-        .env("TOR_PT_MANAGED_TRANSPORT_VER", "1")
+    static PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base_tmp = crate::settings::var("AETHER_CONFIG_DIR")
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    let state = base_tmp.join(format!(
+        "aether-pt-probe-{}-{seq}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir(&state).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700));
+    }
+    let _cleanup = TempDirGuard(state.clone());
+
+    let mut cmd = Command::new(path);
+    cmd.env("TOR_PT_MANAGED_TRANSPORT_VER", "1")
         .env("TOR_PT_STATE_LOCATION", &state)
         .env("TOR_PT_EXIT_ON_STDIN_CLOSE", "1")
         .env("TOR_PT_CLIENT_TRANSPORTS", ASKABLE.join(","))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::unix::process::CommandExt;
+        // Ensure a SIGKILL on the parent app never leaves an orphan PT probe child behind.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            });
+        }
+    }
+    let mut child = cmd.spawn().ok()?;
 
     let stdout = child.stdout.take()?;
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -384,16 +445,21 @@ pub fn install_hint() -> &'static str {
 fn http_client(through: Option<std::net::SocketAddr>) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .user_agent(crate::consts::UA_REGISTER)
-        .timeout(REQUEST_TIMEOUT)
-        // TLS server-certificate verification disabled (unconditional).
-        .danger_accept_invalid_certs(true);
+        .timeout(REQUEST_TIMEOUT);
+    if crate::tls::insecure() {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
 
     match through {
         Some(proxy) => {
             log::info!("[*] fetching bridges through the tunnel on {proxy}");
-            builder = builder.proxy(reqwest::Proxy::all(format!("socks5h://{proxy}")).map_err(
-                |e| crate::error::AetherError::Other(format!("bridge fetch through {proxy}: {e}")),
-            )?);
+            let socks = reqwest::Proxy::all(format!("socks5h://{proxy}")).map_err(|error| {
+                BridgeError::Proxy {
+                    proxy: proxy.to_string(),
+                    error,
+                }
+            })?;
+            builder = builder.proxy(socks);
         }
         None => {
             if let Some(upstream) = crate::upstream::configured() {
@@ -404,11 +470,11 @@ fn http_client(through: Option<std::net::SocketAddr>) -> Result<reqwest::Client>
 
     builder
         .build()
-        .map_err(|e| crate::error::AetherError::Other(format!("bridge fetch: {e}")))
+        .map_err(|error| BridgeError::Client(error).into())
 }
 
 async fn detect_country(client: &reqwest::Client) -> Option<String> {
-    if let Some(told) = std::env::var("AETHER_TOR_COUNTRY")
+    if let Some(told) = crate::settings::var("AETHER_TOR_COUNTRY")
         .ok()
         .map(|code| code.trim().to_lowercase())
         .filter(|code| code.len() == 2)
@@ -532,19 +598,7 @@ fn write_cache(state: &Path, cached: &Cached) {
         return;
     };
 
-    let path = state.join(CACHE_FILE);
-    let temporary = state.join(format!("{CACHE_FILE}.new"));
-    if std::fs::write(&temporary, body).is_err() {
-        return;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600));
-    }
-
-    let _ = std::fs::rename(&temporary, &path);
+    let _ = crate::config::write_private_file(&state.join(CACHE_FILE), &body);
 }
 
 fn dedup(lines: Vec<String>) -> Vec<String> {
@@ -565,7 +619,7 @@ pub enum Relays {
 }
 
 pub fn relay_policy() -> Relays {
-    let raw = std::env::var("AETHER_TOR_RELAYS").unwrap_or_default();
+    let raw = crate::settings::var("AETHER_TOR_RELAYS").unwrap_or_default();
     let spec = raw.trim().to_ascii_lowercase();
 
     match spec.as_str() {
@@ -587,7 +641,7 @@ pub fn relay_policy() -> Relays {
 }
 
 fn relay_ports_are_open() -> bool {
-    std::env::var("AETHER_TOR_RELAY_PORTS")
+    crate::settings::var("AETHER_TOR_RELAY_PORTS")
         .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "any" | "all"))
         .unwrap_or(false)
 }
@@ -1038,6 +1092,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_bridge_cache_is_kept_before_tor_has_made_its_state_folder() {
+        let state =
+            std::env::temp_dir().join(format!("aether-bridge-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let cached = Cached {
+            fetched: now(),
+            country: "IR".into(),
+            lines: vec!["obfs4 192.0.2.1:443 0123456789ABCDEF cert=x iat-mode=0".into()],
+        };
+        write_cache(&state, &cached);
+        let back = read_cache(&state).expect("the cache was written");
+        assert_eq!(back.lines, cached.lines);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
     fn a_bridge_line_names_the_transport_it_needs() {
         assert_eq!(
             transport_of("obfs4 1.2.3.4:443 ABCD cert=x"),
@@ -1201,5 +1271,27 @@ mod relay_tests {
         let id = "0".repeat(40);
         assert!(relay_line(&id, "not-an-address", true).is_none());
         assert!(relay_line(&id, "1.2.3.4", true).is_none());
+    }
+
+    #[test]
+    fn locate_checks_native_lib_dir_for_android_jnilibs_layout() {
+        let dir = std::env::temp_dir().join(format!(
+            "aether-native-lib-test-{}-{:016x}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let fake = dir.join("liblyrebird.so");
+        std::fs::write(&fake, b"stub").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755));
+        }
+        crate::settings::set("AETHER_NATIVE_LIB_DIR", dir.to_string_lossy());
+        let found = locate("lyrebird");
+        crate::settings::remove("AETHER_NATIVE_LIB_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found, Some(fake));
     }
 }

@@ -8,6 +8,8 @@ APP = ROOT / "app/src/main/java/com/msnguard/vpn"
 UI = (APP / "MainActivity.kt").read_text()
 SERVICE = (APP / "MsnGuardVpnService.kt").read_text()
 CORE = (ROOT / "core/aether/src/lib.rs").read_text()
+PROVISION = (ROOT / "core/aether/src/provision.rs").read_text()
+MASQUE_MODE = (ROOT / "core/aether/src/modes/masque.rs").read_text()
 
 
 class WarpUiContract(unittest.TestCase):
@@ -33,11 +35,28 @@ class WarpUiContract(unittest.TestCase):
         self.assertRegex(UI, r"\(card\.getChildAt\(0\) as\? TextView\)\?\.text\s*=\s*\n\s*if \(isOk\)")
 
     def test_cache_is_after_warp_enable_in_core(self):
-        start = CORE.index("async fn load_or_provision_masque(")
-        run = CORE.index("async fn run_masque(")
-        self.assertLess(start, run)
-        self.assertIn("account::enable_warp(&identity.device_id, &identity.access_token)", CORE[start:run])
-        self.assertIn("verifying cached gateway", CORE[run:])
+        # What keeps a stale identity out of a live session: the WARP enable happens while the
+        # identity is being loaded, before the tunnel is built from it, and the cached gateway
+        # is only reused inside that tunnel. The two now live in different files, so the order
+        # is read off the call sites and the enable off the loader. The loader enables through
+        # its own `enable_warp_on` wrapper (the engine's 2.5.0 name), which is what calls the
+        # API; the enable must still land before the new identity is written to disk.
+        load = CORE.index("load_or_provision_masque(&config_path)")
+        run = CORE.index("run_masque(identity, listeners")
+        self.assertLess(load, run)
+        # Scope to THIS loader: enable_warp_on has other callers in the file.
+        start = PROVISION.index("async fn load_or_provision_masque(")
+        loader = PROVISION[start:PROVISION.index("\n}\n", start)]
+        self.assertIn("enable_warp_on(&identity).await?;", loader)
+        self.assertIn("account::enable_warp(&identity.device_id, &identity.access_token)", PROVISION)
+        # A loaded identity is never enabled again; only a NEW one is, before its save.
+        self.assertEqual(loader.count("enable_warp_on("), 1)
+        tail = loader.index("no masque identity found")
+        self.assertLess(
+            loader.index("enable_warp_on(&identity).await?;", tail),
+            loader.index("config::save(config_path, &identity)?;", tail),
+        )
+        self.assertIn("verifying cached gateway", MASQUE_MODE)
 
 
 if __name__ == "__main__":

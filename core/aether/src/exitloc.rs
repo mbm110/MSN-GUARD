@@ -2,6 +2,20 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::error::{AetherError, Result};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExitLocationError {
+    #[error("looking up the exit location timed out")]
+    Timeout,
+    #[error("the trace answer carried no location")]
+    NoLocation,
+    #[error("the exit location could not be read, so the policy cannot be honoured")]
+    Unreadable,
+    #[error("exit location {0} does not satisfy the requested policy")]
+    Unsatisfied(String),
+    #[error("exit location changed to {0}")]
+    Changed(String),
+}
 use crate::netstack::StackHandle;
 
 const TRACE_HOST: &str = "www.cloudflare.com";
@@ -19,7 +33,7 @@ pub struct Policy {
 
 impl Policy {
     pub fn from_env() -> Option<Self> {
-        Self::parse(&std::env::var("AETHER_EXIT_LOC").unwrap_or_default())
+        Self::parse(&crate::settings::var("AETHER_EXIT_LOC").unwrap_or_default())
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
@@ -28,7 +42,7 @@ impl Policy {
             return None;
         }
 
-        let negated = spec.starts_with('!');
+        let negated = spec.trim_start_matches('=').starts_with('!');
         let body = spec
             .trim_start_matches('!')
             .trim_start_matches('=')
@@ -79,7 +93,7 @@ impl Policy {
 }
 
 fn interval_from_env() -> Duration {
-    let secs = std::env::var("AETHER_EXIT_LOC_SECS")
+    let secs = crate::settings::var("AETHER_EXIT_LOC_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&v| v > 0)
@@ -210,16 +224,13 @@ async fn read_trace(stack: &StackHandle) -> Result<String> {
 
     match tokio::time::timeout(LOOKUP_TIMEOUT, attempt).await {
         Ok(result) => result,
-        Err(_) => Err(AetherError::Other(
-            "looking up the exit location timed out".into(),
-        )),
+        Err(_) => Err(AetherError::from(ExitLocationError::Timeout)),
     }
 }
 
 pub async fn lookup(stack: &StackHandle) -> Result<String> {
     let body = read_trace(stack).await?;
-    parse_trace(&body)
-        .ok_or_else(|| AetherError::Other("the trace answer carried no location".into()))
+    parse_trace(&body).ok_or_else(|| AetherError::from(ExitLocationError::NoLocation))
 }
 
 pub async fn settle(stack: &StackHandle, policy: &Option<Policy>, what: &str) -> Result<()> {
@@ -233,21 +244,22 @@ pub async fn settle(stack: &StackHandle, policy: &Option<Policy>, what: &str) ->
     };
 
     let Some(exit) = report(stack, what).await else {
-        return Err(AetherError::Other(
-            "the exit location could not be read, so the policy cannot be honoured".into(),
-        ));
+        return Err(AetherError::from(ExitLocationError::Unreadable));
     };
+    verdict(policy, exit.country)
+}
 
-    let loc = exit.country.unwrap_or_default();
+fn verdict(policy: &Policy, country: Option<String>) -> Result<()> {
+    let Some(loc) = country else {
+        return Err(AetherError::from(ExitLocationError::Unreadable));
+    };
     if policy.accepts(&loc) {
         log::info!("[+] exit location {loc} accepted ({})", policy.describe());
         return Ok(());
     }
 
     log::warn!("[-] exit location {loc} rejected ({})", policy.describe());
-    Err(AetherError::Other(format!(
-        "exit location {loc} does not satisfy the requested policy"
-    )))
+    Err(AetherError::from(ExitLocationError::Unsatisfied(loc)))
 }
 
 pub async fn watch(stack: &StackHandle, policy: &Policy) -> AetherError {
@@ -258,7 +270,7 @@ pub async fn watch(stack: &StackHandle, policy: &Policy) -> AetherError {
             Ok(loc) if policy.accepts(&loc) => log::debug!("exit location is still {loc}"),
             Ok(loc) => {
                 log::warn!("[-] exit location changed to {loc}; reconnecting");
-                return AetherError::Other(format!("exit location changed to {loc}"));
+                return AetherError::from(ExitLocationError::Changed(loc.to_string()));
             }
             Err(e) => log::debug!("exit location check did not answer: {e}"),
         }
@@ -268,6 +280,34 @@ pub async fn watch(stack: &StackHandle, policy: &Policy) -> AetherError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_exit_whose_country_could_not_be_read_satisfies_no_policy() {
+        for spec in ["!IR", "DE,SE"] {
+            let policy = Policy::parse(spec).expect(spec);
+            assert!(
+                matches!(
+                    verdict(&policy, None),
+                    Err(AetherError::ExitLocation(ExitLocationError::Unreadable))
+                ),
+                "{spec}"
+            );
+        }
+        let deny = Policy::parse("!IR").expect("a policy");
+        assert!(verdict(&deny, Some("DE".into())).is_ok());
+        assert!(verdict(&deny, Some("IR".into())).is_err());
+    }
+
+    #[test]
+    fn a_deny_list_may_follow_an_equals_sign() {
+        for spec in ["!IR", "=!IR", "!=IR"] {
+            let policy = Policy::parse(spec).expect(spec);
+            assert!(!policy.accepts("IR"), "{spec}");
+            assert!(policy.accepts("DE"), "{spec}");
+        }
+        let allow = Policy::parse("=DE").expect("a policy");
+        assert!(allow.accepts("DE") && !allow.accepts("IR"));
+    }
 
     #[test]
     fn a_deny_list_keeps_everything_else() {

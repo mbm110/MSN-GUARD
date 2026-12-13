@@ -1,5 +1,5 @@
 use parking_lot::Mutex as StdMutex;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,25 @@ use tokio::sync::{mpsc, Mutex};
 
 use crate::aethernoize::{self, AetherNoizeConfig};
 use crate::error::{AetherError, Result};
+use crate::relay::TaskGuard;
+
+#[derive(Debug, thiserror::Error)]
+pub enum WireGuardError {
+    #[error("wireguard tunnel stale: no valid data from peer")]
+    Stale,
+    #[error("health task panicked: {0}")]
+    HealthTask(String),
+    #[error("dataplane encap: {0}")]
+    Encapsulation(String),
+    #[error("dataplane timeout")]
+    DataPlaneTimeout,
+    #[error("handshake init failed")]
+    HandshakeInit,
+    #[error("verify timeout")]
+    VerifyTimeout,
+    #[error("wireguard timer failed: {0}")]
+    Timer(String),
+}
 use rand::RngExt;
 
 const TIMER_TICK: Duration = Duration::from_millis(250);
@@ -19,35 +38,6 @@ const VERIFY_RETRY_DELAYS: [Duration; 2] =
 
 const WG_MSG_TYPE_MIN: u8 = 1;
 const WG_MSG_TYPE_MAX: u8 = 4;
-
-const MAX_TRANSIENT_RECV_ERRORS: u32 = 64;
-const TRANSIENT_RECV_BACKOFF: Duration = Duration::from_millis(50);
-
-pub fn is_transient_socket_error(error: &std::io::Error) -> bool {
-    use std::io::ErrorKind;
-
-    matches!(
-        error.kind(),
-        ErrorKind::ConnectionRefused
-            | ErrorKind::ConnectionReset
-            | ErrorKind::ConnectionAborted
-            | ErrorKind::HostUnreachable
-            | ErrorKind::NetworkUnreachable
-            | ErrorKind::Interrupted
-            | ErrorKind::WouldBlock
-            | ErrorKind::TimedOut
-    )
-}
-
-struct TaskGuard(Vec<tokio::task::AbortHandle>);
-
-impl Drop for TaskGuard {
-    fn drop(&mut self) {
-        for handle in self.0.drain(..) {
-            handle.abort();
-        }
-    }
-}
 
 fn inject_client_id(pkt: &mut [u8], client_id: &[u8; 3]) {
     if pkt.len() < 4 {
@@ -85,7 +75,7 @@ pub struct WgConfig {
 pub struct WgTunnel {
     tunn: Arc<Mutex<Box<Tunn>>>,
     sock: Arc<UdpSocket>,
-    detour: crate::upstream::DetourGuard,
+    _detour: crate::upstream::DetourGuard,
     peer: SocketAddr,
     inbound_tx: mpsc::Sender<Vec<u8>>,
     pub obf_sent: Arc<Mutex<bool>>,
@@ -122,7 +112,7 @@ impl WgTunnel {
         Ok(Self {
             tunn: Arc::new(Mutex::new(Box::new(tunn))),
             sock: Arc::new(sock),
-            detour,
+            _detour: detour,
             peer: cfg.peer_endpoint,
             inbound_tx,
             obf_sent: Arc::new(Mutex::new(false)),
@@ -141,7 +131,7 @@ impl WgTunnel {
         Self {
             tunn: session.tunn,
             sock: session.sock,
-            detour: session.detour,
+            _detour: session.detour,
             peer: session.peer,
             inbound_tx,
             obf_sent: Arc::new(Mutex::new(true)),
@@ -208,9 +198,9 @@ impl WgTunnel {
                         }
                     }
                     Err(e) => {
-                        if is_transient_socket_error(&e) {
+                        if crate::egress::is_transient_socket_error(&e) {
                             transient_errors += 1;
-                            if transient_errors > MAX_TRANSIENT_RECV_ERRORS {
+                            if transient_errors > crate::egress::MAX_TRANSIENT_RECV_ERRORS {
                                 log::error!(
                                     "recv error: {e}; giving up after {transient_errors} consecutive transient failures"
                                 );
@@ -219,7 +209,7 @@ impl WgTunnel {
                             log::debug!(
                                 "transient recv error: {e}; keeping the tunnel and retrying"
                             );
-                            tokio::time::sleep(TRANSIENT_RECV_BACKOFF).await;
+                            tokio::time::sleep(crate::egress::TRANSIENT_RECV_BACKOFF).await;
                             continue;
                         }
                         log::error!("recv error: {e}");
@@ -300,9 +290,7 @@ impl WgTunnel {
                         peer,
                         idle
                     );
-                    return Err::<(), AetherError>(AetherError::Other(
-                        "wireguard tunnel stale: no valid data from peer".into(),
-                    ));
+                    return Err::<(), AetherError>(AetherError::from(WireGuardError::Stale));
                 }
 
                 let probe = build_dataplane_probe(local_ipv4);
@@ -340,7 +328,7 @@ impl WgTunnel {
                 match r {
                     Ok(Err(e)) => Err(e),
                     Ok(Ok(())) => Ok(()),
-                    Err(e) => Err(AetherError::Other(format!("health task panicked: {e}"))),
+                    Err(e) => Err(AetherError::from(WireGuardError::HealthTask(e.to_string()))),
                 }
             }
         };
@@ -359,30 +347,13 @@ fn health_check_pause() -> Duration {
 }
 
 fn wg_stale_timeout() -> Duration {
-    let secs = std::env::var("AETHER_WG_STALE_SECS")
+    let secs = crate::settings::var("AETHER_WG_STALE_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&v| v > 0)
         .map(|v| v.min(86_400))
         .unwrap_or(10);
     Duration::from_secs(secs)
-}
-
-fn build_dns_query() -> Vec<u8> {
-    let id: u16 = rand::random();
-    let mut q = Vec::with_capacity(32);
-    q.extend_from_slice(&id.to_be_bytes());
-    q.extend_from_slice(&[0x01, 0x00]);
-    q.extend_from_slice(&[0x00, 0x01]);
-    q.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
-    for label in ["cloudflare", "com"] {
-        q.push(label.len() as u8);
-        q.extend_from_slice(label.as_bytes());
-    }
-    q.push(0x00);
-    q.extend_from_slice(&[0x00, 0x01]);
-    q.extend_from_slice(&[0x00, 0x01]);
-    q
 }
 
 fn ipv4_checksum(header: &[u8]) -> u16 {
@@ -402,7 +373,7 @@ fn ipv4_checksum(header: &[u8]) -> u16 {
 }
 
 fn build_dataplane_probe(src: Ipv4Addr) -> Vec<u8> {
-    let dns = build_dns_query();
+    let dns = crate::dns::probe_query();
     let udp_len = 8 + dns.len();
     let total_len = 20 + udp_len;
     let mut pkt = Vec::with_capacity(total_len);
@@ -416,7 +387,7 @@ fn build_dataplane_probe(src: Ipv4Addr) -> Vec<u8> {
     pkt.push(17);
     pkt.extend_from_slice(&[0x00, 0x00]);
     pkt.extend_from_slice(&src.octets());
-    pkt.extend_from_slice(&Ipv4Addr::new(8, 8, 8, 8).octets());
+    pkt.extend_from_slice(&crate::dns::probe_resolver().octets());
     let csum = ipv4_checksum(&pkt[0..20]);
     pkt[10..12].copy_from_slice(&csum.to_be_bytes());
     let sport: u16 = rand::rng().random_range(20000..60000);
@@ -442,7 +413,9 @@ async fn send_dataplane_probe(
             sock.send(&v).await?;
         }
         TunnResult::Err(e) => {
-            return Err(AetherError::Other(format!("dataplane encap: {e:?}")));
+            return Err(AetherError::from(WireGuardError::Encapsulation(format!(
+                "{e:?}"
+            ))));
         }
         _ => {}
     }
@@ -460,14 +433,14 @@ async fn verify_dataplane(
     start: Instant,
     deadline: Instant,
 ) -> Result<Duration> {
-    let probe = build_dataplane_probe(local_ipv4);
+    let probe = || build_dataplane_probe(local_ipv4);
     let mut out_buf = vec![0u8; MAX_PACKET];
     let mut recv_buf = vec![0u8; MAX_PACKET];
     let mut tmp_buf = vec![0u8; MAX_PACKET];
 
     let mut successes: u32 = 0;
     let mut last_probe_at = Instant::now();
-    send_dataplane_probe(sock, tunn, client_id, &probe, &mut out_buf).await?;
+    send_dataplane_probe(sock, tunn, client_id, &probe(), &mut out_buf).await?;
     let mut resend_at = last_probe_at + Duration::from_millis(700);
 
     loop {
@@ -478,10 +451,10 @@ async fn verify_dataplane(
                 successes,
                 DATAPLANE_REQUIRED_SUCCESSES
             );
-            return Err(AetherError::Other("dataplane timeout".into()));
+            return Err(AetherError::from(WireGuardError::DataPlaneTimeout));
         }
         if now >= resend_at {
-            let _ = send_dataplane_probe(sock, tunn, client_id, &probe, &mut out_buf).await;
+            let _ = send_dataplane_probe(sock, tunn, client_id, &probe(), &mut out_buf).await;
             last_probe_at = now;
             resend_at = now + Duration::from_millis(700);
         }
@@ -506,7 +479,7 @@ async fn verify_dataplane(
                             return Ok(elapsed);
                         }
                         let next_at = Instant::now().max(last_probe_at + DATAPLANE_PROBE_GAP);
-                        let _ = send_dataplane_probe(sock, tunn, client_id, &probe, &mut out_buf).await;
+                        let _ = send_dataplane_probe(sock, tunn, client_id, &probe(), &mut out_buf).await;
                         last_probe_at = next_at;
                         resend_at = next_at + Duration::from_millis(700);
                     }
@@ -523,41 +496,40 @@ async fn verify_dataplane(
     }
 }
 
-pub async fn verify_endpoint(
-    peer: SocketAddr,
-    private_key: [u8; 32],
-    peer_public: [u8; 32],
-    client_id: [u8; 3],
-    local_ipv4: Ipv4Addr,
-    aethernoize: &AetherNoizeConfig,
+#[derive(Clone, Copy)]
+pub struct Probe<'a> {
+    pub peer: SocketAddr,
+    pub private_key: [u8; 32],
+    pub peer_public: [u8; 32],
+    pub client_id: [u8; 3],
+    pub local_ipv4: Ipv4Addr,
+    pub aethernoize: &'a AetherNoizeConfig,
+    pub keepalive: Option<u16>,
+}
+
+pub async fn verify_endpoint(probe: &Probe<'_>, timeout: Duration) -> Result<Duration> {
+    let (elapsed, _session) = verify_endpoint_keep_session(probe, timeout).await?;
+    Ok(elapsed)
+}
+
+fn data_check_enabled() -> bool {
+    crate::settings::var("AETHER_WG_NO_DATA_CHECK").is_err()
+}
+
+pub async fn verify_endpoint_keep_session(
+    probe: &Probe<'_>,
     timeout: Duration,
-    keepalive: Option<u16>,
-) -> Result<Duration> {
-    let (elapsed, _session) = verify_endpoint_keep_session(
+) -> Result<(Duration, EstablishedSession)> {
+    let Probe {
         peer,
         private_key,
         peer_public,
         client_id,
         local_ipv4,
         aethernoize,
-        timeout,
         keepalive,
-    )
-    .await?;
-    Ok(elapsed)
-}
-
-pub async fn verify_endpoint_keep_session(
-    peer: SocketAddr,
-    private_key: [u8; 32],
-    peer_public: [u8; 32],
-    client_id: [u8; 3],
-    local_ipv4: Ipv4Addr,
-    aethernoize: &AetherNoizeConfig,
-    timeout: Duration,
-    keepalive: Option<u16>,
-) -> Result<(Duration, EstablishedSession)> {
-    let data_check = std::env::var("AETHER_WG_NO_DATA_CHECK").is_err();
+    } = *probe;
+    let data_check = data_check_enabled();
     log::trace!(
         "[wg] verify {} obf={} data_check={}",
         peer,
@@ -598,7 +570,7 @@ pub async fn verify_endpoint_keep_session(
         }
         other => {
             log::warn!("[wg] unexpected encap result: {:?}", other);
-            return Err(AetherError::Other("handshake init failed".into()));
+            return Err(AetherError::from(WireGuardError::HandshakeInit));
         }
     };
 
@@ -614,7 +586,7 @@ pub async fn verify_endpoint_keep_session(
     loop {
         if Instant::now() >= deadline {
             log::trace!("[wg] timeout after {} recv attempts", attempts);
-            return Err(AetherError::Other("verify timeout".into()));
+            return Err(AetherError::from(WireGuardError::VerifyTimeout));
         }
 
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -707,14 +679,14 @@ pub async fn verify_endpoint_keep_session(
                         sock.send(&pkt_vec).await?;
                     }
                     TunnResult::Err(e) => {
-                        return Err(AetherError::Other(format!("wireguard timer failed: {e:?}")));
+                        return Err(AetherError::from(WireGuardError::Timer(format!("{e:?}"))));
                     }
                     _ => {}
                 }
             }
             _ = tokio::time::sleep(remaining) => {
                 log::trace!("[wg] sleep timeout");
-                return Err(AetherError::Other("verify timeout".into()));
+                return Err(AetherError::from(WireGuardError::VerifyTimeout));
             }
         }
     }
@@ -822,6 +794,14 @@ pub fn wg_prefixes_v6() -> Vec<&'static str> {
     crate::prober::prioritize(WG_PREFIXES_V6, WG_ZT_PREFIXES_V6)
 }
 
+pub(crate) fn known_endpoint(ip: IpAddr) -> bool {
+    WG_PREFIXES_V4
+        .iter()
+        .chain(WG_PREFIXES_V6)
+        .filter_map(|range| range.parse::<ipnet::IpNet>().ok())
+        .any(|range| range.contains(&ip))
+}
+
 pub fn wg_seeds_v4() -> Vec<&'static str> {
     if ptech_enabled() { return PTECH_CIDRS_V4.iter().map(|c| c.split('/').next().unwrap_or(c)).collect(); }
     crate::prober::prioritize(WG_SEEDS_V4, &["162.159.193.1"])
@@ -861,7 +841,7 @@ mod tests {
 
     #[test]
     fn the_consumer_range_leads_when_no_team_is_configured() {
-        std::env::remove_var("AETHER_TEAM");
+        crate::settings::remove("AETHER_TEAM");
         assert_eq!(wg_prefixes_v4().first(), Some(&"162.159.192.0/24"));
         assert_eq!(wg_prefixes_v6().first(), Some(&"2606:4700:d0::/64"));
     }
@@ -886,31 +866,6 @@ mod tests {
             let (addr, bits) = entry.split_once('/').expect("cidr");
             assert!(addr.parse::<std::net::Ipv6Addr>().is_ok(), "{entry}");
             assert!(bits.parse::<u8>().is_ok(), "{entry}");
-        }
-    }
-
-    #[test]
-    fn an_icmp_port_unreachable_is_treated_as_transient() {
-        assert!(is_transient_socket_error(&Error::from(
-            ErrorKind::ConnectionRefused
-        )));
-    }
-
-    #[test]
-    fn the_usual_transient_udp_errors_do_not_end_the_tunnel() {
-        for kind in [
-            ErrorKind::ConnectionReset,
-            ErrorKind::ConnectionAborted,
-            ErrorKind::HostUnreachable,
-            ErrorKind::NetworkUnreachable,
-            ErrorKind::Interrupted,
-            ErrorKind::WouldBlock,
-            ErrorKind::TimedOut,
-        ] {
-            assert!(
-                is_transient_socket_error(&Error::from(kind)),
-                "{kind:?} should be transient"
-            );
         }
     }
 
@@ -943,7 +898,7 @@ mod tests {
             ErrorKind::InvalidInput,
         ] {
             assert!(
-                !is_transient_socket_error(&Error::from(kind)),
+                !crate::egress::is_transient_socket_error(&Error::from(kind)),
                 "{kind:?} should be fatal"
             );
         }
@@ -956,14 +911,16 @@ mod tests {
         let profile = aethernoize::from_profile("off");
         let verifier = tokio::spawn(async move {
             verify_endpoint(
-                peer,
-                [7u8; 32],
-                [9u8; 32],
-                [1u8, 2, 3],
-                "172.16.0.2".parse().unwrap(),
-                &profile,
+                &Probe {
+                    peer,
+                    private_key: [7u8; 32],
+                    peer_public: [9u8; 32],
+                    client_id: [1u8, 2, 3],
+                    local_ipv4: "172.16.0.2".parse().unwrap(),
+                    aethernoize: &profile,
+                    keepalive: None,
+                },
                 Duration::from_secs(4),
-                None,
             )
             .await
         });

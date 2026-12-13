@@ -137,6 +137,7 @@ CPP_CODE = code_only(CPP)
 FFI = (ROOT / "core/aether/src/ffi.rs").read_text(encoding="utf-8")
 API = (ROOT / "core/aether/src/api.rs").read_text(encoding="utf-8")
 LIB = (ROOT / "core/aether/src/lib.rs").read_text(encoding="utf-8")
+MODE = (ROOT / "core/aether/src/modes/masque.rs").read_text(encoding="utf-8")
 
 
 # ---- item 1: the stored name and its wiring --------------------------------
@@ -365,18 +366,20 @@ class Item3Probe(unittest.TestCase):
         self.assertTrue("aether_job_cancel(" in CPP_CODE, "a stuck check is cancelled, not waited on forever")
 
     def test_the_engine_takes_the_name_from_the_job(self):
-        self.assertTrue("sni: Option<String>" in FFI, "")
-        self.assertTrue("spec.masque_sni = Some(" in FFI, "")
-        self.assertTrue("pub masque_sni: Option<String>" in API, "")
-        self.assertTrue("let over = spec.masque_sni.clone();" in API, "")
-        self.assertTrue("quick_verify_masque_peer(identity, peer, ech, over.as_deref())" in API, "")
-        self.assertTrue("over: Option<&str>" in LIB, "")
-        self.assertTrue("quic::masque_sni_of(name)" in LIB, "")
+        # A job names its own server name (the host's SNI row): the payload carries it, the
+        # spec holds it, and the check sends it instead of the environment's name.
+        self.assertIn("sni: Option<String>", FFI)
+        self.assertIn("spec.masque_sni = Some(", FFI)
+        self.assertIn("pub masque_sni: Option<String>", API)
+        self.assertIn("spec.masque_sni.as_deref()", API)
+        self.assertIn("over: Option<&str>", MODE)
+        self.assertIn("Some(name) => name.to_string()", MODE)
 
     def test_the_live_session_keeps_the_environment_name(self):
-        # run_masque's three own verifications pass no override, so a tunnel
-        # keeps verifying with the name the environment gave it.
-        self.assertEqual(3, LIB.count("tls::session_ech(), None)"))
+        # Every verification the live session makes passes no override, so a tunnel keeps
+        # verifying with the name the environment gave it, never with a job's name.
+        self.assertEqual(5, MODE.count("noize_config(), None)"))
+        self.assertNotIn("noize_config(), Some(", MODE)
 
     def test_it_dials_the_ring_and_ends_at_a_known_edge(self):
         # 3.4.70: the record's ring, with the fallback edge appended last.
@@ -429,8 +432,8 @@ class Strings(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 611" in GRADLE, "")
-        self.assertTrue('versionName = "3.5.9"' in GRADLE, "")
+        self.assertTrue("versionCode = 612" in GRADLE, "")
+        self.assertTrue('versionName = "3.5.10"' in GRADLE, "")
 
 
 if __name__ == "__main__":

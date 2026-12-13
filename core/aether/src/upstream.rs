@@ -6,18 +6,68 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 
 use crate::error::AetherError;
+use crate::socks::{ATYP_DOMAIN, ATYP_V4, ATYP_V6, CMD_CONNECT, CMD_UDP_ASSOCIATE, REP_OK, VER};
 use crate::Result;
 
-const VER: u8 = 0x05;
+#[derive(Debug, thiserror::Error)]
+pub enum UpstreamError {
+    #[error("--upstream cannot be used: {0}; aether ends rather than connect around it")]
+    Unusable(String),
+    #[error("{0} is not an upstream proxy kind aether understands")]
+    UnknownKind(String),
+    #[error(
+        "an https:// upstream with a password is refused: aether talks to its upstream over \
+         plain http, which would send the password in the clear; use http:// only if that is \
+         acceptable, or socks5://"
+    )]
+    PasswordOverHttps,
+    #[error("{url} is unusable: {reason}")]
+    UnusableUrl { url: String, reason: String },
+    #[error("the upstream proxy at {0} did not answer in time")]
+    Silent(String),
+    #[error("only a socks5 proxy can carry udp, an http proxy cannot")]
+    UdpNeedsSocks5,
+    #[error("the upstream proxy at {0} never opened a udp relay")]
+    NoUdpRelay(String),
+    #[error("the upstream proxy did not speak socks5")]
+    NotSocks5,
+    #[error("the upstream proxy skipped authentication even though credentials are configured")]
+    SkippedAuthentication,
+    #[error("the upstream proxy rejected every authentication method offered")]
+    NoAcceptableMethod,
+    #[error("the upstream proxy asked for authentication method {0}, which aether cannot do")]
+    UnknownMethod(u8),
+    #[error("the upstream proxy credentials are longer than socks5 allows")]
+    CredentialsTooLong,
+    #[error("the upstream proxy answered the password negotiation with the wrong version")]
+    WrongAuthVersion,
+    #[error("the upstream proxy refused the credentials supplied")]
+    CredentialsRefused,
+    #[error("the upstream proxy sent an oversized answer")]
+    OversizedAnswer,
+    #[error("the upstream proxy closed before answering the connect")]
+    ClosedBeforeAnswer,
+    #[error("the upstream proxy answer was not http")]
+    NotHttp,
+    #[error("the upstream proxy answered {0} to the connect")]
+    ConnectRefused(u16),
+    #[error("{0} is not a host and port an upstream proxy can live at")]
+    BadEndpoint(String),
+    #[error("{0:?} is no name a socks5 proxy can be asked for")]
+    BadName(String),
+    #[error("the upstream proxy answered with something other than socks5")]
+    AnsweredNotSocks5,
+    #[error("the upstream proxy refused the request with code {0}")]
+    RequestRefused(u8),
+    #[error("the upstream proxy sent address type {0}, which aether cannot read")]
+    UnknownAddressType(u8),
+    #[error("{0} does not resolve to a usable relay address")]
+    Unresolvable(String),
+}
+
 const AUTH_NONE: u8 = 0x00;
 const AUTH_USERPASS: u8 = 0x02;
 const AUTH_REJECTED: u8 = 0xff;
-const CMD_CONNECT: u8 = 0x01;
-const CMD_ASSOCIATE: u8 = 0x03;
-const ATYP_V4: u8 = 0x01;
-const ATYP_NAME: u8 = 0x03;
-const ATYP_V6: u8 = 0x04;
-const REP_OK: u8 = 0x00;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -57,30 +107,66 @@ impl std::fmt::Debug for Upstream {
     }
 }
 
-/// The proxy AETHER_UPSTREAM names, as it names it now. It is looked up on every call rather
-/// than once: --tor-reverse and --psiphon-reverse name their carrier only when it is up, and tor
-/// looks the setting up while it bootstraps, to fetch bridges, so an answer kept from then sent
-/// the registration and the tunnel past the carrier instead of through it. A setting is parsed,
-/// and announced, only when it changes.
+tokio::task_local! {
+    /// The proxy one task goes through instead of AETHER_UPSTREAM, see [`through`].
+    static TASK_UPSTREAM: Upstream;
+}
+
+/// Runs `future` with the connections it makes going through `proxy` instead of AETHER_UPSTREAM.
+/// The setting stays as it is, and every other task of the process keeps going through it, so one
+/// call can be sent elsewhere, as gool sends the registration of its wireguard identity through
+/// its tunnel, without the rest of the process following it. A task `future` spawns goes through
+/// the setting as well.
+pub async fn through<F: std::future::Future>(proxy: Upstream, future: F) -> F::Output {
+    TASK_UPSTREAM.scope(proxy, future).await
+}
+
+/// The proxy AETHER_UPSTREAM names, as it names it now, or the one a task runs [`through`]. It is
+/// looked up on every call rather than once: --tor-reverse and --psiphon-reverse name their
+/// carrier only when it is up, and tor looks the setting up while it bootstraps, to fetch bridges,
+/// so an answer kept from then sent the registration and the tunnel past the carrier instead of
+/// through it. A setting is parsed, and announced, only when it changes.
 pub fn configured() -> Option<Upstream> {
+    if let Ok(proxy) = TASK_UPSTREAM.try_with(Upstream::clone) {
+        return Some(proxy);
+    }
     static SEEN: std::sync::Mutex<Option<(String, Option<Upstream>)>> = std::sync::Mutex::new(None);
-    let raw = std::env::var("AETHER_UPSTREAM").unwrap_or_default();
+    let raw = crate::settings::var("AETHER_UPSTREAM").unwrap_or_default();
     let mut seen = SEEN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     remembered(&mut seen, raw)
 }
 
+/// Stops aether when AETHER_UPSTREAM, which --upstream sets, names a proxy it cannot dial through:
+/// [`configured`] sets such a setting aside, and every connection would then go straight out,
+/// around the proxy the user named. A blank setting names none.
+pub fn check_setting() -> Result<()> {
+    usable(&crate::settings::var("AETHER_UPSTREAM").unwrap_or_default())
+}
+
+/// Whether `raw`, a setting of AETHER_UPSTREAM, is blank or names a proxy aether can dial through.
+fn usable(raw: &str) -> Result<()> {
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+    Upstream::parse(raw)
+        .map(|_| ())
+        .map_err(|e| AetherError::from(UpstreamError::Unusable(e.detail())))
+}
+
 /// The hold on AETHER_UPSTREAM of a test: the variable is the whole process's, and the tests run
 /// side by side, so each test that sets it, or that dials through the setting, holds it first.
 /// Let go, the hold clears the variable, which a test that failed half way may have left set.
 #[cfg(test)]
-pub(crate) struct SettingHeld(tokio::sync::MutexGuard<'static, ()>);
+pub(crate) struct SettingHeld {
+    _held: tokio::sync::MutexGuard<'static, ()>,
+}
 
 #[cfg(test)]
 impl Drop for SettingHeld {
     fn drop(&mut self) {
-        std::env::remove_var("AETHER_UPSTREAM");
+        crate::settings::remove("AETHER_UPSTREAM");
     }
 }
 
@@ -92,8 +178,8 @@ pub(crate) async fn hold_setting() -> SettingHeld {
         .get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
         .await;
-    std::env::remove_var("AETHER_UPSTREAM");
-    SettingHeld(held)
+    crate::settings::remove("AETHER_UPSTREAM");
+    SettingHeld { _held: held }
 }
 
 /// The proxy `raw` names, parsed once per setting: while the setting stays the same, the proxy
@@ -111,7 +197,7 @@ fn remembered(seen: &mut Option<(String, Option<Upstream>)>, raw: String) -> Opt
 
 impl Upstream {
     pub fn from_env() -> Option<Self> {
-        Self::from_value(&std::env::var("AETHER_UPSTREAM").ok()?)
+        Self::from_value(&crate::settings::var("AETHER_UPSTREAM").ok()?)
     }
 
     /// The proxy `raw` names, announced in the log; none when it is blank or cannot be read.
@@ -149,8 +235,8 @@ impl Upstream {
             "socks5" | "socks5h" | "socks" => Kind::Socks5,
             "http" | "https" => Kind::Http,
             other => {
-                return Err(AetherError::Other(format!(
-                    "{other} is not an upstream proxy kind aether understands"
+                return Err(AetherError::from(UpstreamError::UnknownKind(
+                    other.to_string(),
                 )))
             }
         };
@@ -162,12 +248,7 @@ impl Upstream {
 
         if scheme == "https" {
             if credentials.is_some() {
-                return Err(AetherError::Other(
-                    "an https:// upstream with a password is refused: aether talks to its upstream \
-                     over plain http, which would send the password in the clear; use http:// \
-                     only if that is acceptable, or socks5://"
-                        .into(),
-                ));
+                return Err(AetherError::from(UpstreamError::PasswordOverHttps));
             }
             log::warn!(
                 "[-] the upstream is written as https:// but aether talks to it over plain http; \
@@ -226,29 +307,47 @@ impl Upstream {
             Kind::Socks5 => "socks5",
             Kind::Http => "http",
         };
-        let credentials = match (&self.user, &self.password) {
+        format!("{scheme}://{}{host}:{}", self.credentials(), self.port)
+    }
+
+    /// The proxy tor can dial its relays and bridges through, as tor's outbound proxy takes it: a
+    /// socks5 proxy at an address, with no name to resolve, and any credentials written into the
+    /// address. One with a password is taken on this machine only: tor prints a proxy elsewhere in
+    /// its log, password and all.
+    pub fn tor_proxy(&self) -> Option<String> {
+        if self.kind != Kind::Socks5 {
+            return None;
+        }
+        let ip: IpAddr = self.host.parse().ok()?;
+        if self.user.is_some() && !ip.is_loopback() {
+            return None;
+        }
+        Some(format!(
+            "socks5://{}{}",
+            self.credentials(),
+            SocketAddr::new(ip, self.port)
+        ))
+    }
+
+    /// The credentials as a proxy's address carries them, percent-encoded and ending in @; empty
+    /// without a user.
+    fn credentials(&self) -> String {
+        match (&self.user, &self.password) {
             (Some(user), Some(password)) => {
                 format!("{}:{}@", percent_encode(user), percent_encode(password))
             }
             (Some(user), None) => format!("{}@", percent_encode(user)),
             _ => String::new(),
-        };
-        format!("{scheme}://{credentials}{host}:{}", self.port)
-    }
-
-    /// The address tor can dial its relays and bridges through: a socks5 proxy at an address, with
-    /// no name to resolve and no password, which is what tor's outbound proxy takes.
-    pub fn socks_address(&self) -> Option<SocketAddr> {
-        if self.kind != Kind::Socks5 || self.user.is_some() {
-            return None;
         }
-        let ip: IpAddr = self.host.parse().ok()?;
-        Some(SocketAddr::new(ip, self.port))
     }
 
     pub fn as_reqwest_proxy(&self) -> Result<reqwest::Proxy> {
-        let proxy = reqwest::Proxy::all(self.url())
-            .map_err(|error| AetherError::Other(format!("{} is unusable: {error}", self.url())))?;
+        let proxy = reqwest::Proxy::all(self.url()).map_err(|error| {
+            AetherError::from(UpstreamError::UnusableUrl {
+                url: self.url(),
+                reason: error.to_string(),
+            })
+        })?;
 
         match &self.user {
             Some(user) => Ok(proxy.basic_auth(user, self.password.as_deref().unwrap_or(""))),
@@ -295,18 +394,13 @@ impl Upstream {
 
         match tokio::time::timeout(HANDSHAKE_TIMEOUT, attempt).await {
             Ok(result) => result,
-            Err(_) => Err(AetherError::Other(format!(
-                "the upstream proxy at {} did not answer in time",
-                self.endpoint()
-            ))),
+            Err(_) => Err(AetherError::from(UpstreamError::Silent(self.endpoint()))),
         }
     }
 
     pub async fn associate(&self) -> Result<UdpRelay> {
         if self.kind != Kind::Socks5 {
-            return Err(AetherError::Other(
-                "only a socks5 proxy can carry udp, an http proxy cannot".into(),
-            ));
+            return Err(AetherError::from(UpstreamError::UdpNeedsSocks5));
         }
 
         let attempt = async {
@@ -315,7 +409,7 @@ impl Upstream {
             self.socks_greet(&mut control).await?;
 
             let unspecified = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
-            let request = encode_request(CMD_ASSOCIATE, unspecified);
+            let request = encode_request(CMD_UDP_ASSOCIATE, unspecified);
             control.write_all(&request).await?;
             let bound = read_reply(&mut control).await?;
 
@@ -337,9 +431,8 @@ impl Upstream {
 
         match tokio::time::timeout(HANDSHAKE_TIMEOUT, attempt).await {
             Ok(result) => result,
-            Err(_) => Err(AetherError::Other(format!(
-                "the upstream proxy at {} never opened a udp relay",
-                self.endpoint()
+            Err(_) => Err(AetherError::from(UpstreamError::NoUdpRelay(
+                self.endpoint(),
             ))),
         }
     }
@@ -356,24 +449,15 @@ impl Upstream {
         let mut answer = [0u8; 2];
         stream.read_exact(&mut answer).await?;
         if answer[0] != VER {
-            return Err(AetherError::Other(
-                "the upstream proxy did not speak socks5".into(),
-            ));
+            return Err(AetherError::from(UpstreamError::NotSocks5));
         }
 
         match answer[1] {
-            AUTH_NONE if wants_auth => Err(AetherError::Other(
-                "the upstream proxy skipped authentication even though credentials are configured"
-                    .into(),
-            )),
+            AUTH_NONE if wants_auth => Err(AetherError::from(UpstreamError::SkippedAuthentication)),
             AUTH_NONE => Ok(()),
             AUTH_USERPASS => self.socks_authenticate(stream).await,
-            AUTH_REJECTED => Err(AetherError::Other(
-                "the upstream proxy rejected every authentication method offered".into(),
-            )),
-            other => Err(AetherError::Other(format!(
-                "the upstream proxy asked for authentication method {other}, which aether cannot do"
-            ))),
+            AUTH_REJECTED => Err(AetherError::from(UpstreamError::NoAcceptableMethod)),
+            other => Err(AetherError::from(UpstreamError::UnknownMethod(other))),
         }
     }
 
@@ -382,9 +466,7 @@ impl Upstream {
         let password = self.password.clone().unwrap_or_default();
 
         if user.len() > 255 || password.len() > 255 {
-            return Err(AetherError::Other(
-                "the upstream proxy credentials are longer than socks5 allows".into(),
-            ));
+            return Err(AetherError::from(UpstreamError::CredentialsTooLong));
         }
 
         let mut message = Vec::with_capacity(3 + user.len() + password.len());
@@ -398,15 +480,10 @@ impl Upstream {
         let mut answer = [0u8; 2];
         stream.read_exact(&mut answer).await?;
         if answer[0] != 0x01 {
-            return Err(AetherError::Other(
-                "the upstream proxy answered the password negotiation with the wrong version"
-                    .into(),
-            ));
+            return Err(AetherError::from(UpstreamError::WrongAuthVersion));
         }
         if answer[1] != 0x00 {
-            return Err(AetherError::Other(
-                "the upstream proxy refused the credentials supplied".into(),
-            ));
+            return Err(AetherError::from(UpstreamError::CredentialsRefused));
         }
         Ok(())
     }
@@ -430,14 +507,10 @@ impl Upstream {
         let mut byte = [0u8; 1];
         loop {
             if head.len() > 8192 {
-                return Err(AetherError::Other(
-                    "the upstream proxy sent an oversized answer".into(),
-                ));
+                return Err(AetherError::from(UpstreamError::OversizedAnswer));
             }
             if stream.read(&mut byte).await? == 0 {
-                return Err(AetherError::Other(
-                    "the upstream proxy closed before answering the connect".into(),
-                ));
+                return Err(AetherError::from(UpstreamError::ClosedBeforeAnswer));
             }
             head.push(byte[0]);
             if head.ends_with(b"\r\n\r\n") {
@@ -445,13 +518,10 @@ impl Upstream {
             }
         }
 
-        let status = http_status(&head)
-            .ok_or_else(|| AetherError::Other("the upstream proxy answer was not http".into()))?;
+        let status = http_status(&head).ok_or_else(|| AetherError::from(UpstreamError::NotHttp))?;
 
         if !(200..300).contains(&status) {
-            return Err(AetherError::Other(format!(
-                "the upstream proxy answered {status} to the connect"
-            )));
+            return Err(AetherError::from(UpstreamError::ConnectRefused(status)));
         }
         Ok(())
     }
@@ -601,7 +671,6 @@ async fn attach_detour_via(
         if let Err(error) = pump(shim, client, peer, relay).await {
             log::warn!("[-] the upstream udp relay for {peer} stopped: {error}");
         }
-        forget_detour(client, id);
     });
 
     Ok(DetourGuard(Some((client, id, task.abort_handle()))))
@@ -665,11 +734,7 @@ async fn pump(
 }
 
 fn split_endpoint(endpoint: &str) -> Result<(String, u16)> {
-    let malformed = || {
-        AetherError::Other(format!(
-            "{endpoint} is not a host and port an upstream proxy can live at"
-        ))
-    };
+    let malformed = || AetherError::from(UpstreamError::BadEndpoint(endpoint.to_string()));
 
     if let Some(rest) = endpoint.strip_prefix('[') {
         let (host, tail) = rest.split_once(']').ok_or_else(malformed)?;
@@ -761,13 +826,9 @@ pub fn encode_name_request(command: u8, name: &str, port: u16) -> Result<Vec<u8>
     let length = u8::try_from(name.len())
         .ok()
         .filter(|length| *length > 0)
-        .ok_or_else(|| {
-            AetherError::Other(format!(
-                "{name:?} is no name a socks5 proxy can be asked for"
-            ))
-        })?;
+        .ok_or_else(|| AetherError::from(UpstreamError::BadName(name.to_string())))?;
     let mut out = Vec::with_capacity(7 + name.len());
-    out.extend_from_slice(&[VER, command, 0x00, ATYP_NAME, length]);
+    out.extend_from_slice(&[VER, command, 0x00, ATYP_DOMAIN, length]);
     out.extend_from_slice(name.as_bytes());
     out.extend_from_slice(&port.to_be_bytes());
     Ok(out)
@@ -805,7 +866,7 @@ pub fn decode_udp_header(buf: &[u8]) -> Option<(SocketAddr, usize)> {
             let port = u16::from_be_bytes([buf[20], buf[21]]);
             Some((SocketAddr::new(IpAddr::V6(octets.into()), port), 22))
         }
-        ATYP_NAME => {
+        ATYP_DOMAIN => {
             let length = *buf.get(4)? as usize;
             let end = 5 + length;
             if buf.len() < end + 2 {
@@ -825,15 +886,10 @@ async fn read_reply(stream: &mut TcpStream) -> Result<SocketAddr> {
     stream.read_exact(&mut head).await?;
 
     if head[0] != VER {
-        return Err(AetherError::Other(
-            "the upstream proxy answered with something other than socks5".into(),
-        ));
+        return Err(AetherError::from(UpstreamError::AnsweredNotSocks5));
     }
     if head[1] != REP_OK {
-        return Err(AetherError::Other(format!(
-            "the upstream proxy refused the request with code {}",
-            head[1]
-        )));
+        return Err(AetherError::from(UpstreamError::RequestRefused(head[1])));
     }
 
     let ip = match head[3] {
@@ -847,7 +903,7 @@ async fn read_reply(stream: &mut TcpStream) -> Result<SocketAddr> {
             stream.read_exact(&mut octets).await?;
             IpAddr::V6(octets.into())
         }
-        ATYP_NAME => {
+        ATYP_DOMAIN => {
             let mut length = [0u8; 1];
             stream.read_exact(&mut length).await?;
             let mut name = vec![0u8; length[0] as usize];
@@ -856,11 +912,7 @@ async fn read_reply(stream: &mut TcpStream) -> Result<SocketAddr> {
                 .parse::<IpAddr>()
                 .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
         }
-        other => {
-            return Err(AetherError::Other(format!(
-                "the upstream proxy sent address type {other}, which aether cannot read"
-            )))
-        }
+        other => return Err(AetherError::from(UpstreamError::UnknownAddressType(other))),
     };
 
     let mut port = [0u8; 2];
@@ -886,14 +938,122 @@ async fn relay_address(bound: SocketAddr, host: &str, port: u16) -> Result<Socke
     tokio::net::lookup_host((host, relay_port))
         .await?
         .next()
-        .ok_or_else(|| {
-            AetherError::Other(format!("{host} does not resolve to a usable relay address"))
-        })
+        .ok_or_else(|| AetherError::from(UpstreamError::Unresolvable(host.to_string())))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_aether_can_dial_through_or_none_lets_it_start() {
+        for raw in [
+            "",
+            "   ",
+            "socks5://127.0.0.1:1080",
+            "socks5h://user:secret@[::1]:1080",
+            "http://proxy.example:8080",
+        ] {
+            assert!(usable(raw).is_ok(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_setting_aether_would_set_aside_stops_it_instead_of_going_around_it() {
+        for raw in [
+            "socks5://127.0.0.1:0",
+            "socks5://127.0.0.1",
+            "ftp://127.0.0.1:21",
+            "https://user:secret@proxy.example:443",
+        ] {
+            let error = usable(raw).unwrap_err().to_string();
+            assert!(
+                error.starts_with("--upstream cannot be used: ")
+                    && error.ends_with("aether ends rather than connect around it")
+                    && !error.contains("used: other: "),
+                "{raw}: {error}"
+            );
+            // The password a setting carries stays out of what aether prints.
+            assert!(!error.contains("secret"), "{error}");
+        }
+        assert_eq!(
+            usable("socks5://127.0.0.1:0").unwrap_err().to_string(),
+            "--upstream cannot be used: 127.0.0.1:0 is not a host and port an upstream \
+             proxy can live at; aether ends rather than connect around it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_task_through_a_proxy_of_its_own_leaves_the_rest_on_the_setting() {
+        let _setting = hold_setting().await;
+        crate::settings::set("AETHER_UPSTREAM", "socks5://127.0.0.1:1080");
+        let tunnel = Upstream::parse("socks5h://127.0.0.1:2080").expect("proxy");
+
+        // Another task looks while the one inside is still there.
+        let (look, looking) = tokio::sync::oneshot::channel::<()>();
+        let (seen, saw) = tokio::sync::oneshot::channel::<Option<Upstream>>();
+        tokio::spawn(async move {
+            looking.await.ok();
+            seen.send(configured()).ok();
+        });
+        let (inside, beside, spawned) = through(tunnel, async move {
+            look.send(()).ok();
+            let beside = saw.await.expect("the other task");
+            let spawned = tokio::spawn(async { configured() })
+                .await
+                .expect("a task of its own");
+            (configured(), beside, spawned)
+        })
+        .await;
+
+        assert_eq!(inside.map(|proxy| proxy.port), Some(2080));
+        assert_eq!(beside.map(|proxy| proxy.port), Some(1080));
+        assert_eq!(spawned.map(|proxy| proxy.port), Some(1080));
+        // The setting itself was never touched, and the task is back on it once out.
+        assert_eq!(
+            crate::settings::var("AETHER_UPSTREAM").as_deref(),
+            Ok("socks5://127.0.0.1:1080")
+        );
+        assert_eq!(configured().map(|proxy| proxy.port), Some(1080));
+    }
+
+    #[tokio::test]
+    async fn a_call_to_the_api_through_a_proxy_of_its_own_goes_to_that_proxy_alone() {
+        let _setting = hold_setting().await;
+        // The setting names a proxy that only counts the connections it gets.
+        let setting = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        crate::settings::set(
+            "AETHER_UPSTREAM",
+            format!("socks5://{}", setting.local_addr().unwrap()),
+        );
+        let (tunnel, server) = fake_socks_http_server().await;
+        let tunnel = Upstream::parse(&format!("socks5h://{tunnel}")).unwrap();
+
+        let headers = Vec::new();
+        let request = crate::https::Request {
+            method: "POST",
+            host: "api.cloudflareclient.com",
+            port: 443,
+            address: None,
+            sni: None,
+            path: "/v0a4005/reg",
+            headers: &headers,
+            body: None,
+        };
+        let fingerprint = crate::tls::Fingerprint::default();
+        let call = crate::https::send(&request, &fingerprint, None, Duration::from_secs(5));
+        // The fake answers in plain HTTP, so the handshake fails: where the call went is what
+        // counts.
+        let _ = through(tunnel, call).await;
+
+        let target = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("the call went to the proxy of its own")
+            .unwrap();
+        assert_eq!(target.as_deref(), Some("api.cloudflareclient.com"));
+        let dialled = tokio::time::timeout(Duration::from_millis(100), setting.accept()).await;
+        assert!(dialled.is_err(), "the call went to the setting's proxy too");
+    }
 
     #[test]
     fn a_proxy_named_after_the_first_look_is_still_used() {
@@ -924,16 +1084,41 @@ mod tests {
     }
 
     #[test]
-    fn tor_takes_a_socks5_proxy_at_an_address_without_a_password_only() {
-        let at = |raw: &str| Upstream::parse(raw).unwrap().socks_address();
+    fn tor_takes_a_socks5_proxy_at_an_address_with_a_password_on_this_machine_only() {
+        let at = |raw: &str| Upstream::parse(raw).unwrap().tor_proxy();
         assert_eq!(
-            at("socks5://127.0.0.1:10821"),
-            "127.0.0.1:10821".parse().ok()
+            at("socks5://127.0.0.1:10821").as_deref(),
+            Some("socks5://127.0.0.1:10821")
         );
-        assert_eq!(at("socks5://[::1]:1080"), "[::1]:1080".parse().ok());
+        assert_eq!(
+            at("socks5://203.0.113.7:1080").as_deref(),
+            Some("socks5://203.0.113.7:1080")
+        );
+        assert_eq!(
+            at("socks5://al%40ice:p%3Ass@127.0.0.1:1080").as_deref(),
+            Some("socks5://al%40ice:p%3Ass@127.0.0.1:1080")
+        );
+        assert_eq!(
+            at("socks5://alice:secret@[::1]:1080").as_deref(),
+            Some("socks5://alice:secret@[::1]:1080")
+        );
         assert!(at("http://127.0.0.1:8080").is_none());
         assert!(at("socks5://proxy.example:1080").is_none());
-        assert!(at("socks5://alice:secret@127.0.0.1:1080").is_none());
+        assert!(at("socks5://alice:secret@203.0.113.7:1080").is_none());
+    }
+
+    #[cfg(feature = "tor")]
+    #[test]
+    fn tor_reads_the_password_the_proxy_carries() {
+        let proxy: tor_chanmgr::ProxyProtocol =
+            Upstream::parse("socks5://al%40ice:p%3Ass@127.0.0.1:1080")
+                .unwrap()
+                .tor_proxy()
+                .unwrap()
+                .parse()
+                .unwrap();
+        // Written back from what tor read: the credentials were decoded once, not twice or never.
+        assert_eq!(proxy.to_string(), "socks5://al%40ice:p%3Ass@127.0.0.1:1080");
     }
 
     #[test]
@@ -1061,7 +1246,7 @@ mod tests {
 
             let mut head = [0u8; 4];
             control.read_exact(&mut head).await.unwrap();
-            assert_eq!(head[1], CMD_ASSOCIATE);
+            assert_eq!(head[1], CMD_UDP_ASSOCIATE);
             let mut rest = [0u8; 6];
             control.read_exact(&mut rest).await.unwrap();
 
@@ -1092,7 +1277,7 @@ mod tests {
     async fn a_datagram_makes_the_round_trip_through_a_socks5_relay() {
         let _setting = hold_setting().await;
         let (proxy_address, server) = fake_socks_udp_server().await;
-        std::env::set_var("AETHER_UPSTREAM", format!("socks5://{proxy_address}"));
+        crate::settings::set("AETHER_UPSTREAM", format!("socks5://{proxy_address}"));
 
         let proxy = Upstream::parse(&format!("socks5://{proxy_address}")).unwrap();
         let relay = proxy.associate().await.unwrap();
@@ -1109,7 +1294,7 @@ mod tests {
         assert_eq!(&out[..len], b"pong:ping");
         assert_eq!(origin, peer);
 
-        std::env::remove_var("AETHER_UPSTREAM");
+        crate::settings::remove("AETHER_UPSTREAM");
         server.abort();
     }
 
@@ -1144,6 +1329,47 @@ mod tests {
             "dropping the guard retires the detour"
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_relay_that_dies_never_hands_the_socket_back_to_the_direct_path() {
+        let (proxy_address, server) = fake_socks_udp_server().await;
+        let proxy = Upstream::parse(&format!("socks5://{proxy_address}")).unwrap();
+        let peer: SocketAddr = "162.159.192.1:2408".parse().unwrap();
+
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let detour = attach_detour_via(&proxy, &socket, peer).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let target = relay_target(local, peer);
+
+        socket.send_to(b"ping", target).await.unwrap();
+        let mut buf = [0u8; 64];
+        tokio::time::timeout(Duration::from_secs(3), socket.recv_from(&mut buf))
+            .await
+            .expect("the first answer comes back through the relay")
+            .unwrap();
+        server.await.unwrap();
+
+        let pump_ended = || {
+            detour
+                .0
+                .as_ref()
+                .is_some_and(|(_, _, pump)| pump.is_finished())
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !pump_ended() && tokio::time::Instant::now() < deadline {
+            let _ = socket.send_to(b"again", target).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(pump_ended(), "with the relay gone the pump stops");
+        assert_eq!(
+            relay_target(local, peer),
+            target,
+            "a dead relay leaves the socket on the shim, never on the direct path"
+        );
+
+        drop(detour);
+        assert_eq!(relay_target(local, peer), peer);
     }
 
     #[tokio::test]
@@ -1213,7 +1439,7 @@ mod tests {
                 return None;
             }
             let target = match head[3] {
-                ATYP_NAME => {
+                ATYP_DOMAIN => {
                     let mut len = [0u8; 1];
                     control.read_exact(&mut len).await.ok()?;
                     let mut name = vec![0u8; len[0] as usize];
@@ -1278,7 +1504,7 @@ mod tests {
     #[test]
     fn a_name_goes_to_a_socks5_proxy_as_it_is() {
         let request = encode_name_request(CMD_CONNECT, "api.cloudflareclient.com", 443).unwrap();
-        assert_eq!(request[..5], [VER, CMD_CONNECT, 0x00, ATYP_NAME, 24]);
+        assert_eq!(request[..5], [VER, CMD_CONNECT, 0x00, ATYP_DOMAIN, 24]);
         assert_eq!(&request[5..29], b"api.cloudflareclient.com");
         assert_eq!(request[29..], 443u16.to_be_bytes());
         assert!(encode_name_request(CMD_CONNECT, "", 443).is_err());
@@ -1337,7 +1563,7 @@ mod tests {
     #[tokio::test]
     async fn a_local_peer_is_reached_without_the_proxy() {
         let _setting = hold_setting().await;
-        std::env::set_var("AETHER_UPSTREAM", "socks5://127.0.0.1:9");
+        crate::settings::set("AETHER_UPSTREAM", "socks5://127.0.0.1:9");
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
 
         for local in ["127.0.0.1:53", "10.0.0.1:2408", "192.168.1.1:443"] {
@@ -1353,7 +1579,7 @@ mod tests {
             );
         }
 
-        std::env::remove_var("AETHER_UPSTREAM");
+        crate::settings::remove("AETHER_UPSTREAM");
     }
 
     #[test]

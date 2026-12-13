@@ -12,6 +12,8 @@ APP = ROOT / "app/src/main/java/com/msnguard/vpn"
 SOURCE = (APP / "IdentityProvisioner.kt").read_text()
 UI = (APP / "MainActivity.kt").read_text()
 CORE = (ROOT / "core/aether/src/lib.rs").read_text()
+API_CORE = (ROOT / "core/aether/src/api.rs").read_text()
+PROVISION_CORE = (ROOT / "core/aether/src/provision.rs").read_text()
 URL = "https://repo.maven.apache.org/maven2/org/tomlj/tomlj/2.2.0/tomlj-2.2.0.jar"
 
 
@@ -34,9 +36,12 @@ class IdentityVaultContract(unittest.TestCase):
         self.assertIn('validIdentityFile(masque, true) && validIdentityFile(siblingFile(masque, "secondary"), true)', paths)
         self.assertIn('validIdentityFile(base, false) && validIdentityFile(siblingFile(base, "secondary"), false)', paths)
         self.assertIn('else -> validIdentityFile(base, false)', paths)
-        for suffix in ('"masque"', '"secondary"'):
-            self.assertIn('derive_sibling_path', CORE)
-            self.assertIn(suffix, CORE)
+        # The core derives the same sibling names the cards look for: a masque identity's
+        # sibling where the transport picks its own name, the secondary one at the two-hop
+        # entry points, and the derivation itself in one place.
+        self.assertIn("fn derive_sibling_path", PROVISION_CORE)
+        self.assertIn('derive_sibling_path(base, "masque")', API_CORE)
+        self.assertIn('derive_sibling_path(&primary_path, "secondary")', CORE)
         self.assertIn('"masque" to "MASQUE", "mim" to "MiM", "wireguard" to "WireGuard", "gool" to "WoW"', UI)
         self.assertIn('IdentityProvisioner.hasIdentity(this, vaultProtocolSelected(p))', UI)
         self.assertIn('if (warpSettingPage != null) refreshWarpIdentityCards?.invoke()', UI)

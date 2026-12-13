@@ -7,6 +7,22 @@ use rand::RngExt;
 use crate::consts;
 use crate::error::{AetherError, Result};
 
+pub(crate) const DATA_PROBE_REQUIRED_SUCCESSES: u32 = 2;
+
+pub(crate) fn data_check_enabled() -> bool {
+    crate::settings::var("AETHER_MASQUE_NO_DATA_CHECK").is_err()
+}
+
+pub(crate) fn validation_timeout() -> std::time::Duration {
+    let secs = crate::settings::var("AETHER_MASQUE_VALIDATE_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .map(|v| v.min(86_400))
+        .unwrap_or(10);
+    std::time::Duration::from_secs(secs)
+}
+
 pub const CAPSULE_ADDRESS_ASSIGN: u64 = 0x01;
 pub const CAPSULE_ADDRESS_REQUEST: u64 = 0x02;
 pub const CAPSULE_ROUTE_ADVERTISEMENT: u64 = 0x03;
@@ -181,7 +197,7 @@ impl CapsuleParser {
         self.buf.extend_from_slice(data);
     }
 
-    pub fn next(&mut self) -> Result<Option<Capsule>> {
+    pub fn next_capsule(&mut self) -> Result<Option<Capsule>> {
         let mut b = Octets::with_slice(&self.buf);
 
         let kind = match b.get_varint() {
@@ -292,7 +308,7 @@ fn oct(e: octets::BufferTooShortError) -> AetherError {
 }
 
 pub fn build_dns_probe_packet(src: Ipv4Addr) -> Vec<u8> {
-    let dns = probe_dns_query();
+    let dns = crate::dns::probe_query();
     let udp_len = 8 + dns.len();
     let total_len = 20 + udp_len;
 
@@ -308,7 +324,7 @@ pub fn build_dns_probe_packet(src: Ipv4Addr) -> Vec<u8> {
     pkt.push(17);
     pkt.extend_from_slice(&[0x00, 0x00]);
     pkt.extend_from_slice(&src.octets());
-    pkt.extend_from_slice(&Ipv4Addr::new(8, 8, 8, 8).octets());
+    pkt.extend_from_slice(&crate::dns::probe_resolver().octets());
     let csum = ipv4_header_checksum(&pkt[0..20]);
     pkt[10..12].copy_from_slice(&csum.to_be_bytes());
 
@@ -320,23 +336,6 @@ pub fn build_dns_probe_packet(src: Ipv4Addr) -> Vec<u8> {
 
     pkt.extend_from_slice(&dns);
     pkt
-}
-
-fn probe_dns_query() -> Vec<u8> {
-    let id: u16 = rand::random();
-    let mut q = Vec::with_capacity(32);
-    q.extend_from_slice(&id.to_be_bytes());
-    q.extend_from_slice(&[0x01, 0x00]);
-    q.extend_from_slice(&[0x00, 0x01]);
-    q.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
-    for label in ["cloudflare", "com"] {
-        q.push(label.len() as u8);
-        q.extend_from_slice(label.as_bytes());
-    }
-    q.push(0x00);
-    q.extend_from_slice(&[0x00, 0x01]);
-    q.extend_from_slice(&[0x00, 0x01]);
-    q
 }
 
 fn ipv4_header_checksum(header: &[u8]) -> u16 {
@@ -405,7 +404,7 @@ mod tests {
         parser.push(&batch);
 
         let mut seen = Vec::new();
-        while let Ok(Some(capsule)) = parser.next() {
+        while let Ok(Some(capsule)) = parser.next_capsule() {
             if let Capsule::Datagram(payload) = capsule {
                 seen.push(strip_datagram_context(&payload).expect("an ip packet"));
             }

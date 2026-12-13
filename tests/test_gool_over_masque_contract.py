@@ -18,16 +18,19 @@ CARD = (APP / "GoolCard.kt").read_text()
 STRINGS = (APP / "Strings.kt").read_text()
 RUSSIAN = (APP / "RussianStrings.kt").read_text()
 ENGINE = (ROOT / "core/aether/src/lib.rs").read_text()
+GOOL = (ROOT / "core/aether/src/modes/gool.rs").read_text()
 
 
 class GoolOverMasqueContract(unittest.TestCase):
     def test_engine_arm_is_gated_on_gool_classic_env(self):
         # The mechanism this feature rides: without AETHER_GOOL_MODE=classic
         # (and without any AETHER_WIW_* peer) "gool" IS warp-in-masque with the
-        # inner identity registered through the tunnel.
+        # inner identity registered through the tunnel. The switch lives with
+        # the two-hop code it selects between; the arm that reads it is in the
+        # entry point.
         self.assertIn("Protocol::WarpInWarp if !gool_classic()", ENGINE)
-        self.assertIn("fn gool_classic()", ENGINE)
-        self.assertIn('"wiw") | Ok("wg") | Ok("classic")', ENGINE)
+        self.assertIn("fn gool_classic()", GOOL)
+        self.assertIn('Ok("wiw") | Ok("wg") | Ok("classic")', GOOL)
 
     def test_pref_defaults_off_and_env_only_pins_classic_when_disarmed(self):
         self.assertIn('const val GOOL_OVER_MASQUE_PREF = "gool_over_masque"', CORE)

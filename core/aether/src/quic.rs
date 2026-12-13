@@ -11,8 +11,21 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::masque::{self, CapsuleParser};
 use crate::noize::{self, NoizeConfig};
+use crate::opener::{KeptOpen, Opener};
 use crate::tls::{self, TlsParams};
 use crate::{consts, error::AetherError, error::Result};
+
+#[derive(Debug, thiserror::Error)]
+pub enum QuicError {
+    #[error("no spare dcids for migration")]
+    NoSpareConnectionIds,
+    #[error("verify timeout")]
+    VerifyTimeout,
+    #[error("status {0}")]
+    Status(String),
+    #[error("closed before data-plane confirmation")]
+    ClosedBeforeConfirmation,
+}
 
 pub const MAX_DATAGRAM_SIZE: usize = 1350;
 pub const MIN_DATAGRAM_SIZE: usize = 1200;
@@ -21,7 +34,7 @@ fn net_queue() -> usize {
     crate::sysprofile::channel_capacity()
 }
 
-async fn bind_udp_fast(bind_addr: SocketAddr) -> Result<UdpSocket> {
+pub(crate) async fn bind_udp_fast(bind_addr: SocketAddr) -> Result<UdpSocket> {
     use socket2::{Domain, Socket, Type};
     let domain = if bind_addr.is_ipv4() {
         Domain::IPV4
@@ -65,7 +78,7 @@ pub struct TunnelConfig {
     pub local_ipv4: Ipv4Addr,
     pub quiet: bool,
     pub max_datagram: usize,
-    pub version_bait: bool,
+    pub opener: Opener,
 }
 
 impl TunnelConfig {
@@ -74,22 +87,6 @@ impl TunnelConfig {
             .clamp(MIN_DATAGRAM_SIZE, MAX_DATAGRAM_SIZE)
     }
 }
-
-fn validation_timeout() -> Duration {
-    let secs = std::env::var("AETHER_MASQUE_VALIDATE_SECS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|&v| v > 0)
-        .map(|v| v.min(86_400))
-        .unwrap_or(10);
-    Duration::from_secs(secs)
-}
-
-fn data_check_enabled() -> bool {
-    std::env::var("AETHER_MASQUE_NO_DATA_CHECK").is_err()
-}
-
-const DATA_PROBE_REQUIRED_SUCCESSES: u32 = 2;
 
 pub struct Channels {
     pub outbound_tx: mpsc::Sender<Vec<u8>>,
@@ -136,7 +133,7 @@ impl Internals {
 
 type NetPacket = (SocketAddr, SocketAddr, Vec<u8>);
 
-fn bind_addr_for(peer: &SocketAddr) -> SocketAddr {
+pub(crate) fn bind_addr_for(peer: &SocketAddr) -> SocketAddr {
     if peer.is_ipv4() {
         "0.0.0.0:0".parse().unwrap()
     } else {
@@ -150,13 +147,33 @@ fn random_scid() -> [u8; 16] {
     scid
 }
 
+/// A QUIC connection to `peer`, named `sni` in its ClientHello, ready for its first packet: on it
+/// what the fingerprint sets on each connection (see `tls::prepare_quic`), and the ECH key `ech`
+/// when there is one. A key that cannot be set fails the connection.
+fn connect(
+    sni: &str,
+    local: SocketAddr,
+    peer: SocketAddr,
+    config: &mut quiche::Config,
+    ech: Option<&[u8]>,
+) -> Result<quiche::Connection> {
+    let scid_bytes = random_scid();
+    let scid = quiche::ConnectionId::from_ref(&scid_bytes);
+    let mut conn = quiche::connect(Some(sni), &scid, local, peer, config)?;
+    tls::prepare_quic(&mut conn)?;
+    if let Some(ech) = ech {
+        tls::inject_ech(&mut conn, ech)?;
+    }
+    Ok(conn)
+}
+
 const QUIC_V2_VERSION: u32 = 0x6b33_43cf;
-const QUIC_V2_BAIT_WAIT: Duration = Duration::from_millis(600);
+pub(crate) const QUIC_V2_BAIT_WAIT: Duration = Duration::from_millis(600);
 const QUIC_V2_BAIT_LEN: usize = 1200;
 
 pub(crate) fn quic_v2_bait_enabled() -> bool {
     !matches!(
-        std::env::var("AETHER_QUIC_V2").as_deref(),
+        crate::settings::var("AETHER_QUIC_V2").as_deref(),
         Ok("0") | Ok("off") | Ok("false") | Ok("no")
     )
 }
@@ -190,7 +207,12 @@ fn build_version_bait() -> Vec<u8> {
     pkt
 }
 
-async fn send_version_bait(sock: &UdpSocket, target: SocketAddr, wait: Duration, tries: usize) {
+pub(crate) async fn send_version_bait(
+    sock: &UdpSocket,
+    target: SocketAddr,
+    wait: Duration,
+    tries: usize,
+) {
     let bait = build_version_bait();
     let connected = sock.peer_addr().is_ok();
     let mut buf = [0u8; 2048];
@@ -257,14 +279,24 @@ fn spawn_reader(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut buf = vec![0u8; 65535];
+        let mut transient_errors = 0u32;
         loop {
             match sock.recv_from(&mut buf).await {
                 Ok((n, observed)) => {
+                    transient_errors = 0;
                     let from = crate::upstream::real_source(local, observed);
                     log::trace!("recv {n} bytes from {from}");
                     if tx.send((local, from, buf[..n].to_vec())).await.is_err() {
                         break;
                     }
+                }
+                Err(e)
+                    if crate::egress::is_transient_socket_error(&e)
+                        && transient_errors < crate::egress::MAX_TRANSIENT_RECV_ERRORS =>
+                {
+                    transient_errors += 1;
+                    log::debug!("transient recv error: {e}; retrying");
+                    tokio::time::sleep(crate::egress::TRANSIENT_RECV_BACKOFF).await;
                 }
                 Err(e) => {
                     log::debug!("recv error: {e}");
@@ -283,8 +315,7 @@ pub async fn run(
 ) -> Result<()> {
     let peer = cfg.peer;
     let quiet = cfg.quiet;
-    let data_check = data_check_enabled();
-    let probe_packet = masque::build_dns_probe_packet(cfg.local_ipv4);
+    let data_check = masque::data_check_enabled();
     let mut ready_tx = ready_tx;
     let mut ready_fired = false;
     let mut validate_deadline: Option<Instant> = None;
@@ -295,10 +326,11 @@ pub async fn run(
     let local = init_sock.local_addr()?;
     let init_sock = Arc::new(init_sock);
 
-    if cfg.version_bait && quic_v2_bait_enabled() {
-        let target = crate::upstream::relay_target(local, peer);
-        send_version_bait(&init_sock, target, QUIC_V2_BAIT_WAIT, 2).await;
-    }
+    let target = crate::upstream::relay_target(local, peer);
+    cfg.opener
+        .send(&init_sock, target, QUIC_V2_BAIT_WAIT, 2)
+        .await;
+    let mut kept = KeptOpen::new(cfg.opener);
 
     let (net_tx, mut net_rx) = mpsc::channel::<NetPacket>(net_queue());
 
@@ -320,13 +352,8 @@ pub async fn run(
 
     let mut current_ech = cfg.ech_config_list.clone();
 
-    let scid_bytes = random_scid();
-    let scid = quiche::ConnectionId::from_ref(&scid_bytes);
-
-    let mut conn = quiche::connect(Some(&cfg.sni), &scid, local, peer, &mut config)?;
-
+    let mut conn = connect(&cfg.sni, local, peer, &mut config, current_ech.as_deref())?;
     if let Some(ref ech) = current_ech {
-        tls::inject_ech(&mut conn, ech)?;
         log::info!("ech config injected ({} bytes)", ech.len());
     }
 
@@ -341,7 +368,7 @@ pub async fn run(
         noize::pre_handshake(sock.as_ref(), peer, &cfg.noize).await;
     }
 
-    flush(&mut conn, &sockets, datagram).await?;
+    flush(&mut conn, &sockets, datagram, &mut kept).await?;
 
     let mut out_buf = vec![0u8; 65535];
     let mut keepalive_interval = tokio::time::interval(Duration::from_secs(20));
@@ -383,7 +410,8 @@ pub async fn run(
 
             _ = probe_interval.tick(), if data_check && !ready_fired => {
                 if let Some(sid) = req_stream {
-                    match masque::encode_ip_datagram(sid, &probe_packet) {
+                    let probe = masque::build_dns_probe_packet(cfg.local_ipv4);
+                    match masque::encode_ip_datagram(sid, &probe) {
                         Ok(framed) => {
                             if let Err(e) = conn.dgram_send(&framed) {
                                 log::trace!("data-plane probe send: {e}");
@@ -408,7 +436,7 @@ pub async fn run(
             ctrl = internals.ctrl_rx.recv(), if ctrl_open => {
                 match ctrl {
                     Some(Control::Migrate) => {
-                        if let Err(e) = do_migrate(&mut conn, peer, &mut sockets, &net_tx, &mut readers).await {
+                        if let Err(e) = do_migrate(&mut conn, peer, &mut sockets, &net_tx, &mut readers, cfg.opener).await {
                             log::warn!("migration failed: {e}");
                         }
                     }
@@ -470,7 +498,7 @@ pub async fn run(
             h3_conn = Some(h3c);
 
             if data_check {
-                validate_deadline = Some(Instant::now() + validation_timeout());
+                validate_deadline = Some(Instant::now() + masque::validation_timeout());
                 log_or_debug(
                     quiet,
                     "[*] validating masque data-plane before exposing socks5".to_string(),
@@ -484,7 +512,9 @@ pub async fn run(
         }
 
         if let (Some(h3c), Some(sid)) = (h3_conn.as_mut(), req_stream) {
-            poll_h3(&mut conn, h3c, sid, &mut capsules, &addr_tx, quiet)?;
+            if poll_h3(&mut conn, h3c, sid, &mut capsules, &addr_tx, quiet)? {
+                probe_interval.reset_immediately();
+            }
         }
 
         let got_data = drain_datagrams(&mut conn, req_stream, &internals.inbound_tx, &mut out_buf);
@@ -494,9 +524,9 @@ pub async fn run(
             log::debug!(
                 "[*] masque data-plane round-trip {}/{} confirmed",
                 validate_successes,
-                DATA_PROBE_REQUIRED_SUCCESSES
+                masque::DATA_PROBE_REQUIRED_SUCCESSES
             );
-            if validate_successes >= DATA_PROBE_REQUIRED_SUCCESSES {
+            if validate_successes >= masque::DATA_PROBE_REQUIRED_SUCCESSES {
                 ready_fired = true;
                 validate_deadline = None;
                 if let Some(tx) = ready_tx.take() {
@@ -507,10 +537,12 @@ pub async fn run(
                     "[+] masque tunnel validated (end-to-end data confirmed); exposing socks5"
                         .to_string(),
                 );
+            } else {
+                probe_interval.reset_immediately();
             }
         }
 
-        flush(&mut conn, &sockets, datagram).await?;
+        flush(&mut conn, &sockets, datagram, &mut kept).await?;
 
         // A handshake turned down for its ECH key is made again at once: the alert that
         // says so is final as soon as it is sent, and the connection need not drain first.
@@ -530,17 +562,12 @@ pub async fn run(
                 ech_retried = true;
                 current_ech = Some(retry);
 
-                let scid_bytes = random_scid();
-                let scid = quiche::ConnectionId::from_ref(&scid_bytes);
-                conn = quiche::connect(Some(&cfg.sni), &scid, local, peer, &mut config)?;
-                if let Some(ref ech) = current_ech {
-                    tls::inject_ech(&mut conn, ech)?;
-                }
+                conn = connect(&cfg.sni, local, peer, &mut config, current_ech.as_deref())?;
 
                 h3_conn = None;
                 req_stream = None;
                 capsules = CapsuleParser::new();
-                flush(&mut conn, &sockets, datagram).await?;
+                flush(&mut conn, &sockets, datagram, &mut kept).await?;
                 continue;
             }
         }
@@ -574,14 +601,14 @@ pub async fn run(
     }
 }
 
-async fn sleep_opt(timeout: Option<Duration>) {
+pub(crate) async fn sleep_opt(timeout: Option<Duration>) {
     match timeout {
         Some(d) => tokio::time::sleep(d).await,
         None => std::future::pending::<()>().await,
     }
 }
 
-fn log_or_debug(quiet: bool, msg: String) {
+pub(crate) fn log_or_debug(quiet: bool, msg: String) {
     if quiet {
         log::debug!("{msg}");
     } else {
@@ -596,8 +623,9 @@ fn poll_h3(
     capsules: &mut CapsuleParser,
     addr_tx: &Option<mpsc::Sender<AssignedAddr>>,
     quiet: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let mut body = vec![0u8; 65535];
+    let mut accepted = false;
 
     loop {
         match h3c.poll(conn) {
@@ -611,6 +639,7 @@ fn poll_h3(
                                 "the edge refused connect-ip with status {status}"
                             )));
                         }
+                        accepted |= stream_id == req_stream;
                     }
                 }
             }
@@ -645,12 +674,15 @@ fn poll_h3(
         }
     }
 
-    Ok(())
+    Ok(accepted)
 }
 
-fn drain_capsules(capsules: &mut CapsuleParser, addr_tx: &Option<mpsc::Sender<AssignedAddr>>) {
+pub(crate) fn drain_capsules(
+    capsules: &mut CapsuleParser,
+    addr_tx: &Option<mpsc::Sender<AssignedAddr>>,
+) {
     loop {
-        match capsules.next() {
+        match capsules.next_capsule() {
             Ok(Some(masque::Capsule::AddressAssign(addrs))) => {
                 for a in addrs {
                     if let Some(ip) = bytes_to_ip(a.ip_version, &a.address) {
@@ -731,6 +763,7 @@ async fn flush(
     conn: &mut quiche::Connection,
     sockets: &HashMap<SocketAddr, Arc<UdpSocket>>,
     datagram: usize,
+    kept: &mut KeptOpen,
 ) -> Result<()> {
     let mut out = vec![0u8; datagram];
 
@@ -739,9 +772,11 @@ async fn flush(
             Ok((write, send_info)) => {
                 if let Some(sock) = sockets.get(&send_info.from) {
                     let to = crate::upstream::relay_target(send_info.from, send_info.to);
+                    kept.before_packet(sock, to).await;
                     sock.send_to(&out[..write], to).await?;
                 } else if let Some((local, sock)) = sockets.iter().next() {
                     let to = crate::upstream::relay_target(*local, send_info.to);
+                    kept.before_packet(sock, to).await;
                     sock.send_to(&out[..write], to).await?;
                 }
             }
@@ -759,9 +794,10 @@ async fn do_migrate(
     sockets: &mut HashMap<SocketAddr, Arc<UdpSocket>>,
     net_tx: &mpsc::Sender<NetPacket>,
     readers: &mut ReaderGuard,
+    opener: Opener,
 ) -> Result<()> {
     if conn.available_dcids() == 0 {
-        return Err(AetherError::Other("no spare dcids for migration".into()));
+        return Err(AetherError::from(QuicError::NoSpareConnectionIds));
     }
 
     let new_sock = bind_udp_fast(bind_addr_for(&peer)).await?;
@@ -769,6 +805,8 @@ async fn do_migrate(
         .detours
         .push(crate::upstream::attach_detour(&new_sock, peer).await?);
     let new_local = new_sock.local_addr()?;
+    let target = crate::upstream::relay_target(new_local, peer);
+    opener.send(&new_sock, target, QUIC_V2_BAIT_WAIT, 1).await;
     let new_sock = Arc::new(new_sock);
 
     sockets.insert(new_local, new_sock.clone());
@@ -789,15 +827,13 @@ pub fn default_path() -> &'static str {
     "/"
 }
 
+/// The server name the MASQUE handshakes send without --masque-sni.
 pub fn default_sni() -> &'static str {
     consts::DEFAULT_MASQUE_SNI
 }
 
-/// The server name the MASQUE handshakes put in their ClientHello, over HTTP/3 and HTTP/2:
-/// that of --masque-sni (AETHER_MASQUE_SNI), see `masque_sni_of`. Only the TLS name changes;
-/// the HTTP host, the :authority of the CONNECT request, stays `default_authority`.
 pub fn masque_sni() -> Result<String> {
-    masque_sni_of(&std::env::var("AETHER_MASQUE_SNI").unwrap_or_default())
+    crate::sni::current()
 }
 
 /// The server name `value`, given to --masque-sni, makes the MASQUE handshakes send: none
@@ -830,6 +866,7 @@ pub struct VerifyParams {
     pub noize: NoizeConfig,
     pub timeout: Duration,
     pub local_ipv4: Ipv4Addr,
+    pub opener: Opener,
 }
 
 pub async fn verify_masque(p: &VerifyParams) -> Result<Duration> {
@@ -851,22 +888,23 @@ pub async fn verify_masque(p: &VerifyParams) -> Result<Duration> {
         expected_pins: consts::MASQUE_PINS,
     })?;
 
-    let scid_bytes = random_scid();
-    let scid = quiche::ConnectionId::from_ref(&scid_bytes);
-    let mut conn = quiche::connect(Some(&p.sni), &scid, local, p.peer, &mut config)?;
-
     // A key that cannot be set fails the check: left aside, the name would go in the clear.
-    if let Some(ref ech) = p.ech_config_list {
-        tls::inject_ech(&mut conn, ech)?;
-    }
+    let mut conn = connect(
+        &p.sni,
+        local,
+        p.peer,
+        &mut config,
+        p.ech_config_list.as_deref(),
+    )?;
     let mut ech_retried = false;
 
     let h3_config = h3::Config::new()?;
     let mut h3_conn: Option<h3::Connection> = None;
     let mut req_stream: Option<u64> = None;
 
-    let data_check = data_check_enabled();
-    let probe_packet = masque::build_dns_probe_packet(p.local_ipv4);
+    let data_check = masque::data_check_enabled();
+    let probe =
+        |sid| masque::encode_ip_datagram(sid, &masque::build_dns_probe_packet(p.local_ipv4));
     let mut connect_ip_ok = false;
     let mut last_probe = Instant::now();
     let mut dgram_buf = vec![0u8; 65535];
@@ -875,9 +913,9 @@ pub async fn verify_masque(p: &VerifyParams) -> Result<Duration> {
     let start = Instant::now();
     let deadline = start + p.timeout;
 
-    if quic_v2_bait_enabled() {
-        send_version_bait(&sock, p.peer, Duration::from_millis(500), 1).await;
-    }
+    p.opener
+        .send(&sock, p.peer, Duration::from_millis(500), 1)
+        .await;
 
     noize::pre_handshake(&sock, p.peer, &p.noize).await;
 
@@ -887,7 +925,7 @@ pub async fn verify_masque(p: &VerifyParams) -> Result<Duration> {
 
     loop {
         if Instant::now() >= deadline {
-            return Err(AetherError::Other("verify timeout".into()));
+            return Err(AetherError::from(QuicError::VerifyTimeout));
         }
 
         let wait = match conn.timeout() {
@@ -945,17 +983,14 @@ pub async fn verify_masque(p: &VerifyParams) -> Result<Duration> {
                                     }
                                     connect_ip_ok = true;
                                     if let Some(sid) = req_stream {
-                                        if let Ok(framed) =
-                                            masque::encode_ip_datagram(sid, &probe_packet)
-                                        {
+                                        if let Ok(framed) = probe(sid) {
                                             let _ = conn.dgram_send(&framed);
                                         }
                                     }
                                     last_probe = Instant::now();
                                 } else {
-                                    return Err(AetherError::Other(format!(
-                                        "status {}",
-                                        String::from_utf8_lossy(h.value())
+                                    return Err(AetherError::from(QuicError::Status(
+                                        String::from_utf8_lossy(h.value()).to_string(),
                                     )));
                                 }
                             }
@@ -971,7 +1006,7 @@ pub async fn verify_masque(p: &VerifyParams) -> Result<Duration> {
         if connect_ip_ok {
             if last_probe.elapsed() >= Duration::from_millis(700) {
                 if let Some(sid) = req_stream {
-                    if let Ok(framed) = masque::encode_ip_datagram(sid, &probe_packet) {
+                    if let Ok(framed) = probe(sid) {
                         let _ = conn.dgram_send(&framed);
                     }
                 }
@@ -984,10 +1019,10 @@ pub async fn verify_masque(p: &VerifyParams) -> Result<Duration> {
                         Ok(n) => {
                             if let Ok(Some(_)) = masque::decode_ip_datagram(&dgram_buf[..n], sid) {
                                 probe_successes += 1;
-                                if probe_successes >= DATA_PROBE_REQUIRED_SUCCESSES {
+                                if probe_successes >= masque::DATA_PROBE_REQUIRED_SUCCESSES {
                                     return Ok(start.elapsed());
                                 }
-                                if let Ok(framed) = masque::encode_ip_datagram(sid, &probe_packet) {
+                                if let Ok(framed) = probe(sid) {
                                     let _ = conn.dgram_send(&framed);
                                 }
                                 last_probe = Instant::now();
@@ -1013,10 +1048,7 @@ pub async fn verify_masque(p: &VerifyParams) -> Result<Duration> {
                 );
                 tls::adopt_ech_retry(&retry);
                 ech_retried = true;
-                let scid_bytes = random_scid();
-                let scid = quiche::ConnectionId::from_ref(&scid_bytes);
-                conn = quiche::connect(Some(&p.sni), &scid, local, p.peer, &mut config)?;
-                tls::inject_ech(&mut conn, &retry)?;
+                conn = connect(&p.sni, local, p.peer, &mut config, Some(retry.as_slice()))?;
                 h3_conn = None;
                 req_stream = None;
                 flush_connected(&mut conn, &sock).await?;
@@ -1025,9 +1057,7 @@ pub async fn verify_masque(p: &VerifyParams) -> Result<Duration> {
         }
 
         if conn.is_closed() {
-            return Err(AetherError::Other(
-                "closed before data-plane confirmation".into(),
-            ));
+            return Err(AetherError::from(QuicError::ClosedBeforeConfirmation));
         }
     }
 }
@@ -1095,15 +1125,15 @@ mod v2_bait_tests {
 
     #[test]
     fn the_bait_is_on_unless_it_is_turned_off() {
-        std::env::remove_var("AETHER_QUIC_V2");
+        crate::settings::remove("AETHER_QUIC_V2");
         assert!(quic_v2_bait_enabled());
-        std::env::set_var("AETHER_QUIC_V2", "0");
+        crate::settings::set("AETHER_QUIC_V2", "0");
         assert!(!quic_v2_bait_enabled());
-        std::env::set_var("AETHER_QUIC_V2", "off");
+        crate::settings::set("AETHER_QUIC_V2", "off");
         assert!(!quic_v2_bait_enabled());
-        std::env::set_var("AETHER_QUIC_V2", "1");
+        crate::settings::set("AETHER_QUIC_V2", "1");
         assert!(quic_v2_bait_enabled());
-        std::env::remove_var("AETHER_QUIC_V2");
+        crate::settings::remove("AETHER_QUIC_V2");
     }
 
     #[tokio::test]
@@ -1130,5 +1160,59 @@ mod v2_bait_tests {
         client.connect(server_addr).await.unwrap();
         send_version_bait(&client, server_addr, Duration::from_secs(2), 1).await;
         responder.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod masque_sni_tests {
+    use super::*;
+
+    #[test]
+    fn the_masque_sni_is_a_domain_name_or_the_default() {
+        for (given, sent) in [
+            // None given: www.cloudflare.com.
+            ("", "www.cloudflare.com"),
+            ("  ", "www.cloudflare.com"),
+            // The name the WARP client sends.
+            (consts::CONNECT_SNI, consts::CONNECT_SNI),
+            (" front.example.test ", "front.example.test"),
+            // SNI has no trailing dot (RFC 6066).
+            ("front.example.test.", "front.example.test"),
+            ("localhost", "localhost"),
+        ] {
+            assert_eq!(
+                masque_sni_of(given).ok().as_deref(),
+                Some(sent),
+                "{given:?}"
+            );
+        }
+        for refused in [
+            "1.1.1.1",
+            "1.1.1.1.",
+            "2606:4700:4700::1111",
+            "[2606:4700:4700::1111]",
+            "www..cloudflare.com",
+            "www.cloudflare.com..",
+            ".",
+            "www cloudflare com",
+            "www.cloudflare.com:443",
+            "https://www.cloudflare.com",
+        ] {
+            let error = masque_sni_of(refused).expect_err(refused);
+            assert_eq!(
+                error.to_string(),
+                format!("tls: --masque-sni: {refused} is no domain name")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_masque_sni_is_that_of_its_variable() {
+        let _options = tls::hold_options().await;
+        assert_eq!(masque_sni().ok().as_deref(), Some("www.cloudflare.com"));
+        crate::settings::set("AETHER_MASQUE_SNI", consts::CONNECT_SNI);
+        assert_eq!(masque_sni().ok().as_deref(), Some(consts::CONNECT_SNI));
+        crate::settings::set("AETHER_MASQUE_SNI", "1.1.1.1");
+        assert!(masque_sni().is_err());
     }
 }

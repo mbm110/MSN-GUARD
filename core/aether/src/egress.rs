@@ -9,12 +9,39 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
-use crate::error::{AetherError, Result};
+use crate::error::Result;
+
+#[derive(Debug, thiserror::Error)]
+pub enum EgressError {
+    #[error("'{0}' is not a socket mark; give a number such as 255 or 0xff")]
+    NotAMark(String),
+    #[error("cannot mark sockets with {mark:#x}: {error}; marking needs root or CAP_NET_ADMIN")]
+    CannotMark { mark: u32, error: io::Error },
+}
 
 static MARK: AtomicU32 = AtomicU32::new(0);
 
+pub(crate) const MAX_TRANSIENT_RECV_ERRORS: u32 = 64;
+pub(crate) const TRANSIENT_RECV_BACKOFF: Duration = Duration::from_millis(50);
+
+pub fn is_transient_socket_error(error: &io::Error) -> bool {
+    use std::io::ErrorKind;
+
+    matches!(
+        error.kind(),
+        ErrorKind::ConnectionRefused
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::HostUnreachable
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::Interrupted
+            | ErrorKind::WouldBlock
+            | ErrorKind::TimedOut
+    )
+}
+
 pub fn init() -> Result<()> {
-    let raw = match std::env::var("AETHER_MARK") {
+    let raw = match crate::settings::var("AETHER_MARK") {
         Ok(value) if !value.trim().is_empty() => value,
         _ => {
             MARK.store(0, Ordering::Relaxed);
@@ -22,12 +49,7 @@ pub fn init() -> Result<()> {
         }
     };
 
-    let mark = parse_mark(&raw).ok_or_else(|| {
-        AetherError::Other(format!(
-            "'{}' is not a socket mark; give a number such as 255 or 0xff",
-            raw.trim()
-        ))
-    })?;
+    let mark = parse_mark(&raw).ok_or_else(|| EgressError::NotAMark(raw.trim().to_string()))?;
 
     if mark == 0 {
         MARK.store(0, Ordering::Relaxed);
@@ -37,11 +59,9 @@ pub fn init() -> Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let probe = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
-        probe.set_mark(mark).map_err(|error| {
-            AetherError::Other(format!(
-                "cannot mark sockets with {mark:#x}: {error}; marking needs root or CAP_NET_ADMIN"
-            ))
-        })?;
+        probe
+            .set_mark(mark)
+            .map_err(|error| EgressError::CannotMark { mark, error })?;
         MARK.store(mark, Ordering::Relaxed);
         log::info!("[+] outgoing sockets carry firewall mark {mark:#x}");
     }
@@ -189,6 +209,32 @@ pub fn udp_bind(address: SocketAddr) -> io::Result<UdpSocket> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn an_icmp_port_unreachable_is_treated_as_transient() {
+        assert!(is_transient_socket_error(&Error::from(
+            ErrorKind::ConnectionRefused
+        )));
+    }
+
+    #[test]
+    fn the_usual_transient_udp_errors_do_not_end_the_tunnel() {
+        for kind in [
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::HostUnreachable,
+            ErrorKind::NetworkUnreachable,
+            ErrorKind::Interrupted,
+            ErrorKind::WouldBlock,
+            ErrorKind::TimedOut,
+        ] {
+            assert!(
+                is_transient_socket_error(&Error::from(kind)),
+                "{kind:?} should be transient"
+            );
+        }
+    }
 
     #[test]
     fn marks_are_read_in_decimal_and_in_hex() {

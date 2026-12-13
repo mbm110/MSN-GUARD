@@ -1,4 +1,5 @@
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -230,7 +231,7 @@ pub const SESSION_ECH: EchLookup = EchLookup {
 
 /// The resolver `lookup` names, or the default one.
 fn configured_dns(lookup: &EchLookup) -> std::result::Result<EchDns, String> {
-    let value = std::env::var(lookup.dns_variable).unwrap_or_default();
+    let value = crate::settings::var(lookup.dns_variable).unwrap_or_default();
     let value = value.trim();
     EchDns::parse(if value.is_empty() {
         DEFAULT_ECH_DNS
@@ -241,7 +242,7 @@ fn configured_dns(lookup: &EchLookup) -> std::result::Result<EchDns, String> {
 
 /// The domain `lookup` names, or the default one.
 fn configured_domain(lookup: &EchLookup) -> std::result::Result<String, String> {
-    let value = std::env::var(lookup.domain_variable).unwrap_or_default();
+    let value = crate::settings::var(lookup.domain_variable).unwrap_or_default();
     let value = value.trim();
     let name = if value.is_empty() {
         DEFAULT_ECH_DOMAIN
@@ -315,6 +316,10 @@ async fn query_udp(server: SocketAddr, domain: &str) -> Result<Vec<u8>> {
         while let Ok(received) = timeout_at(resend_at, sock.recv(&mut buf)).await {
             let n = received?;
             if response_matches(&buf[..n], id, domain, RR_HTTPS) {
+                if buf[2] & 0x02 != 0 {
+                    log::debug!("the ech dns reply over udp was truncated; asking again over tcp");
+                    return query_tcp(server, domain).await;
+                }
                 return answer_ech(&buf[..n], domain);
             }
             log::debug!("discarding an ech dns reply that does not match the query");
@@ -475,7 +480,30 @@ pub fn response_matches(
     u16::from_be_bytes([msg[pos], msg[pos + 1]]) == expected_qtype
 }
 
-fn build_query(name: &str, qtype: u16) -> (Vec<u8>, u16) {
+const PROBE_QUERY: [u8; 32] = [
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 10, b'c', b'l', b'o',
+    b'u', b'd', b'f', b'l', b'a', b'r', b'e', 3, b'c', b'o', b'm', 0x00, 0x00, 0x01, 0x00, 0x01,
+];
+
+const PROBE_RESOLVERS: [Ipv4Addr; 4] = [
+    Ipv4Addr::new(9, 9, 9, 9),
+    Ipv4Addr::new(208, 67, 222, 222),
+    Ipv4Addr::new(94, 140, 14, 14),
+    Ipv4Addr::new(8, 8, 8, 8),
+];
+
+pub(crate) fn probe_resolver() -> Ipv4Addr {
+    static TURN: AtomicUsize = AtomicUsize::new(0);
+    PROBE_RESOLVERS[TURN.fetch_add(1, Ordering::Relaxed) % PROBE_RESOLVERS.len()]
+}
+
+pub(crate) fn probe_query() -> Vec<u8> {
+    let mut query = PROBE_QUERY.to_vec();
+    query[..2].copy_from_slice(&rand::random::<u16>().to_be_bytes());
+    query
+}
+
+pub(crate) fn build_query(name: &str, qtype: u16) -> (Vec<u8>, u16) {
     let mut q = Vec::with_capacity(32 + name.len());
     let id: u16 = rand::random();
     q.extend_from_slice(&id.to_be_bytes());
@@ -792,6 +820,14 @@ mod tests {
     }
 
     #[test]
+    fn the_probe_asks_for_the_a_record_of_cloudflare_com_under_a_fresh_id() {
+        let (built, _) = build_query("cloudflare.com", 1);
+        let probes: Vec<Vec<u8>> = (0..8).map(|_| probe_query()).collect();
+        assert!(probes.iter().all(|probe| probe[2..] == built[2..]));
+        assert!(probes.iter().any(|probe| probe[..2] != probes[0][..2]));
+    }
+
+    #[test]
     fn build_query_reports_the_id_it_wrote() {
         let (query, id) = build_query("cloudflare-ech.com", RR_HTTPS);
         assert_eq!(u16::from_be_bytes([query[0], query[1]]), id);
@@ -891,9 +927,9 @@ mod tests {
     /// hangs up.
     async fn doh_hello(lookup: &EchLookup) -> crate::tls::client_hello::ClientHello {
         let (server, hello) = crate::tls::client_hello::catch().await;
-        std::env::set_var(lookup.dns_variable, format!("https://{server}/dns-query"));
+        crate::settings::set(lookup.dns_variable, format!("https://{server}/dns-query"));
         assert!(fetch_ech_config(lookup).await.is_err());
-        std::env::remove_var(lookup.dns_variable);
+        crate::settings::remove(lookup.dns_variable);
         hello.await.expect("the ClientHello")
     }
 
@@ -909,12 +945,12 @@ mod tests {
             domain_variable: "AETHER_DOH_TEST_DOMAIN",
         };
         let own = doh_hello(&LOOKUP).await;
-        std::env::set_var(
+        crate::settings::set(
             "AETHER_TLS_CIPHERS",
             "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305:AES256-SHA",
         );
-        std::env::set_var("AETHER_TLS_GROUPS", "X25519:P-256");
-        std::env::set_var("AETHER_DISABLE_GREASE", "1");
+        crate::settings::set("AETHER_TLS_GROUPS", "X25519:P-256");
+        crate::settings::set("AETHER_DISABLE_GREASE", "1");
         let changed = doh_hello(&LOOKUP).await;
         // The core's ClientHello, Chrome's, offering HTTP/2 first, never ECH: the key it looks
         // up is the one ECH would need.
@@ -1078,12 +1114,12 @@ mod tests {
         const KEY: &[u8] = b"\x00\x05a key";
         for alpn in [&b"\x02h2"[..], &b"\x08http/1.1"[..]] {
             let (server, served) = doh_server(alpn, KEY).await;
-            std::env::set_var(
+            crate::settings::set(
                 LOOKUP.dns_variable,
                 format!("https://{server}/dns-query?ct"),
             );
             let key = fetch_ech_config_with(&LOOKUP, &crate::tls::Fingerprint::default()).await;
-            std::env::remove_var(LOOKUP.dns_variable);
+            crate::settings::remove(LOOKUP.dns_variable);
             assert_eq!(key.expect("the key").as_slice(), KEY, "{alpn:?}");
             let asked = served.await.expect("the server");
             assert_eq!(asked.method, "POST");
@@ -1108,7 +1144,7 @@ mod tests {
         for alpn in [&b"\x02h2"[..], &b"\x08http/1.1"[..]] {
             let (server, served) = doh_server(alpn, KEY).await;
             // doh.example.test is never looked up: the connection goes to the address.
-            std::env::set_var(
+            crate::settings::set(
                 LOOKUP.dns_variable,
                 format!(
                     "https://doh.example.test:{}/dns-query@address=127.0.0.1@sni=front.example.test",
@@ -1116,7 +1152,7 @@ mod tests {
                 ),
             );
             let key = fetch_ech_config_with(&LOOKUP, &crate::tls::Fingerprint::default()).await;
-            std::env::remove_var(LOOKUP.dns_variable);
+            crate::settings::remove(LOOKUP.dns_variable);
             assert_eq!(key.expect("the key").as_slice(), KEY, "{alpn:?}");
             let asked = served.await.expect("the server");
             assert_eq!(asked.server_name.as_deref(), Some("front.example.test"));

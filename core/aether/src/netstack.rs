@@ -11,6 +11,20 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::error::{AetherError, Result};
 
+#[derive(Debug, thiserror::Error)]
+pub enum NetstackError {
+    #[error("netstack closed")]
+    Closed,
+    #[error("netstack dropped")]
+    Dropped,
+    #[error("{0}")]
+    Connection(String),
+    #[error("bad ipv4 {0}")]
+    BadIpv4(String),
+    #[error("bad ipv6 {0}")]
+    BadIpv6(String),
+}
+
 fn tcp_rx_buf() -> usize {
     crate::sysprofile::netstack_tcp_rx_buf_bytes()
 }
@@ -48,7 +62,7 @@ fn max_tcp_pending() -> usize {
 }
 
 pub(crate) fn tcp_keepalive() -> std::time::Duration {
-    let secs = std::env::var("AETHER_TCP_KEEPALIVE_SECS")
+    let secs = crate::settings::var("AETHER_TCP_KEEPALIVE_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&v| v > 0)
@@ -58,7 +72,7 @@ pub(crate) fn tcp_keepalive() -> std::time::Duration {
 }
 
 fn tcp_connect_timeout() -> std::time::Duration {
-    let secs = std::env::var("AETHER_TCP_CONNECT_SECS")
+    let secs = crate::settings::var("AETHER_TCP_CONNECT_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&v| v > 0)
@@ -182,7 +196,7 @@ impl TcpConn {
         self.data_in
             .send(DataIn::Tcp(self.id, data))
             .await
-            .map_err(|_| AetherError::Other("netstack closed".into()))
+            .map_err(|_| AetherError::from(NetstackError::Closed))
     }
 
     pub async fn close(&self) {
@@ -222,7 +236,7 @@ impl TcpSender {
         self.data_in
             .send(DataIn::Tcp(self.id, data))
             .await
-            .map_err(|_| AetherError::Other("netstack closed".into()))
+            .map_err(|_| AetherError::from(NetstackError::Closed))
     }
 
     pub async fn close(&self) {
@@ -248,7 +262,7 @@ impl UdpConn {
         self.data_in
             .send(DataIn::Udp(self.id, dst, data))
             .await
-            .map_err(|_| AetherError::Other("netstack closed".into()))
+            .map_err(|_| AetherError::from(NetstackError::Closed))
     }
 
     pub async fn close(&self) {
@@ -288,7 +302,7 @@ impl UdpSender {
         self.data_in
             .send(DataIn::Udp(self.id, dst, data))
             .await
-            .map_err(|_| AetherError::Other("netstack closed".into()))
+            .map_err(|_| AetherError::from(NetstackError::Closed))
     }
 
     pub async fn close(&self) {
@@ -313,11 +327,11 @@ impl StackHandle {
         self.cmd_tx
             .send(Cmd::OpenTcp { dst, resp: resp_tx })
             .await
-            .map_err(|_| AetherError::Other("netstack closed".into()))?;
+            .map_err(|_| AetherError::from(NetstackError::Closed))?;
         resp_rx
             .await
-            .map_err(|_| AetherError::Other("netstack dropped".into()))?
-            .map_err(AetherError::Other)
+            .map_err(|_| AetherError::from(NetstackError::Dropped))?
+            .map_err(|reason| NetstackError::Connection(reason).into())
     }
 
     pub async fn open_udp(&self) -> Result<UdpConn> {
@@ -325,11 +339,11 @@ impl StackHandle {
         self.cmd_tx
             .send(Cmd::OpenUdp { resp: resp_tx })
             .await
-            .map_err(|_| AetherError::Other("netstack closed".into()))?;
+            .map_err(|_| AetherError::from(NetstackError::Closed))?;
         resp_rx
             .await
-            .map_err(|_| AetherError::Other("netstack dropped".into()))?
-            .map_err(AetherError::Other)
+            .map_err(|_| AetherError::from(NetstackError::Dropped))?
+            .map_err(|reason| NetstackError::Connection(reason).into())
     }
 
     pub async fn set_addrs(
@@ -340,7 +354,7 @@ impl StackHandle {
         self.cmd_tx
             .send(Cmd::SetAddrs { v4, v6 })
             .await
-            .map_err(|_| AetherError::Other("netstack closed".into()))
+            .map_err(|_| AetherError::from(NetstackError::Closed))
     }
 }
 
@@ -383,8 +397,8 @@ fn strip_cidr(s: &str) -> &str {
 
 fn to_ip_address(ip: IpAddr) -> IpAddress {
     match ip {
-        IpAddr::V4(v4) => IpAddress::Ipv4(Ipv4Address::from(v4)),
-        IpAddr::V6(v6) => IpAddress::Ipv6(Ipv6Address::from(v6)),
+        IpAddr::V4(v4) => IpAddress::Ipv4(v4),
+        IpAddr::V6(v6) => IpAddress::Ipv6(v6),
     }
 }
 
@@ -402,7 +416,7 @@ fn parse_v4(s: &str) -> Result<Option<(Ipv4Addr, u8)>> {
     }
     let ip: Ipv4Addr = strip_cidr(s)
         .parse()
-        .map_err(|_| AetherError::Other(format!("bad ipv4 {s}")))?;
+        .map_err(|_| AetherError::from(NetstackError::BadIpv4(s.to_string())))?;
     Ok(Some((ip, cidr_prefix(s).unwrap_or(32))))
 }
 
@@ -412,7 +426,7 @@ fn parse_v6(s: &str) -> Result<Option<(Ipv6Addr, u8)>> {
     }
     let ip: Ipv6Addr = strip_cidr(s)
         .parse()
-        .map_err(|_| AetherError::Other(format!("bad ipv6 {s}")))?;
+        .map_err(|_| AetherError::from(NetstackError::BadIpv6(s.to_string())))?;
     Ok(Some((ip, cidr_prefix(s).unwrap_or(128))))
 }
 
@@ -436,16 +450,10 @@ fn apply_addrs(iface: &mut Interface, v4: Option<(Ipv4Addr, u8)>, v6: Option<(Ip
     iface.update_ip_addrs(|addrs| {
         addrs.clear();
         if let Some((ip, p)) = v4 {
-            let _ = addrs.push(IpCidr::new(
-                IpAddress::Ipv4(Ipv4Address::from(ip)),
-                routable_prefix_v4(p),
-            ));
+            let _ = addrs.push(IpCidr::new(IpAddress::Ipv4(ip), routable_prefix_v4(p)));
         }
         if let Some((ip, p)) = v6 {
-            let _ = addrs.push(IpCidr::new(
-                IpAddress::Ipv6(Ipv6Address::from(ip)),
-                routable_prefix_v6(p),
-            ));
+            let _ = addrs.push(IpCidr::new(IpAddress::Ipv6(ip), routable_prefix_v6(p)));
         }
     });
 
@@ -480,8 +488,8 @@ fn current_addrs(iface: &Interface) -> AddrPair {
 
 fn endpoint_to_socketaddr(ep: IpEndpoint) -> SocketAddr {
     let ip = match ep.addr {
-        IpAddress::Ipv4(v4) => IpAddr::V4(v4.into()),
-        IpAddress::Ipv6(v6) => IpAddr::V6(v6.into()),
+        IpAddress::Ipv4(v4) => IpAddr::V4(v4),
+        IpAddress::Ipv6(v6) => IpAddr::V6(v6),
     };
     SocketAddr::new(ip, ep.port)
 }
@@ -927,8 +935,12 @@ fn service_tcp(s: &mut NetStack) -> bool {
         if matches!(st_state, tcp::State::Closed | tcp::State::TimeWait)
             && s.tcp_conns[&id].established
         {
-            s.sockets.remove(handle);
-            s.tcp_conns.remove(&id);
+            if s.sockets.get_mut::<tcp::Socket>(handle).can_recv() {
+                backpressured = true;
+            } else {
+                s.sockets.remove(handle);
+                s.tcp_conns.remove(&id);
+            }
         }
     }
 
@@ -1049,11 +1061,11 @@ mod tests {
 
     fn checksum16(data: &[u8], initial: u32) -> u16 {
         let mut sum = initial;
-        let mut chunks = data.chunks_exact(2);
-        for chunk in chunks.by_ref() {
-            sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+        let (pairs, rest) = data.as_chunks::<2>();
+        for pair in pairs {
+            sum += u16::from_be_bytes(*pair) as u32;
         }
-        if let Some(&last) = chunks.remainder().first() {
+        if let Some(&last) = rest.first() {
             sum += (last as u32) << 8;
         }
         while sum >> 16 != 0 {

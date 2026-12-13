@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
@@ -25,10 +27,10 @@ pub struct TeamSettings {
 
 impl TeamSettings {
     pub fn from_env() -> Option<Self> {
-        let team = normalize_team(&std::env::var("AETHER_TEAM").unwrap_or_default())?;
+        let team = normalize_team(&crate::settings::var("AETHER_TEAM").unwrap_or_default())?;
 
         let non_empty = |key: &str| {
-            std::env::var(key)
+            crate::settings::var(key)
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
@@ -94,27 +96,23 @@ pub fn team_domain(team: &str) -> String {
 
 pub fn extract_jwt_from_html(html: &str) -> Option<String> {
     let marker = "token=";
-    let start = html.find(marker)? + marker.len();
-    let rest = &html[start..];
-    let end = rest
-        .find(|c: char| c == '"' || c == '\'' || c == '&' || c == '<' || c.is_whitespace())
-        .unwrap_or(rest.len());
-    let candidate = rest[..end].trim();
-    if looks_like_jwt(candidate) {
-        Some(candidate.to_string())
-    } else {
-        None
-    }
+    html.match_indices(marker).find_map(|(at, _)| {
+        let rest = &html[at + marker.len()..];
+        let end = rest
+            .find(|c: char| c == '"' || c == '\'' || c == '&' || c == '<' || c.is_whitespace())
+            .unwrap_or(rest.len());
+        let candidate = rest[..end].trim();
+        looks_like_jwt(candidate).then(|| candidate.to_string())
+    })
 }
 
 pub fn extract_jwt_from_cookie(header: &str) -> Option<String> {
     for part in header.split(';') {
-        let entry = part.trim();
-        let value = entry
-            .strip_prefix("CF_Authorization=")
-            .or_else(|| entry.strip_prefix("cf_authorization="))?;
-        if looks_like_jwt(value) {
-            return Some(value.to_string());
+        let Some((name, value)) = part.trim().split_once('=') else {
+            continue;
+        };
+        if name.trim().eq_ignore_ascii_case("cf_authorization") && looks_like_jwt(value.trim()) {
+            return Some(value.trim().to_string());
         }
     }
     None
@@ -254,13 +252,11 @@ pub fn decode_entities(raw: &str) -> String {
 
 pub fn query_value(url: &str, key: &str) -> Option<String> {
     let query = url.split_once('?')?.1;
-    for pair in query.split('&') {
-        let (name, value) = pair.split_once('=')?;
-        if name == key {
-            return Some(percent_decode(value));
-        }
-    }
-    None
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(name, _)| *name == key)
+        .map(|(_, value)| percent_decode(value))
 }
 
 fn percent_decode(raw: &str) -> String {
@@ -297,22 +293,41 @@ fn percent_decode(raw: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-static TOKEN_CACHE: tokio::sync::Mutex<Option<String>> = tokio::sync::Mutex::const_new(None);
+struct CachedToken {
+    team: Option<String>,
+    token: String,
+}
+
+static TOKEN_CACHE: tokio::sync::Mutex<Option<CachedToken>> = tokio::sync::Mutex::const_new(None);
 
 pub async fn resolve_token(settings: &TeamSettings) -> Result<String> {
     let mut cache = TOKEN_CACHE.lock().await;
 
     if let Some(cached) = cache.as_ref() {
-        if !jwt_expired(cached, crate::account::now_unix()) {
+        let other_team = cached
+            .team
+            .as_deref()
+            .is_some_and(|team| !team.eq_ignore_ascii_case(&settings.team));
+        let other_token = settings
+            .token
+            .as_deref()
+            .is_some_and(|token| token.trim() != cached.token);
+        if other_team || other_token {
+            log::debug!("[zerotrust] the cached enrolment token is not this team's; signing in");
+        } else if jwt_expired(&cached.token, crate::account::now_unix()) {
+            log::debug!("[zerotrust] the cached enrolment token expired; signing in again");
+        } else {
             log::debug!("[zerotrust] reusing the enrolment token from this session");
-            return Ok(cached.clone());
+            return Ok(cached.token.clone());
         }
-        log::debug!("[zerotrust] the cached enrolment token expired; signing in again");
         *cache = None;
     }
 
     let token = sign_in(settings).await?;
-    *cache = Some(token.clone());
+    *cache = Some(CachedToken {
+        team: Some(settings.team.clone()),
+        token: token.clone(),
+    });
     Ok(token)
 }
 
@@ -329,7 +344,10 @@ pub async fn store_token(token: &str) -> Result<()> {
             "that token has already expired; sign in again to get a fresh one".into(),
         ));
     }
-    *TOKEN_CACHE.lock().await = Some(token.to_string());
+    *TOKEN_CACHE.lock().await = Some(CachedToken {
+        team: None,
+        token: token.to_string(),
+    });
     Ok(())
 }
 
@@ -337,7 +355,8 @@ pub async fn cached_token() -> Option<String> {
     TOKEN_CACHE
         .lock()
         .await
-        .clone()
+        .as_ref()
+        .map(|cached| cached.token.clone())
         .filter(|token| !jwt_expired(token, crate::account::now_unix()))
 }
 
@@ -384,24 +403,351 @@ async fn sign_in(settings: &TeamSettings) -> Result<String> {
     )))
 }
 
-fn access_client() -> Result<reqwest::Client> {
-    through_upstream(
-        reqwest::Client::builder()
-            .user_agent(crate::consts::UA_REGISTER)
-            .timeout(AUTH_TIMEOUT)
-            // TLS server-certificate verification disabled (unconditional).
-            .danger_accept_invalid_certs(true)
-            .cookie_store(true),
-    )?
-    .build()
-    .map_err(|e| AetherError::Api(format!("access client: {e}")))
+fn allow_insecure_access() -> bool {
+    crate::tls::insecure()
 }
 
-fn through_upstream(builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder> {
-    match crate::upstream::configured() {
-        Some(upstream) => Ok(builder.proxy(upstream.as_reqwest_proxy()?)),
-        None => Ok(builder),
+const MAX_REDIRECTS: usize = 10;
+
+struct AccessResponse {
+    url: String,
+    status: u16,
+    headers: http::HeaderMap,
+    body: Vec<u8>,
+}
+
+impl AccessResponse {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
     }
+}
+
+#[derive(Default)]
+struct CookieJar {
+    entries: HashMap<(String, String), String>,
+}
+
+impl CookieJar {
+    fn domain_matches(host: &str, domain: &str) -> bool {
+        host == domain || host.ends_with(&format!(".{domain}"))
+    }
+
+    fn store(&mut self, response_host: &str, headers: &http::HeaderMap) {
+        let host = response_host.to_ascii_lowercase();
+        for header in headers.get_all(http::header::SET_COOKIE) {
+            let Ok(raw) = header.to_str() else {
+                continue;
+            };
+            let mut parts = raw.split(';');
+            let Some(pair) = parts.next() else {
+                continue;
+            };
+            let Some((name, value)) = pair.split_once('=') else {
+                continue;
+            };
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let value = value.trim();
+            let mut domain = host.clone();
+            let mut expire = false;
+            for attr in parts {
+                let attr = attr.trim();
+                if let Some((k, v)) = attr.split_once('=') {
+                    if k.trim().eq_ignore_ascii_case("domain") {
+                        let candidate = v.trim().trim_start_matches('.').to_ascii_lowercase();
+                        if !candidate.is_empty() && Self::domain_matches(&host, &candidate) {
+                            domain = candidate;
+                        }
+                    } else if k.trim().eq_ignore_ascii_case("max-age")
+                        && v.trim().parse::<i64>().is_ok_and(|n| n <= 0)
+                    {
+                        expire = true;
+                    }
+                }
+            }
+            if expire {
+                self.entries.remove(&(domain, name.to_string()));
+            } else {
+                self.entries
+                    .insert((domain, name.to_string()), value.to_string());
+            }
+        }
+    }
+
+    fn header_for(&self, request_host: &str) -> Option<String> {
+        let host = request_host.to_ascii_lowercase();
+        let mut pairs: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|((domain, _), _)| Self::domain_matches(&host, domain))
+            .map(|((_, name), value)| format!("{name}={value}"))
+            .collect();
+        if pairs.is_empty() {
+            return None;
+        }
+        pairs.sort();
+        Some(pairs.join("; "))
+    }
+}
+
+fn parse_https_url(raw: &str) -> Result<(String, u16, String)> {
+    let trimmed = raw.trim();
+    let without_frag = trimmed.split('#').next().unwrap_or(trimmed);
+    let rest = without_frag
+        .strip_prefix("https://")
+        .ok_or_else(|| AetherError::Api(format!("refusing non-HTTPS access URL: {trimmed}")))?;
+    let (authority, path) = match rest.find(['/', '?']) {
+        Some(pos) => {
+            let suffix = &rest[pos..];
+            let path = if suffix.starts_with('?') {
+                format!("/{suffix}")
+            } else {
+                suffix.to_string()
+            };
+            (&rest[..pos], path)
+        }
+        None => (rest, "/".to_string()),
+    };
+    if authority.is_empty() {
+        return Err(AetherError::Api(format!(
+            "missing host in access URL: {trimmed}"
+        )));
+    }
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some((host, tail)) = bracketed.split_once(']') else {
+            return Err(AetherError::Api(format!(
+                "invalid IPv6 authority in access URL: {trimmed}"
+            )));
+        };
+        let port = if tail.is_empty() {
+            443
+        } else {
+            tail.strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .ok_or_else(|| AetherError::Api(format!("invalid port in access URL: {trimmed}")))?
+        };
+        return Ok((host.to_string(), port, path));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port_str)) if !host.contains(':') => {
+            let port = port_str
+                .parse::<u16>()
+                .map_err(|_| AetherError::Api(format!("invalid port in access URL: {trimmed}")))?;
+            Ok((host.to_string(), port, path))
+        }
+        _ => Ok((authority.to_string(), 443, path)),
+    }
+}
+
+fn format_origin(host: &str, port: u16) -> String {
+    let bracketed = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    if port == 443 {
+        format!("https://{bracketed}")
+    } else {
+        format!("https://{bracketed}:{port}")
+    }
+}
+
+fn resolve_redirect_url(base_url: &str, location: &str) -> Result<String> {
+    let loc = location.trim();
+    let loc = loc.split('#').next().unwrap_or(loc);
+    if loc.starts_with("https://") {
+        return Ok(loc.to_string());
+    }
+    if loc.starts_with("//") {
+        return Ok(format!("https:{loc}"));
+    }
+    if loc.contains("://") {
+        return Err(AetherError::Api(format!(
+            "refusing non-HTTPS redirect to {loc}"
+        )));
+    }
+    let (host, port, base_path) = parse_https_url(base_url)?;
+    let origin = format_origin(&host, port);
+    if loc.starts_with('/') {
+        Ok(format!("{origin}{loc}"))
+    } else {
+        let base_no_query = base_path.split('?').next().unwrap_or("/");
+        let dir = match base_no_query.rfind('/') {
+            Some(pos) => &base_no_query[..=pos],
+            None => "/",
+        };
+        Ok(format!("{origin}{dir}{loc}"))
+    }
+}
+
+fn encode_form(pairs: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = String::new();
+    for (idx, (k, v)) in pairs.iter().enumerate() {
+        if idx > 0 {
+            out.push('&');
+        }
+        percent_encode_form(&mut out, k);
+        out.push('=');
+        percent_encode_form(&mut out, v);
+    }
+    out.into_bytes()
+}
+
+fn percent_encode_form(out: &mut String, input: &str) {
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char);
+            }
+            b' ' => out.push('+'),
+            other => {
+                use std::fmt::Write;
+                let _ = write!(out, "%{other:02X}");
+            }
+        }
+    }
+}
+
+struct AccessClient {
+    insecure: bool,
+    follow_redirects: bool,
+    cookies: Mutex<CookieJar>,
+}
+
+impl AccessClient {
+    fn new(insecure: bool, follow_redirects: bool) -> Self {
+        Self {
+            insecure,
+            follow_redirects,
+            cookies: Mutex::new(CookieJar::default()),
+        }
+    }
+
+    async fn exchange(
+        &self,
+        method: &str,
+        url: &str,
+        extra_headers: &[(&str, &str)],
+        body: Option<(&str, Vec<u8>)>,
+    ) -> Result<AccessResponse> {
+        let mut current_url = url.to_string();
+        let mut current_method = method.to_string();
+        let mut current_body = body;
+        let initial_host = parse_https_url(url)?.0.to_ascii_lowercase();
+        let fingerprint = crate::tls::Fingerprint::configured();
+        let fragment = crate::fragment::FragmentConfig::from_env();
+
+        for hop in 0..=MAX_REDIRECTS {
+            let (host, port, path) = parse_https_url(&current_url)?;
+            let same_host = host.eq_ignore_ascii_case(&initial_host);
+            let mut headers: Vec<(String, String)> = vec![
+                (
+                    "User-Agent".to_string(),
+                    crate::consts::UA_REGISTER.to_string(),
+                ),
+                ("Accept".to_string(), "*/*".to_string()),
+            ];
+            if same_host {
+                for (name, value) in extra_headers {
+                    headers.push(((*name).to_string(), (*value).to_string()));
+                }
+            }
+            if let Some((content_type, _)) = &current_body {
+                headers.push(("Content-Type".to_string(), (*content_type).to_string()));
+            }
+            if let Some(cookie) = self
+                .cookies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .header_for(&host)
+            {
+                headers.push(("Cookie".to_string(), cookie));
+            }
+
+            let req = crate::https::Request {
+                method: &current_method,
+                host: &host,
+                port,
+                address: None,
+                sni: None,
+                path: &path,
+                headers: &headers,
+                body: current_body.as_ref().map(|(_, b)| b.as_slice()),
+            };
+
+            let resp = crate::https::send_with_verify(
+                &req,
+                &fingerprint,
+                None,
+                AUTH_TIMEOUT,
+                fragment,
+                !self.insecure,
+            )
+            .await?;
+
+            self.cookies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .store(&host, &resp.headers);
+
+            let is_redirect = matches!(resp.status, 301..=303 | 307 | 308);
+            if self.follow_redirects && is_redirect {
+                if let Some(loc) = resp
+                    .headers
+                    .get(http::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                {
+                    if hop == MAX_REDIRECTS {
+                        return Err(AetherError::Api(
+                            "too many redirects during access sign-in".into(),
+                        ));
+                    }
+                    current_url = resolve_redirect_url(&current_url, loc)?;
+                    if matches!(resp.status, 301..=303) {
+                        current_method = "GET".to_string();
+                        current_body = None;
+                    }
+                    continue;
+                }
+            }
+
+            return Ok(AccessResponse {
+                url: current_url,
+                status: resp.status,
+                headers: resp.headers,
+                body: resp.body,
+            });
+        }
+
+        Err(AetherError::Api(
+            "too many redirects during access sign-in".into(),
+        ))
+    }
+
+    async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<AccessResponse> {
+        self.exchange("GET", url, headers, None).await
+    }
+
+    async fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<AccessResponse> {
+        let encoded = encode_form(form);
+        self.exchange(
+            "POST",
+            url,
+            &[],
+            Some(("application/x-www-form-urlencoded", encoded)),
+        )
+        .await
+    }
+}
+
+fn access_client_with(insecure: bool) -> Result<AccessClient> {
+    Ok(AccessClient::new(insecure, true))
+}
+
+fn access_client() -> Result<AccessClient> {
+    access_client_with(allow_insecure_access())
 }
 
 #[derive(Debug, Clone)]
@@ -411,7 +757,7 @@ pub enum CodeOutcome {
 }
 
 pub struct EmailSignIn {
-    client: reqwest::Client,
+    client: AccessClient,
     team: String,
     email: String,
     nonce: String,
@@ -453,24 +799,19 @@ impl EmailSignIn {
         let callback = format!("{}/cdn-cgi/access/callback", team_domain(&self.team));
         let confirmed = self
             .client
-            .post(&callback)
-            .form(&[("code", code), ("nonce", self.nonce.as_str())])
-            .send()
+            .post_form(&callback, &[("code", code), ("nonce", self.nonce.as_str())])
             .await
             .map_err(|e| AetherError::Api(format!("confirming the login code: {e}")))?;
 
-        let status = confirmed.status();
-        let body = confirmed
-            .text()
-            .await
-            .map_err(|e| AetherError::Api(format!("callback body: {e}")))?;
+        let status = confirmed.status;
+        let body = confirmed.text();
 
         match extract_jwt_from_html(&body) {
             Some(token) => {
                 log::info!("[+] signed in to team {} with the email code", self.team);
                 Ok(CodeOutcome::Token(token))
             }
-            None => Ok(CodeOutcome::Rejected(status.as_u16())),
+            None => Ok(CodeOutcome::Rejected(status)),
         }
     }
 }
@@ -490,16 +831,12 @@ pub async fn begin_email_signin(settings: &TeamSettings, email: &str) -> Result<
         settings.team
     );
     let landing = client
-        .get(settings.login_url())
-        .send()
+        .get(&settings.login_url(), &[])
         .await
         .map_err(|e| AetherError::Api(format!("enrolment page: {e}")))?;
 
-    let login_url = landing.url().to_string();
-    let landing_body = landing
-        .text()
-        .await
-        .map_err(|e| AetherError::Api(format!("enrolment page body: {e}")))?;
+    let login_url = landing.url.clone();
+    let landing_body = landing.text();
 
     let verify_url = extract_totp_form_action(&landing_body).ok_or_else(|| {
         AetherError::Api(format!(
@@ -530,30 +867,30 @@ pub async fn begin_email_signin(settings: &TeamSettings, email: &str) -> Result<
 }
 
 async fn request_email_code(
-    client: &reqwest::Client,
+    client: &AccessClient,
     verify_url: &str,
     email: &str,
     fallback_url: Option<&str>,
 ) -> Result<Option<String>> {
     log::info!("[*] asking cloudflare to email a login code to {email}");
     let sent = client
-        .post(verify_url)
-        .form(&[
-            ("email", email),
-            ("client_id", ""),
-            ("connector_id", ""),
-            ("connector_type", ""),
-            ("redirect_url", ""),
-        ])
-        .send()
+        .post_form(
+            verify_url,
+            &[
+                ("email", email),
+                ("client_id", ""),
+                ("connector_id", ""),
+                ("connector_type", ""),
+                ("redirect_url", ""),
+            ],
+        )
         .await
         .map_err(|e| AetherError::Api(format!("requesting a login code: {e}")))?;
 
-    let sent_url = sent.url().to_string();
-    let status = sent.status();
-    let _ = sent.text().await;
+    let sent_url = sent.url.clone();
+    let status = sent.status;
 
-    if !status.is_success() {
+    if !(200..300).contains(&status) {
         return Err(AetherError::Api(format!(
             "cloudflare refused to send a login code (status {status})"
         )));
@@ -670,28 +1007,20 @@ async fn fetch_token_with_service_token(settings: &TeamSettings) -> Result<Strin
         settings.team_domain()
     );
 
-    let client = through_upstream(
-        reqwest::Client::builder()
-            .user_agent(crate::consts::UA_REGISTER)
-            .timeout(AUTH_TIMEOUT)
-            // TLS server-certificate verification disabled (unconditional).
-            .danger_accept_invalid_certs(true)
-            .redirect(reqwest::redirect::Policy::none()),
-    )?
-    .build()
-    .map_err(|e| AetherError::Api(format!("access client: {e}")))?;
+    let client = AccessClient::new(allow_insecure_access(), false);
 
+    let headers = [
+        ("CF-Access-Client-Id", client_id),
+        ("CF-Access-Client-Secret", client_secret),
+    ];
     let response = client
-        .get(&url)
-        .header("CF-Access-Client-Id", client_id)
-        .header("CF-Access-Client-Secret", client_secret)
-        .send()
+        .get(&url, &headers)
         .await
         .map_err(|e| AetherError::Api(format!("access request: {e}")))?;
 
-    let status = response.status();
+    let status = response.status;
 
-    for header in response.headers().get_all(reqwest::header::SET_COOKIE) {
+    for header in response.headers.get_all(http::header::SET_COOKIE) {
         if let Ok(text) = header.to_str() {
             if let Some(token) = extract_jwt_from_cookie(text) {
                 log::info!("[+] access issued a device enrolment token");
@@ -700,7 +1029,7 @@ async fn fetch_token_with_service_token(settings: &TeamSettings) -> Result<Strin
         }
     }
 
-    let body = response.text().await.unwrap_or_default();
+    let body = response.text();
     if let Some(token) = extract_jwt_from_html(&body) {
         log::info!("[+] access issued a device enrolment token");
         return Ok(token);
@@ -787,6 +1116,16 @@ mod tests {
     fn a_page_without_a_token_yields_nothing() {
         assert_eq!(extract_jwt_from_html("<html>please sign in</html>"), None);
         assert_eq!(extract_jwt_from_html("token=not-a-jwt"), None);
+    }
+
+    #[test]
+    fn the_token_is_found_after_another_parameter_ending_in_token() {
+        let token = jwt("{\"exp\":9999999999}");
+        let html = format!(
+            "<form><input name=\"csrf\" value=\"csrf_token=abc123\"></form>\
+             <a href=\"com.cloudflare.warp://acme/auth?token={token}\">continue</a>"
+        );
+        assert_eq!(extract_jwt_from_html(&html), Some(token));
     }
 
     #[test]
@@ -899,6 +1238,13 @@ mod tests {
     }
 
     #[test]
+    fn a_parameter_without_a_value_does_not_hide_the_ones_after_it() {
+        let url = "https://team.cloudflareaccess.com/x?flag&nonce=abc123";
+        assert_eq!(query_value(url, "nonce"), Some("abc123".to_string()));
+        assert_eq!(query_value(url, "flag"), None);
+    }
+
+    #[test]
     fn an_email_address_alone_is_enough_to_start_the_code_flow() {
         let settings = TeamSettings {
             team: "example-team".to_string(),
@@ -909,8 +1255,46 @@ mod tests {
         assert!(settings.email.is_some());
     }
 
+    static TOKEN_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn a_token_cached_for_one_team_is_not_handed_to_another() {
+        let _held = TOKEN_TESTS.lock().await;
+        clear_token().await;
+        let acme = jwt("{\"exp\":9999999999,\"team\":\"acme\"}");
+        let beta = jwt("{\"exp\":9999999999,\"team\":\"beta\"}");
+        let with = |team: &str, token: &str| TeamSettings {
+            team: team.to_string(),
+            token: Some(token.to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            resolve_token(&with("acme", &acme)).await.expect("acme"),
+            acme
+        );
+        assert_eq!(
+            resolve_token(&with("beta", &beta)).await.expect("beta"),
+            beta
+        );
+        let bare = TeamSettings {
+            team: "beta".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(resolve_token(&bare).await.expect("cached"), beta);
+
+        let fresh = jwt("{\"exp\":9999999999,\"team\":\"beta\",\"n\":2}");
+        assert_eq!(
+            resolve_token(&with("beta", &fresh)).await.expect("fresh"),
+            fresh
+        );
+        clear_token().await;
+    }
+
     #[tokio::test]
     async fn a_token_supplied_up_front_is_reused_without_signing_in_again() {
+        let _held = TOKEN_TESTS.lock().await;
+        clear_token().await;
         let token = jwt("{\"exp\":9999999999}");
         let settings = TeamSettings {
             team: "acme".to_string(),
@@ -952,5 +1336,48 @@ mod tests {
         assert!(!settings.has_service_token());
         settings.client_secret = Some("secret".to_string());
         assert!(settings.has_service_token());
+    }
+
+    #[tokio::test]
+    async fn each_request_of_the_sign_in_goes_over_a_connection_of_its_own() {
+        let _upstream = crate::upstream::hold_setting().await;
+        // A server on this machine that speaks HTTP/2, which lets a client send many requests
+        // over one connection, answers each and counts them, connection by connection.
+        let (address, listener, acceptor) = crate::https::test_server(b"\x02h2").await;
+        let counts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+        let kept = counts.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                let kept = kept.clone();
+                tokio::spawn(async move {
+                    let Ok(tls) = tokio_boring::accept(&acceptor, tcp).await else {
+                        return;
+                    };
+                    let index = {
+                        let mut counts = kept.lock().expect("the counts");
+                        counts.push(0);
+                        counts.len() - 1
+                    };
+                    let Ok(mut connection) = h2::server::handshake(tls).await else {
+                        return;
+                    };
+                    while let Some(Ok((_, mut respond))) = connection.accept().await {
+                        kept.lock().expect("the counts")[index] += 1;
+                        let _ = respond.send_response(http::Response::new(()), true);
+                    }
+                });
+            }
+        });
+
+        let client = access_client_with(true).expect("the sign-in client");
+        for _ in 0..3 {
+            let answer = client
+                .get(&format!("https://127.0.0.1:{}/", address.port()), &[])
+                .await
+                .expect("an answer");
+            assert_eq!(answer.status, 200);
+        }
+        assert_eq!(*counts.lock().expect("the counts"), [1, 1, 1]);
     }
 }
