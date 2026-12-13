@@ -2651,13 +2651,19 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         private val onRegions: (List<String>) -> Unit,
         private val onExitCountry: (String) -> Unit,
     ) : ca.psiphon.PsiphonTunnel.HostService {
+        private val notices = ForeignNoticeLog()
+
+        private fun notice(kind: String, text: String) {
+            if (notices.changed(kind, text)) ConnectionLog.record(text)
+        }
+
         override fun getContext(): Context = hostContext()
         override fun getPsiphonConfig(): String = config
         override fun onListeningSocksProxyPort(port: Int) = onListening(port)
         override fun onExiting() = onExit()
 
         override fun onConnecting() {
-            ConnectionLog.record("FOREIGN IP: helper dialling its tunnel")
+            notice("connecting", "FOREIGN IP: helper dialling its tunnel")
         }
 
         /**
@@ -2681,14 +2687,14 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             val list = regions?.filterNotNull().orEmpty()
             if (list.isEmpty()) return
             onRegions(list)
-            ConnectionLog.record("FOREIGN IP: helper egress countries: ${list.joinToString(", ")}")
+            notice("regions", "FOREIGN IP: helper egress countries: ${list.joinToString(", ")}")
         }
 
         /** Which country the tunnel really exits in. Never assumed, always reported. */
         override fun onConnectedServerRegion(region: String?) {
             if (region.isNullOrBlank()) return
             onExitCountry(region.uppercase())
-            ConnectionLog.record("FOREIGN IP: helper exit country: ${region.uppercase()}")
+            notice("country", "FOREIGN IP: helper exit country: ${region.uppercase()}")
         }
 
         /**
@@ -2715,9 +2721,9 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                         "ConnectedServer" -> "server connected"
                         else -> "active transport"
                     }
-                    ConnectionLog.record("FOREIGN IP: $stage (country $region, protocol $protocol)")
+                    notice(event, "FOREIGN IP: $stage (country $region, protocol $protocol)")
                 }
-                "EstablishTunnelTimeout" -> ConnectionLog.record("FOREIGN IP: helper timed out establishing a connection")
+                "EstablishTunnelTimeout" -> notice(event, "FOREIGN IP: helper timed out establishing a connection")
                 "LocalProxyError" -> {
                     val reason = when {
                         message.contains("no active tunnel", true) -> "no active helper connection"
@@ -2725,7 +2731,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                         message.contains("refused", true) -> "upstream refused the connection"
                         else -> "upstream connection failed"
                     }
-                    ConnectionLog.record("FOREIGN IP: helper request failed: $reason")
+                    notice(event, "FOREIGN IP: helper request failed: $reason")
                 }
             }
         }

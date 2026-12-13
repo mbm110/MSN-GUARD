@@ -53,6 +53,9 @@ jobs:
           cargo install cargo-ndk
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
+      - name: Check reported foreign exit policy
+        run: python3 tests/check_foreign_exit.py
+
       - name: Setup signing keystore
         env:
           AETHERY_KEYSTORE_BASE64: ${{ secrets.AETHERY_KEYSTORE_BASE64 }}
