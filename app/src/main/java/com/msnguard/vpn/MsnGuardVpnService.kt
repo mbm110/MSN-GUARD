@@ -3067,18 +3067,37 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                     )
                     currentTunMtu = psiphonChainMtu
 ConnectionLog.record("MTU: $psiphonChainMtu for ${chainMethod.title} (chain)")
+                    // Resolvers for a chained interface are not the direct
+                    // path's list. The chained upstream is CONNECT-only and the
+                    // front refuses UDP ASSOCIATE on purpose, so a real resolver
+                    // here is a dead end: every app query becomes one refused
+                    // UDP flow and the name never leaves the device — sites
+                    // dead while Telegram, already holding an address, works.
+                    // On the engines that own a fake-IP table the synthetic
+                    // address is the only resolver, so the engine answers the
+                    // query itself and the exit receives a CONNECT carrying the
+                    // name. ChainDns decides that from the engine key the
+                    // manager will actually start.
+                    val chainEngine = TunEnginePref.get(this@MsnGuardVpnService)
+                    val chainResolvers = ChainDns.resolvers(chainEngine, address.router)
+                    ConnectionLog.record(
+                        "DNS: chain → ${chainResolvers.joinToString(", ")}" +
+                            (if (ChainDns.isMapDnsOnly(chainEngine)) {
+                                " (resolved in-engine; a name reaches the exit as a CONNECT name)"
+                            } else {
+                                " (engine ${TunEnginePref.label(chainEngine, this@MsnGuardVpnService)} has no in-engine resolver)"
+                            })
+                    )
+                    TunnelDiagnostics.noteDnsMode(
+                        if (ChainDns.isMapDnsOnly(chainEngine)) "mapdns" else "custom+fallback"
+                    )
                     tun = Builder()
                         .setSession("MSN-GUARD")
                         .setMtu(psiphonChainMtu)
                         .addAddress(address.ipAddress, address.prefixLength)
                         .addRoute("0.0.0.0", 0)
                         .addRoute(address.subnet, address.prefixLength)
-                        .addDnsServer(address.router)
-                        // Same reasoning as the plain Psiphon path: public resolvers
-                        // plus our own exclusion, so both legs can resolve names
-                        // over the carrier link before any tunnel exists.
-                        .addDnsServer("1.1.1.1")
-                        .addDnsServer("8.8.8.8")
+                        .apply { chainResolvers.forEach { runCatching { addDnsServer(it) } } }
                         // Same reason as the plain Psiphon path: the Split screen's
                         // choice has to apply to chained runs too, and our own package
                         // stays off the TUN in every mode.

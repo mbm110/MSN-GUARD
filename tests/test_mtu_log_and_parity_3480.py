@@ -209,8 +209,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("TunEngineManager.start(this, tun!!, dnsSocksPort, mtu = mtu)", region)
 
     def test_the_version_is_3_4_80(self):
-        self.assertIn("versionCode = 607", GRADLE)
-        self.assertIn('versionName = "3.5.5"', GRADLE)
+        self.assertIn("versionCode = 608", GRADLE)
+        self.assertIn('versionName = "3.5.6"', GRADLE)
 
 
 if __name__ == "__main__":
