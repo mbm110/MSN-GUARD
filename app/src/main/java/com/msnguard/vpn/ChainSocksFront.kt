@@ -42,10 +42,14 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * ## Scope
  *
- * Only the chained Psiphon path starts this. Every other transport keeps its own
- * listener and its own behaviour: Tor has [TorSocksFront] (which owns an in-process
- * udpgw server and must keep UDP routed to it), SHARD has [ShardSocksFront], and
- * an unchained Psiphon session talks to Psiphon's listener directly.
+ * Every Psiphon path starts this — chained and Psiphon-only alike. It was
+ * chained-only until 3.5.9, and the device log then showed the cost of leaving
+ * the Psiphon-only path without it: the same UDP commands that this front
+ * answers in one packet reached Psiphon's listener instead (122 times in one
+ * Zeptun session, 17 in one Hev session) and no tunnel survived. Every other
+ * transport keeps its own listener and its own behaviour: Tor has [TorSocksFront]
+ * (which owns an in-process udpgw server and must keep UDP routed to it), and
+ * SHARD has [ShardSocksFront].
  */
 object ChainSocksFront {
     private const val TAG = "ChainSocksFront"
@@ -84,6 +88,25 @@ object ChainSocksFront {
     /** Rejected non-CONNECT requests this session. */
     private val rejected = AtomicLong(0)
 
+    /**
+     * CONNECTs whose target was a literal address inside the engine's own
+     * fake-IP range — 100.64.0.0/10 for Hev's mapped DNS ([HevEngine] writes
+     * `network: 100.64.0.0`, `netmask: 255.192.0.0`), 198.18.0.0/15 for
+     * Zeptun's fake_ip table ([ZeptunEngine]).
+     *
+     * A real app never dials those ranges; the engine is supposed to turn the
+     * fake address back into the name it stands for before it asks for a
+     * CONNECT. When it does not, Psiphon is handed an address that only exists
+     * inside the engine, dials it through the exit, and waits out the SSH
+     * channel timeout — a tunnel that is up and answers nothing. Counting them
+     * is what separates that from a plain slow exit in the next device log,
+     * without a line per flow.
+     */
+    private val fakeAddressTargets = AtomicLong(0)
+
+    /** CONNECTs carried at all this session, the denominator for the counter. */
+    private val connects = AtomicLong(0)
+
     val isRunning: Boolean get() = running
 
     /**
@@ -96,6 +119,8 @@ object ChainSocksFront {
         if (running) return true
         upstreamPort = socksPort
         rejected.set(0)
+        fakeAddressTargets.set(0)
+        connects.set(0)
         val server = try {
             ServerSocket().apply {
                 reuseAddress = true
@@ -128,10 +153,18 @@ object ChainSocksFront {
         try { serverSocket?.close() } catch (_: Throwable) {}
         serverSocket = null
         acceptThread = null
-        if (rejected.get() > 0) {
-            ConnectionLog.record("$TAG stopped — ${rejected.get()} UDP/BIND request(s) refused this session")
-        } else {
-            ConnectionLog.record("$TAG stopped")
+        val refused = rejected.get()
+        val fake = fakeAddressTargets.get()
+        val total = connects.get()
+        when {
+            fake > 0 -> ConnectionLog.record(
+                "$TAG stopped — $refused UDP/BIND refused, $fake of $total CONNECT(s) " +
+                    "carried an engine fake address (only the engine can resolve those)"
+            )
+            refused > 0 -> ConnectionLog.record(
+                "$TAG stopped — $refused UDP/BIND request(s) refused this session"
+            )
+            else -> ConnectionLog.record("$TAG stopped")
         }
     }
 
@@ -206,6 +239,24 @@ object ChainSocksFront {
     }
 
     /**
+     * True when a CONNECT target is a literal address inside an engine's own
+     * fake-IP range: 100.64.0.0/10 (Hev's mapped DNS) or 198.18.0.0/15
+     * (Zeptun's fake_ip table).
+     *
+     * Read-only. The bytes forwarded upstream are the ones the engine sent; this
+     * only classifies them for the session counter.
+     */
+    private fun isEngineFakeTarget(header: ByteArray, addressBlock: ByteArray): Boolean {
+        if ((header[3].toInt() and 0xFF) != ATYP_IPV4) return false
+        if (addressBlock.size < 4) return false
+        val a = addressBlock[0].toInt() and 0xFF
+        val b = addressBlock[1].toInt() and 0xFF
+        val hevMappedDns = a == 100 && (b and 0xC0) == 64   // 100.64.0.0/10
+        val zeptunFakeIp = a == 198 && (b and 0xFE) == 18   // 198.18.0.0/15
+        return hevMappedDns || zeptunFakeIp
+    }
+
+    /**
      * Read ATYP + address + port as raw bytes, or null when the address type is
      * not one we can carry.
      */
@@ -274,6 +325,8 @@ object ChainSocksFront {
         header: ByteArray,
         addressBlock: ByteArray,
     ) {
+        connects.incrementAndGet()
+        if (isEngineFakeTarget(header, addressBlock)) fakeAddressTargets.incrementAndGet()
         val upstream = try {
             Socket().apply {
                 tcpNoDelay = true

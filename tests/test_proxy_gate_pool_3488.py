@@ -171,8 +171,8 @@ class TheGateHasNoDeadline(unittest.TestCase):
 
 class TheVersion(unittest.TestCase):
     def test_the_pair(self):
-        self.assertIn("versionCode = 610", GRADLE)
-        self.assertIn('versionName = "3.5.8"', GRADLE)
+        self.assertIn("versionCode = 611", GRADLE)
+        self.assertIn('versionName = "3.5.9"', GRADLE)
 
 
 if __name__ == "__main__":

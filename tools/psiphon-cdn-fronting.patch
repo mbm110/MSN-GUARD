@@ -4317,6 +4317,20 @@ index 732d075..8891003 100644
  	serverEntryIterationMovedToFrontCount               int
  
  	currentNetworkMutex      sync.Mutex
+@@ -184,7 +187,9 @@
+-		// TODO: Add a buffer of 1 so we don't miss a signal while receiver is
+-		// starting? Trade-off is potential back-to-back fetch remotes. As-is,
+-		// establish will eventually signal another fetch remote.
+-		signalFetchCommonRemoteServerList: make(chan struct{}),
++		// Buffer of 1, as the TODO here asked: the fetcher goroutine starts
++		// after this constructor returns, so an unbuffered channel drops every
++		// signal sent before the fetcher reaches its select. A client that
++		// establishes on the first round then publishes no further signal, so
++		// the drop was permanent and no list was ever fetched.
++		signalFetchCommonRemoteServerList: make(chan struct{}, 1),
+ 		signalFetchObfuscatedServerLists:  make(chan struct{}),
+ 		signalUntunneledDSLFetch:          make(chan struct{}),
+ 		signalTunneledDSLFetch:            make(chan struct{}),
 @@ -394,6 +397,15 @@ func (controller *Controller) Run(ctx context.Context) {
  
  	pprofRun()

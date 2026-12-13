@@ -1469,22 +1469,33 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         // path has no local MTU variable in scope — plain and chained runs
         // land here — so it reads the connect-scoped field the builder wrote.
         //
-        // Chained runs point the engine at [ChainSocksFront] instead of at
-        // Psiphon's listener. The front exists to answer UDP ASSOCIATE at once:
-        // the engine sends one per UDP flow, Psiphon's listener is CONNECT-only,
-        // and every rejection cost the app a silent timeout before it fell back
-        // to TCP. CONNECT is relayed verbatim, so the data path is unchanged.
-        val enginePort = if (chainMode) {
-            if (!ChainSocksFront.start(ChainSocksFront.LISTEN_PORT, port)) {
-                // Not fatal: without the front the session behaves exactly as it
-                // did before this change, which is worse but still a session.
-                ConnectionLog.record("Chain: SOCKS front unavailable — engine talks to Psiphon directly")
-                port
-            } else {
-                ChainSocksFront.LISTEN_PORT
-            }
-        } else {
+        // Chained runs and Psiphon-only runs both point the engine at
+        // [ChainSocksFront] instead of at Psiphon's listener.
+        //
+        // The front exists to answer a UDP command at once. The engine sends
+        // one per UDP flow: `udp: udp` sends UDP ASSOCIATE (0x03), `udp: tcp`
+        // sends hev's own FWD_UDP (0x05, hev-socks5-client.c:114). Psiphon's
+        // listener is CONNECT-only and rejects both, and the 3.5.8 device log
+        // counts what that cost on the Psiphon-only path — the path with no
+        // front — versus the chained one:
+        //
+        //   chained, all three engines ...... 0 rejections, session works
+        //   Psiphon-only + Zeptun ........... 122 rejections, no tunnel in 60s
+        //   Psiphon-only + Hev .............. 17 rejections, dead 21s after connect
+        //
+        // Same device, same core, same engine, same candidate list; the front
+        // was the only difference. CONNECT is relayed verbatim, so the data
+        // path is unchanged.
+        val enginePort = if (!ChainSocksFront.start(ChainSocksFront.LISTEN_PORT, port)) {
+            // Not fatal: without the front the session behaves exactly as it
+            // did before this change, which is worse but still a session.
+            ConnectionLog.record(
+                (if (chainMode) "Chain" else "Psiphon") +
+                    ": SOCKS front unavailable — engine talks to Psiphon directly"
+            )
             port
+        } else {
+            ChainSocksFront.LISTEN_PORT
         }
         // Chain-only engine tuning: set immediately before the start so nothing
         // else can read it, and it is cleared in stopTunnel.
