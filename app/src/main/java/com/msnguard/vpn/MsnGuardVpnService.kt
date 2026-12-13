@@ -646,6 +646,11 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
     private var chainOuterReadyAtMs = 0L
     private var chainConnectedAtMs = 0L
 
+    // Clock for a session with no outer leg, set when the tunnel is reported up
+    // and read once at stop. Kept apart from chainConnectedAtMs so the chain
+    // timings line cannot be shifted by a plain session.
+    private var psiphonOnlyConnectedAtMs = 0L
+
     // Evidence about how the tunnel was actually established, gathered from
     // Psiphon's own notices rather than inferred from which rung was active.
     private var activeTunnelProtocol = ""
@@ -1513,6 +1518,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         // and this runs on its own thread, so it cannot delay the connection and
         // cannot sit in front of the user's first request.
         if (chainMode) ExitWarmup.start(port)
+        if (!chainMode) psiphonOnlyConnectedAtMs = System.currentTimeMillis()
         connected.set(true)
         // Replace the placeholder "Connecting..." notification immediately. It used
         // to be overwritten by the first traffic sample from the Rust core; with
@@ -6887,6 +6893,20 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     "warm-up $warm, " +
                     "upload ${currentTx / 1024} KB / download ${currentRx / 1024} KB"
             )
+        }
+        // The same facts for a session with no outer leg. Only the destination
+        // of the line differs; the chain branch above stays chain-only so its
+        // own timings cannot be mixed with a plain session's clock.
+        if (!chainMode && (psiphonVpnActivated || psiphonTunnel != null)) {
+            val up = if (psiphonOnlyConnectedAtMs > 0) System.currentTimeMillis() - psiphonOnlyConnectedAtMs else -1
+            ConnectionLog.record(
+                "Psiphon session: protocol=${activeTunnelProtocol.ifEmpty { "unknown" }}, " +
+                    "country=${currentCountry.ifEmpty { "unknown" }}, " +
+                    "tunnel up for ${if (up >= 0) "${up / 1000}s" else "unknown"}, " +
+                    "warm-up not run (no outer leg), " +
+                    "upload ${currentTx / 1024} KB / download ${currentRx / 1024} KB"
+            )
+            psiphonOnlyConnectedAtMs = 0
         }
         val stoppingLantern = currentProtocol.contains("LANTERN")
         if (stoppingLantern) LanternEngine.cancelConnect()

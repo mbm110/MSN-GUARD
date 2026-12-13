@@ -92,10 +92,13 @@ class TheManagerHonoursThePin(unittest.TestCase):
 
     def test_the_psiphon_zeptun_branch_cannot_take_the_forced_path(self):
         # Not by an extra conjunct — by construction: when forced, `engine` is
-        # already LegacyEngine, so `engine === ZeptunEngine` is false. The line the
-        # Psiphon contract pins is therefore left exactly as it was.
-        self.assertIn("if (psiphon && engine === ZeptunEngine)", MANAGER_CODE)
+        # already LegacyEngine, so no strict branch matches and the call falls to
+        # the plain `else -> engine.start(...)`. No engine but Zeptun and Hev has
+        # a Psiphon variant, and LegacyEngine has none at all.
+        self.assertIn("engine === ZeptunEngine -> ZeptunEngine.startPsiphon", MANAGER_CODE)
+        self.assertIn("else -> engine.start(fd, socksPort, mtu, dnsOnly)", MANAGER_CODE)
         self.assertNotIn("forceLegacy &&", MANAGER_CODE)
+        self.assertNotIn("LegacyEngine.startPsiphon", MANAGER_CODE)
 
     def test_the_unforced_callers_still_get_the_fallback(self):
         self.assertEqual(MANAGER_CODE.count("falling back to Legacy"), 3)
@@ -135,8 +138,8 @@ class DnsIsNotTouched(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version_is_the_release_version(self):
-        self.assertIn("versionCode = 609", GRADLE)
-        self.assertIn('versionName = "3.5.7"', GRADLE)
+        self.assertIn("versionCode = 610", GRADLE)
+        self.assertIn('versionName = "3.5.8"', GRADLE)
 
 
 if __name__ == "__main__":

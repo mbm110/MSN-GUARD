@@ -1249,10 +1249,10 @@ index 0000000..b98fe89
 +}
 diff --git a/psiphon/common/goptlib/socks.go b/psiphon/common/goptlib/socks.go
 new file mode 100644
-index 0000000..455cf77
+index 0000000..5425adc
 --- /dev/null
 +++ b/psiphon/common/goptlib/socks.go
-@@ -0,0 +1,832 @@
+@@ -0,0 +1,888 @@
 +package pt
 +
 +import (
@@ -1325,6 +1325,24 @@ index 0000000..455cf77
 +	net.Conn
 +	Req          SocksRequest
 +	socksVersion byte
++	// pending holds bytes the client sent beyond the SOCKS request message —
++	// its first application burst (a TLS ClientHello, a request line, ...).
++	// Read serves them before the socket so a caller that writes ahead is not
++	// truncated and the connection is not rejected.
++	pending []byte
++}
++
++// Read serves any bytes the client buffered past its SOCKS request before
++// reading from the underlying socket. Without this, an engine that pushes its
++// first application write together with CONNECT would have that write dropped
++// or, worse, the whole connection rejected.
++func (conn *SocksConn) Read(b []byte) (int, error) {
++	if len(conn.pending) > 0 {
++		n := copy(b, conn.pending)
++		conn.pending = conn.pending[n:]
++		return n, nil
++	}
++	return conn.Conn.Read(b)
 +}
 +
 +// Send a message to the proxy client that access to the given address is
@@ -1521,6 +1539,10 @@ index 0000000..455cf77
 +		return nil, err
 +	}
 +
++	// The client's first application burst may already sit in the read buffer;
++	// keep it on the connection instead of discarding it with the handshake.
++	conn.pending = socksTakeBuffered(rw.Reader)
++
 +	err = conn.SetDeadline(time.Time{})
 +	if err != nil {
 +		conn.Close()
@@ -1630,7 +1652,7 @@ index 0000000..455cf77
 +		return
 +	}
 +
-+	if err = socksFlushBuffers(rw); err != nil {
++	if err = socksFlushWriter(rw); err != nil {
 +		err = newTemporaryNetError("socks5NegotiateAuth: Failed to flush buffers: %s", err.Error())
 +		return
 +	}
@@ -1662,7 +1684,7 @@ index 0000000..455cf77
 +		return
 +	}
 +
-+	if err = socksFlushBuffers(rw); err != nil {
++	if err = socksFlushWriter(rw); err != nil {
 +		err = newTemporaryNetError("socks5Authenticate: Failed to flush buffers: %s", err)
 +		return
 +	}
@@ -1774,12 +1796,12 @@ index 0000000..455cf77
 +	// Validate the fixed parts of the command message.
 +	if err = socksReadByteVerify(rw.Reader, "version", socks5Version); err != nil {
 +		sendErrResp(SocksRepGeneralFailure)
-+		err = newTemporaryNetError("socks5ReadCommand: %s", err)
++		err = newTemporaryNetError("socks5ReadCommand: %s (buffered % x)", err, socksPeekBuffered(rw.Reader))
 +		return
 +	}
 +	if err = socksReadByteVerify(rw.Reader, "command", socksCmdConnect); err != nil {
 +		sendErrResp(SocksRepCommandNotSupported)
-+		err = newTemporaryNetError("socks5ReadCommand: %s", err)
++		err = newTemporaryNetError("socks5ReadCommand: %s (buffered % x)", err, socksPeekBuffered(rw.Reader))
 +		return
 +	}
 +	if err = socksReadByteVerify(rw.Reader, "reserved", socksReserved); err != nil {
@@ -1845,7 +1867,7 @@ index 0000000..455cf77
 +	}
 +	port := int(rawPort[0])<<8 | int(rawPort[1])<<0
 +
-+	if err = socksFlushBuffers(rw); err != nil {
++	if err = socksFlushWriter(rw); err != nil {
 +		err = newTemporaryNetError("socks5ReadCommand: Failed to flush buffers: %s", err)
 +		return
 +	}
@@ -1888,6 +1910,45 @@ index 0000000..455cf77
 +/*
 + * Common helpers
 + */
++
++// socksFlushWriter flushes only the write side. Bytes a client buffered past
++// the SOCKS message are its first application write and belong to the relay;
++// treating them as an error rejected every connection from an engine that
++// writes ahead of the handshake (a TLS ClientHello, a request line, ...).
++func socksFlushWriter(rw *bufio.ReadWriter) error {
++	return rw.Writer.Flush()
++}
++
++// socksPeekBuffered returns up to 16 bytes already buffered, without blocking.
++// Used to identify a client whose request does not parse: the bytes it sent
++// beyond the fixed header are the only evidence of what it was speaking.
++func socksPeekBuffered(r *bufio.Reader) []byte {
++	n := r.Buffered()
++	if n <= 0 {
++		return nil
++	}
++	if n > 16 {
++		n = 16
++	}
++	b, err := r.Peek(n)
++	if err != nil {
++		return nil
++	}
++	return b
++}
++
++// socksTakeBuffered drains whatever the client sent beyond the SOCKS message.
++func socksTakeBuffered(r *bufio.Reader) []byte {
++	n := r.Buffered()
++	if n <= 0 {
++		return nil
++	}
++	pending := make([]byte, n)
++	if _, err := io.ReadFull(r, pending); err != nil {
++		return nil
++	}
++	return pending
++}
 +
 +func socksFlushBuffers(rw *bufio.ReadWriter) error {
 +	if err := rw.Writer.Flush(); err != nil {
@@ -2042,11 +2103,6 @@ index 0000000..455cf77
 +
 +	req.Target = fmt.Sprintf("%s:%d", host, port)
 +
-+	if err = socksFlushReadBuffer(r); err != nil {
-+		err = newTemporaryNetError("readSocks4aConnect: Failed to flush buffers: %s", err.Error())
-+		return
-+	}
-+
 +	return
 +}
 +
@@ -2085,6 +2141,7 @@ index 0000000..455cf77
 +	emptyAddr := net.TCPAddr{IP: net.IPv4(0, 0, 0, 0), Port: 0}
 +	return sendSocks4aResponse(w, socks4RequestRejected, &emptyAddr)
 +}
+\ No newline at end of file
 diff --git a/psiphon/common/goptlib/socks_auth_test.go b/psiphon/common/goptlib/socks_auth_test.go
 new file mode 100644
 index 0000000..a0c02bf
@@ -4233,7 +4290,7 @@ index c18c7fe..7bfc2e5 100644
  		hash.Write([]byte("LightProxyCustomHostNameRegexes"))
  		for _, regex := range config.LightProxyCustomHostNameRegexes {
 diff --git a/psiphon/controller.go b/psiphon/controller.go
-index 732d075..2473ba6 100644
+index 732d075..8891003 100644
 --- a/psiphon/controller.go
 +++ b/psiphon/controller.go
 @@ -79,6 +79,7 @@ type Controller struct {
@@ -4276,7 +4333,24 @@ index 732d075..2473ba6 100644
  	// Ensure fresh repetitive notice state for each run, so the
  	// client will always get an AvailableEgressRegions notice,
  	// an initial instance of any repetitive error notice, etc.
-@@ -1493,6 +1505,15 @@ loop:
+@@ -520,6 +532,16 @@ func (controller *Controller) Run(ctx context.Context) {
+ 				"common",
+ 				FetchCommonRemoteServerList,
+ 				controller.signalFetchCommonRemoteServerList)
++
++			// Signal the common-list fetcher once at startup. It otherwise waits
++			// for a trigger that only fires when a round exceeds its work time or
++			// no candidate entries exist, so a healthy client with bundled
++			// entries never refreshes its pool and no verified list is ever
++			// written. FetchRemoteServerListStalePeriod still limits repeats.
++			select {
++			case controller.signalFetchCommonRemoteServerList <- struct{}{}:
++			default:
++			}
+ 		}
+ 
+ 		if controller.config.ObfuscatedServerListRootURLs != nil {
+@@ -1493,6 +1515,15 @@ loop:
  			isFirstTunnel := (active == 0)
  			isLastTunnel := (outstanding == 1)
  
@@ -4292,7 +4366,7 @@ index 732d075..2473ba6 100644
  			if !discardTunnel {
  
  				if isLastTunnel {
-@@ -1553,6 +1574,15 @@ loop:
+@@ -1553,6 +1584,15 @@ loop:
  
  			NoticeConnectedServerRegion(connectedTunnel.dialParams.ServerEntry.Region)
  
@@ -4308,7 +4382,7 @@ index 732d075..2473ba6 100644
  			if isFirstTunnel {
  
  				// Signal a connected request on each 1st tunnel establishment. For
-@@ -2269,6 +2299,12 @@ func (p *protocolSelectionConstraints) hasInitialProtocols() bool {
+@@ -2269,6 +2309,12 @@ func (p *protocolSelectionConstraints) hasInitialProtocols() bool {
  	return len(p.initialLimitTunnelProtocols) > 0 && p.initialLimitTunnelProtocolsCandidateCount > 0
  }
  
@@ -4321,7 +4395,7 @@ index 732d075..2473ba6 100644
  func (p *protocolSelectionConstraints) isInitialCandidate(
  	excludeIntensive bool,
  	serverEntry *protocol.ServerEntry) bool {
-@@ -2276,7 +2312,7 @@ func (p *protocolSelectionConstraints) isInitialCandidate(
+@@ -2276,7 +2322,7 @@ func (p *protocolSelectionConstraints) isInitialCandidate(
  	return serverEntry.SupportsSSHAPIRequests() &&
  		p.hasInitialProtocols() &&
  		len(serverEntry.GetSupportedProtocols(
@@ -4330,7 +4404,7 @@ index 732d075..2473ba6 100644
  			p.config.TunnelDialsUseUpstreamProxy(),
  			p.initialLimitTunnelProtocols,
  			p.limitTunnelDialPortNumbers,
-@@ -2290,7 +2326,7 @@ func (p *protocolSelectionConstraints) isCandidate(
+@@ -2290,7 +2336,7 @@ func (p *protocolSelectionConstraints) isCandidate(
  
  	return serverEntry.SupportsSSHAPIRequests() &&
  		len(serverEntry.GetSupportedProtocols(
@@ -4339,7 +4413,7 @@ index 732d075..2473ba6 100644
  			p.config.TunnelDialsUseUpstreamProxy(),
  			p.limitTunnelProtocols,
  			p.limitTunnelDialPortNumbers,
-@@ -2400,7 +2436,7 @@ func (p *protocolSelectionConstraints) supportedProtocols(
+@@ -2400,7 +2446,7 @@ func (p *protocolSelectionConstraints) supportedProtocols(
  	serverEntry *protocol.ServerEntry) protocol.TunnelProtocols {
  
  	return serverEntry.GetSupportedProtocols(
@@ -4348,7 +4422,7 @@ index 732d075..2473ba6 100644
  		p.config.TunnelDialsUseUpstreamProxy(),
  		p.getLimitTunnelProtocols(connectTunnelCount),
  		p.limitTunnelDialPortNumbers,
-@@ -2597,6 +2633,19 @@ type candidateServerEntry struct {
+@@ -2597,6 +2643,19 @@ type candidateServerEntry struct {
  	isDeferred                 bool
  	isServerAffinityCandidate  bool
  	adjustedEstablishStartTime time.Time
@@ -4368,7 +4442,7 @@ index 732d075..2473ba6 100644
  }
  
  // startEstablishing creates a pool of worker goroutines which will
-@@ -2621,12 +2670,14 @@ func (controller *Controller) startEstablishing() {
+@@ -2621,12 +2680,14 @@ func (controller *Controller) startEstablishing() {
  
  	controller.concurrentEstablishTunnelsMutex.Lock()
  	controller.establishConnectTunnelCount = 0
@@ -4383,7 +4457,7 @@ index 732d075..2473ba6 100644
  
  	DoGarbageCollection()
  	emitMemoryMetrics()
-@@ -2860,6 +2911,15 @@ func (controller *Controller) launchEstablishing() {
+@@ -2860,6 +2921,15 @@ func (controller *Controller) launchEstablishing() {
  
  	workerPoolSize := controller.getConnectionWorkerPoolSize(p)
  
@@ -4399,7 +4473,7 @@ index 732d075..2473ba6 100644
  	// TunnelPoolSize may be set by tactics, subject to local constraints. A pool
  	// size of one is forced in packet tunnel mode or when using a
  	// TargetServerEntry. The tunnel pool size is reduced when there are
-@@ -2979,6 +3039,18 @@ func (controller *Controller) getConnectionWorkerPoolSize(
+@@ -2979,6 +3049,18 @@ func (controller *Controller) getConnectionWorkerPoolSize(
  		workerPoolSize = controller.config.ConnectionWorkerPoolMaxSize
  	}
  
@@ -4418,7 +4492,7 @@ index 732d075..2473ba6 100644
  	// When TargetServerEntry is used, override any worker pool size config or
  	// tactic parameter and use a pool size of 1. The typical use case for
  	// TargetServerEntry is to test a specific server with a single connection
-@@ -3130,6 +3202,7 @@ func (controller *Controller) stopEstablishing() {
+@@ -3130,6 +3212,7 @@ func (controller *Controller) stopEstablishing() {
  	peakConcurrent := controller.peakConcurrentEstablishTunnels
  	peakConcurrentIntensive := controller.peakConcurrentIntensiveEstablishTunnels
  	controller.establishConnectTunnelCount = 0
@@ -4426,7 +4500,7 @@ index 732d075..2473ba6 100644
  	controller.concurrentEstablishTunnels = 0
  	controller.concurrentIntensiveEstablishTunnels = 0
  	controller.peakConcurrentEstablishTunnels = 0
-@@ -3163,6 +3236,7 @@ func (controller *Controller) resetServerEntryIterationMetrics() {
+@@ -3163,6 +3246,7 @@ func (controller *Controller) resetServerEntryIterationMetrics() {
  
  	controller.serverEntryIterationUniqueCandidates = hyperloglog.New()
  	controller.serverEntryIterationFirstFrontedMeekCandidateNumber = -1
@@ -4434,7 +4508,7 @@ index 732d075..2473ba6 100644
  	controller.serverEntryIterationMovedToFrontCount = 0
  }
  
-@@ -3345,6 +3419,12 @@ loop:
+@@ -3345,6 +3429,12 @@ loop:
  
  			candidateServerEntryCount += 1
  
@@ -4447,7 +4521,7 @@ index 732d075..2473ba6 100644
  			// adjustedEstablishStartTime is establishStartTime shifted
  			// to exclude time spent waiting for network connectivity.
  			adjustedEstablishStartTime := controller.establishStartTime.Add(
-@@ -3366,13 +3446,55 @@ loop:
+@@ -3366,13 +3456,55 @@ loop:
  			// closes the serverAffinityDoneBroadcast channel.
  			isServerAffinityCandidate = false
  
@@ -4510,7 +4584,7 @@ index 732d075..2473ba6 100644
  			}
  
  			if time.Since(roundStartTime)-roundNetworkWaitDuration > workTime {
-@@ -3560,6 +3682,12 @@ loop:
+@@ -3560,6 +3692,12 @@ loop:
  			break loop
  		}
  
@@ -4523,7 +4597,7 @@ index 732d075..2473ba6 100644
  		// There may already be a tunnel to this candidate. If so, skip it.
  		if controller.isActiveTunnelServerEntry(candidateServerEntry.serverEntry) {
  			continue
-@@ -3861,6 +3989,12 @@ loop:
+@@ -3861,6 +3999,12 @@ loop:
  			isPrioritized bool,
  			prioritizeTunnelProtocol string) (string, bool) {
  
@@ -4536,7 +4610,7 @@ index 732d075..2473ba6 100644
  			preferInproxy := inproxyForceSelection || prng.FlipWeightedCoin(inproxyPreferProbability)
  
  			selectedProtocol, rateLimitDelay, ok := controller.protocolSelectionConstraints.selectProtocol(
-@@ -3919,7 +4053,8 @@ loop:
+@@ -3919,7 +4063,8 @@ loop:
  			controller.inproxyClientBrokerClientManager,
  			controller.inproxyNATStateManager,
  			false,
@@ -4546,7 +4620,7 @@ index 732d075..2473ba6 100644
  		if dialParams == nil || err != nil {
  
  			if concurrentEstablishTunnelsMutexLocked {
-@@ -3955,6 +4090,17 @@ loop:
+@@ -3955,6 +4100,17 @@ loop:
  			continue
  		}
  
@@ -4564,7 +4638,7 @@ index 732d075..2473ba6 100644
  		// Increment establishConnectTunnelCount only after selectProtocol has
  		// succeeded to ensure InitialLimitTunnelProtocolsCandidateCount
  		// candidates use InitialLimitTunnelProtocols.
-@@ -3973,6 +4119,10 @@ loop:
+@@ -3973,6 +4129,10 @@ loop:
  			controller.serverEntryIterator.UseDeferred()
  		}
  
@@ -4575,7 +4649,7 @@ index 732d075..2473ba6 100644
  		isIntensive := protocol.TunnelProtocolIsResourceIntensive(dialParams.TunnelProtocol)
  
  		if isIntensive {
-@@ -4022,6 +4172,23 @@ loop:
+@@ -4022,6 +4182,23 @@ loop:
  			common.SleepWithContext(controller.establishCtx, dialRateLimitDelay)
  		}
  
@@ -4599,7 +4673,7 @@ index 732d075..2473ba6 100644
  		// Now that this candidate will be dialed, update the server entry
  		// iteration metrics to reflect this dial. This call also populates
  		// dialParams with a snapshot of the current iteration metrics.
-@@ -4061,7 +4228,6 @@ loop:
+@@ -4061,7 +4238,6 @@ loop:
  		DoGarbageCollection()
  
  		if err != nil {
@@ -4607,7 +4681,7 @@ index 732d075..2473ba6 100644
  			// Unblock other candidates immediately when server affinity
  			// candidate fails.
  			if candidateServerEntry.isServerAffinityCandidate {
-@@ -4083,6 +4249,8 @@ loop:
+@@ -4083,6 +4259,8 @@ loop:
  					brokerDialParams.brokerClientID,
  					errors.Trace(err))
  			} else {
@@ -4616,7 +4690,7 @@ index 732d075..2473ba6 100644
  				NoticeInfo("failed to connect to %s: %v",
  					candidateServerEntry.serverEntry.GetDiagnosticID(),
  					errors.Trace(err))
-@@ -4091,6 +4259,11 @@ loop:
+@@ -4091,6 +4269,11 @@ loop:
  			continue
  		}
  
@@ -4643,10 +4717,33 @@ index 2a76bde..39eaf12 100644
  	"github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/protocol"
  	"github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/quic"
 diff --git a/psiphon/dataStore.go b/psiphon/dataStore.go
-index 3199a97..a20436a 100644
+index 3199a97..b1878c4 100644
 --- a/psiphon/dataStore.go
 +++ b/psiphon/dataStore.go
-@@ -888,7 +888,9 @@ func newTargetServerEntryIterator(config *Config, isTactics bool) (bool, *Server
+@@ -506,6 +506,14 @@ func StreamingStoreServerEntries(
+ 	}
+ 	batch := make([]protocol.ServerEntryFields, 0, batchSize)
+ 
++	// Count what the import actually read, and report it once however the
++	// import ends: a downloaded list and the compiled-in one take this same
++	// path, so this line is the only place that says how many entries arrived.
++	read := 0
++	defer func() {
++		NoticeInfo("server entry import finished: %d entries read", read)
++	}()
++
+ 	storeBatch := func() error {
+ 		if len(batch) == 0 {
+ 			return nil
+@@ -556,6 +564,7 @@ func StreamingStoreServerEntries(
+ 			}
+ 		}
+ 
++		read += 1
+ 		n += 1
+ 		if n == datastoreServerEntryFetchGCThreshold {
+ 			DoGarbageCollection()
+@@ -888,7 +897,9 @@ func newTargetServerEntryIterator(config *Config, isTactics bool) (bool, *Server
  			// At the ServerEntryIterator level, only limitTunnelProtocols is applied;
  			// excludeIntensive and excludeInproxt are handled higher up.
  			if len(serverEntry.GetSupportedProtocols(
@@ -8390,6 +8487,19 @@ index 7fe8f63..582daf5 100644
  func (proxy *SocksProxy) serve() {
  	defer proxy.listener.Close()
  	defer proxy.serveWaitGroup.Done()
+diff --git a/psiphon/tunnel.go b/psiphon/tunnel.go
+index 6f2e2fe..c4edd83 100644
+--- a/psiphon/tunnel.go
++++ b/psiphon/tunnel.go
+@@ -716,7 +716,7 @@ func (tunnel *Tunnel) dialChannel(channelType, remoteAddr string) (interface{},
+ 			parameters.TunnelPortForwardDialTimeout),
+ 		func() {
+ 			results <- &channelDialResult{
+-				nil, errors.Tracef("channel dial timeout: %s", channelType)}
++				nil, errors.Tracef("channel dial timeout: %s %s", channelType, remoteAddr)}
+ 		})
+ 	defer afterFunc.Stop()
+ 
 diff --git a/psiphon/utils.go b/psiphon/utils.go
 index f934fbf..ff3275a 100755
 --- a/psiphon/utils.go

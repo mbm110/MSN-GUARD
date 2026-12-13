@@ -95,12 +95,17 @@ object TunEngineManager {
     fun start(ctx: Context, fd: ParcelFileDescriptor, socksPort: Int, mtu: Int = Tun2SocksManager.VPN_INTERFACE_MTU, dnsOnly: Boolean = false, psiphon: Boolean = false, forceLegacy: Boolean = false): Boolean {
         val engine = if (forceLegacy) LegacyEngine else current(ctx)
         try {
-            // psiphon selects Zeptun's in-process variant. When the path is forced,
-            // `engine` is already LegacyEngine, so this comparison is false and
-            // there is no need to special-case it here.
-            val ok = if (psiphon && engine === ZeptunEngine) {
-                ZeptunEngine.startPsiphon(fd, socksPort, mtu, dnsOnly)
-            } else engine.start(fd, socksPort, mtu, dnsOnly)
+            // `psiphon` selects the strict variant of whichever engine is chosen:
+            // the core's local listener accepts CONNECT and nothing else, so the
+            // engine must not pipeline the handshake or ask for a UDP associate.
+            // When the path is forced, `engine` is already LegacyEngine and it
+            // gets the plain call.
+            val ok = when {
+                !psiphon -> engine.start(fd, socksPort, mtu, dnsOnly)
+                engine === ZeptunEngine -> ZeptunEngine.startPsiphon(fd, socksPort, mtu, dnsOnly)
+                engine === HevEngine -> HevEngine.startPsiphon(fd, socksPort, mtu)
+                else -> engine.start(fd, socksPort, mtu, dnsOnly)
+            }
             if (ok) return true
             if (forceLegacy) {
                 ConnectionLog.record("TunEngine ${engine.label} start returned false — Tor is pinned to it and has no fallback")

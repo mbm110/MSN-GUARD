@@ -58,6 +58,9 @@ object HevEngine : TunEngine {
     // it ourselves — same fix as ZeptunEngine.ownedFd (37e2ae8).
     @Volatile private var ownedFd: Int = -1
 
+    // True only while a Psiphon-path start() is writing its config (startPsiphon).
+    @Volatile private var strictSocks: Boolean = false
+
     private fun closeOwnedFd() {
         val fd = ownedFd
         ownedFd = -1
@@ -66,6 +69,21 @@ object HevEngine : TunEngine {
     }
 
     override val isRunning: Boolean get() = try { hev.htproxy.TProxyService.TProxyIsRunning() } catch (_: Throwable) { false }
+
+    /**
+     * Psiphon path only: its SOCKS listener accepts CONNECT and nothing else, so
+     * the engine must not open a UDP ASSOCIATE there. `udp: tcp` selects hev's
+     * UDP-in-TCP framing instead (hev-config.c: only the exact value "udp" sets
+     * udp_in_udp=1). Every other caller keeps `udp: udp` and its behaviour.
+     */
+    fun startPsiphon(fd: ParcelFileDescriptor, socksPort: Int, mtu: Int): Boolean {
+        strictSocks = true
+        return try {
+            start(fd, socksPort, mtu, false)
+        } finally {
+            strictSocks = false
+        }
+    }
 
     override fun start(fd: ParcelFileDescriptor, socksPort: Int, mtu: Int, dnsOnly: Boolean): Boolean {
         if (isRunning) {
@@ -118,8 +136,10 @@ object HevEngine : TunEngine {
             appendLine("socks5:")
             appendLine("  address: 127.0.0.1")
             appendLine("  port: $socksPort")
-            // hev udp modes: tcp|udp — udp avoids an extra TCP leg for DNS
-            appendLine("  udp: udp")
+            // hev udp modes: tcp|udp. "udp" = a UDP ASSOCIATE to the upstream SOCKS
+            // server; anything else selects UDP-in-TCP. The Psiphon listener takes
+            // CONNECT only, so its path must not ask for an associate.
+            appendLine("  udp: ${if (strictSocks) "tcp" else "udp"}")
             // No fwmark: upstream sockets are already protect()ed by the
             // VpnService or by Zeptun's protect path. Hev's set_sock_mark
             // would only matter with a real mark value.

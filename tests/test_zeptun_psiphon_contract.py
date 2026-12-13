@@ -20,7 +20,7 @@ class ZeptunPsiphonContract(unittest.TestCase):
         self.assertIn('if (strictSocks) appendLine("pipeline = false")', engine)
         self.assertIn('if (strictSocks) "tcp" else "udp"', engine)
         self.assertIn('psiphon: Boolean = false', manager)
-        self.assertIn('if (psiphon && engine === ZeptunEngine)', manager)
+        self.assertIn('engine === ZeptunEngine -> ZeptunEngine.startPsiphon(fd, socksPort, mtu, dnsOnly)', manager)
         self.assertIn('ZeptunEngine.startPsiphon(fd, socksPort, mtu, dnsOnly)', manager)
         calls = re.findall(r'TunEngineManager\.start\([^\n]+', service)
         opted_in = [call for call in calls if 'psiphon = true' in call]
@@ -29,7 +29,8 @@ class ZeptunPsiphonContract(unittest.TestCase):
         # argument is the resolved engine port. The contract is unchanged — one
         # call opts into psiphon, with the TUN fd and the connect-scoped MTU.
         self.assertIn('tunFd, enginePort, mtu = currentTunMtu', opted_in[0])
-        self.assertIn('else engine.start(fd, socksPort, mtu, dnsOnly)', manager)
+        self.assertIn('else -> engine.start(fd, socksPort, mtu, dnsOnly)', manager)
+        self.assertIn('!psiphon -> engine.start(fd, socksPort, mtu, dnsOnly)', manager)
         self.assertIn('LegacyEngine.start(fd, socksPort, mtu, dnsOnly)', manager)
 
     @unittest.skipUnless(platform.machine() == 'x86_64' and platform.system() == 'Linux',
