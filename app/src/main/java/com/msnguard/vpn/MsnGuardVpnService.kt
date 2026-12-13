@@ -2642,16 +2642,16 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
 
     /** The independent host a second controller needs; only two methods are not default. */
     private class ForeignHelperHost(
-        private val context: Context,
+        private val hostContext: () -> Context,
         private val config: String,
         private val protectFd: (Long) -> Boolean,
         private val onListening: (Int) -> Unit,
-        private val onConnected: () -> Unit,
+        private val signalReady: () -> Unit,
         private val onExit: () -> Unit,
         private val onRegions: (List<String>) -> Unit,
         private val onExitCountry: (String) -> Unit,
     ) : ca.psiphon.PsiphonTunnel.HostService {
-        override fun getContext(): Context = context
+        override fun getContext(): Context = hostContext()
         override fun getPsiphonConfig(): String = config
         override fun onListeningSocksProxyPort(port: Int) = onListening(port)
         override fun onExiting() = onExit()
@@ -2668,8 +2668,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
          * the engine was hitting. Nothing is published to the engine before it.
          */
         override fun onConnected() {
-            ConnectionLog.record("FOREIGN IP: helper tunnel up")
-            onConnected()
+            signalReady.invoke()
         }
 
         /**
@@ -2705,15 +2704,30 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         }
 
         override fun onDiagnosticMessage(message: String) {
-            // Same flood filter as the transport's own host: tun2socks-style
-            // UDP ASSOCIATE reports say nothing about whether the helper's TCP
-            // CONNECT works, which is all the engine asks of it.
-            if (message.contains("s0 proxy accept error") &&
-                message.contains("0x03, not 0x01")
-            ) {
-                return
+            val event = message.substringBefore(':').trim()
+            when (event) {
+                "ConnectedServer", "ActiveTunnel", "ConnectingServer" -> {
+                    val data = runCatching { org.json.JSONObject(message.substringAfter(':').trim()) }.getOrNull()
+                    val protocol = data?.optString("protocol").orEmpty().ifBlank { "unreported" }
+                    val region = data?.optString("region").orEmpty().ifBlank { "unreported" }
+                    val stage = when (event) {
+                        "ConnectingServer" -> "trying server"
+                        "ConnectedServer" -> "server connected"
+                        else -> "active transport"
+                    }
+                    ConnectionLog.record("FOREIGN IP: $stage (country $region, protocol $protocol)")
+                }
+                "EstablishTunnelTimeout" -> ConnectionLog.record("FOREIGN IP: helper timed out establishing a connection")
+                "LocalProxyError" -> {
+                    val reason = when {
+                        message.contains("no active tunnel", true) -> "no active helper connection"
+                        message.contains("timeout", true) -> "upstream timed out"
+                        message.contains("refused", true) -> "upstream refused the connection"
+                        else -> "upstream connection failed"
+                    }
+                    ConnectionLog.record("FOREIGN IP: helper request failed: $reason")
+                }
             }
-            ConnectionLog.record("FOREIGN IP helper: $message")
         }
     }
 
@@ -2758,7 +2772,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                 put("DataDirectory", java.io.File(filesDir, "handshake").absolutePath)
             }.toString()
         }.getOrElse {
-            ConnectionLog.record("FOREIGN IP: could not build the helper config: ${it.message}")
+            ConnectionLog.record("FOREIGN IP: could not build the helper config: ${it.javaClass.simpleName}")
             return false
         }
         val serverEntries = runCatching {
@@ -2770,17 +2784,20 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         foreignHelperExitRegion = ""
         foreignHelperRegions = emptyList()
         val host = ForeignHelperHost(
-            context = this,
+            hostContext = { this },
             config = config,
             // The service's own protect(), exactly as the transport's host uses it.
             protectFd = { fd -> protect(fd.toInt()) },
             onListening = { reported -> listening.set(reported) },
-            onConnected = { foreignHelperConnected = true },
+            signalReady = { foreignHelperConnected = true },
             onExit = { foreignHelperExited = true },
             onRegions = { regions -> foreignHelperRegions = regions },
             onExitCountry = { region -> foreignHelperExitRegion = region },
         )
         val startedAt = android.os.SystemClock.elapsedRealtime()
+        ConnectionLog.record(
+            "FOREIGN IP: helper starting (SOCKS $port, no country pinned) — waiting for its tunnel, not its port"
+        )
         val started = runCatching {
             val tunnel = ca.psiphon.PsiphonTunnel.newPsiphonTunnel(host)
             tunnel.setVpnMode(false)
@@ -2788,16 +2805,13 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             tunnel.startTunneling(serverEntries)
             true
         }.getOrElse {
-            ConnectionLog.record("FOREIGN IP: the helper would not start: ${it.message}")
+            ConnectionLog.record("FOREIGN IP: the helper would not start: ${it.javaClass.simpleName}")
             false
         }
         if (!started) {
             stopForeignHandshakeHelper()
             return false
         }
-        ConnectionLog.record(
-            "FOREIGN IP: helper starting (SOCKS $port, no country pinned) — waiting for its tunnel, not its port"
-        )
         val deadline = startedAt + foreignHelperBudgetMs
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             if (stopRequested.get() || userInitiatedStop.get()) {
@@ -2805,7 +2819,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                 stopForeignHandshakeHelper()
                 return false
             }
-            if (foreignHelperExited && !foreignHelperConnected) {
+            if (foreignHelperExited) {
                 ConnectionLog.record(
                     "FOREIGN IP: the helper's controller exited before a tunnel came up" +
                         regionsSuffix()

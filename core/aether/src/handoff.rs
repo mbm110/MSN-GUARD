@@ -637,6 +637,9 @@ async fn open_bootstrap_h2(cfg: &TunnelConfig, via: &Via) -> Result<BootstrapH2>
         };
         let failed = match tokio::time::timeout(H2_STARTUP_TIMEOUT, ready_rx).await {
             Ok(Ok(())) => {
+                if matches!(via, Via::Proxy(url) if url.starts_with("socks5://127.0.0.1:")) {
+                    log::info!("FOREIGN IP: bootstrap attempt {} connected", idx + 1);
+                }
                 *LAST_BOOTSTRAP.lock() = Some(h2_peer);
                 return Ok(bootstrap);
             }
@@ -649,6 +652,9 @@ async fn open_bootstrap_h2(cfg: &TunnelConfig, via: &Via) -> Result<BootstrapH2>
             }
             Err(_) => "timed out".to_string(),
         };
+        if matches!(via, Via::Proxy(url) if url.starts_with("socks5://127.0.0.1:")) {
+            log::warn!("FOREIGN IP: bootstrap attempt {} failed: {failed}", idx + 1);
+        }
         last_err = AetherError::Masque(format!(
             "handoff: the bootstrap tunnel to {h2_peer} {failed}"
         ));
@@ -838,6 +844,11 @@ pub(crate) async fn run(
         ));
     }
     wait_before_retry(&via).await;
+    let attempt = FAILURES.load(Ordering::Relaxed).saturating_add(1);
+    let foreign = matches!(&via, Via::Proxy(url) if url.starts_with("socks5://127.0.0.1:"));
+    if foreign {
+        log::info!("FOREIGN IP: handshake attempt {attempt} started");
+    }
     let mut migrated = false;
     let outcome = match open_bootstrap_h2(&cfg, &via).await {
         Ok(h2) => {
@@ -851,6 +862,12 @@ pub(crate) async fn run(
         Err(e) => Err(e),
     };
     if !migrated {
+        if foreign {
+            match &outcome {
+                Err(error) => log::warn!("FOREIGN IP: handshake attempt {attempt} failed: {error}"),
+                Ok(()) => log::warn!("FOREIGN IP: handshake attempt {attempt} ended before migration"),
+            }
+        }
         FAILURES.fetch_add(1, Ordering::Relaxed);
     }
     outcome
@@ -1260,6 +1277,9 @@ async fn run_with_bootstrap(
     h2.close_gracefully().await;
 
     *migrated = true;
+    if matches!(via(), Some(Via::Proxy(url)) if url.starts_with("socks5://127.0.0.1:")) {
+        log::info!("FOREIGN IP: handshake complete; direct path confirmed, checking exit country");
+    }
     BEFORE_THE_MOVE.store(FAILURES.swap(0, Ordering::Relaxed), Ordering::Relaxed);
     quic::log_or_debug(
         quiet,

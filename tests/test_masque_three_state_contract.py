@@ -175,13 +175,34 @@ class HelperLifecycle(unittest.TestCase):
         host = SERVICE[SERVICE.index("private class ForeignHelperHost("):]
         host = host[: host.index("private fun regionsSuffix()")]
         self.assertIn("override fun onConnected() {", host)
-        self.assertIn("onConnected()", host[host.index("override fun onConnected() {"):][:400])
-        self.assertIn("onConnected = { foreignHelperConnected = true }", SERVICE)
+        body = host.split("override fun onConnected() {", 1)[1].split("\n        }", 1)[0]
+        self.assertNotRegex(body, r"\bonConnected\s*\(")
+        self.assertEqual(body.count("signalReady.invoke()"), 1)
+        self.assertIn("signalReady = { foreignHelperConnected = true }", SERVICE)
         idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
         block = SERVICE[idx:SERVICE.index("private fun stopForeignHandshakeHelper", idx)]
         self.assertIn("if (foreignHelperConnected) {", block)
         # No socket probe decides readiness any more.
         self.assertNotIn("InetSocketAddress(\"127.0.0.1\", target)", block)
+
+    def test_foreign_notices_are_summarized(self):
+        host = SERVICE.split("private class ForeignHelperHost(")[1].split("private fun regionsSuffix")[0]
+        self.assertNotIn("FOREIGN IP helper: $message", host)
+        for key in ('"ActiveTunnel"', '"ConnectedServer"', 'optString("protocol")', '"LocalProxyError"'):
+            self.assertIn(key, host)
+        self.assertNotIn('"ClientRegion"', host)
+        self.assertIn("if (foreignHelperExited) {", SERVICE)
+
+    def test_only_foreign_checks_final_exit(self):
+        block = CONFIG.split('out["AETHER_HANDSHAKE_VIA"] =', 1)[1].split('}', 1)[0]
+        self.assertIn('out["AETHER_EXIT_LOC"] = "!IR"', block)
+        self.assertEqual(CONFIG.count('"AETHER_EXIT_LOC"'), 2)
+        self.assertIn('"AETHER_EXIT_LOC",', CONFIG)
+
+    def test_foreign_attempt_results(self):
+        code = (ROOT / "core/aether/src/handoff.rs").read_text()
+        for line in ("handshake attempt {attempt} started", "handshake attempt {attempt} failed", "handshake complete; direct path confirmed", "bootstrap attempt {} failed"):
+            self.assertIn(line, code)
 
     def test_the_port_is_published_only_after_the_tunnel(self):
         idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
@@ -265,8 +286,8 @@ class NothingElseMoved(unittest.TestCase):
         )
 
     def test_the_version_is_3_5_11(self):
-        self.assertIn("versionCode = 615", GRADLE)
-        self.assertIn('versionName = "3.5.13"', GRADLE)
+        self.assertIn("versionCode = 616", GRADLE)
+        self.assertIn('versionName = "3.5.14"', GRADLE)
 
 
 if __name__ == "__main__":

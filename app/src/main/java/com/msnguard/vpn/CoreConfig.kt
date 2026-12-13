@@ -853,6 +853,8 @@ object CoreConfig {
             val helperPort = foreignHelperPort(context)
             if (helperPort > 0) {
                 out["AETHER_HANDSHAKE_VIA"] = "socks5://127.0.0.1:$helperPort"
+                // Validate the actual exit after migration, not the helper's client region.
+                out["AETHER_EXIT_LOC"] = "!IR"
             }
         }
 
@@ -1228,7 +1230,7 @@ object CoreConfig {
             // for that one connect, so a stale socks5:// URL here would make the
             // NEXT masque connect dial a closed loopback port before it scanned
             // anything.
-            "AETHER_HANDSHAKE_VIA",
+            "AETHER_HANDSHAKE_VIA", "AETHER_EXIT_LOC",
         )
         for (key in clearIfAbsent) if (key !in map) NativeCore.clearEnv(key)
     }
