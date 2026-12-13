@@ -168,8 +168,15 @@ class HelperLifecycle(unittest.TestCase):
         # The listener answers as soon as it binds — the 3.5.13 log has the port
         # open at :08 with `Tunnels: count 0`, and the engine's CONNECT then came
         # back "no active tns". Only onConnected means a tunnel exists.
-        self.assertIn("override fun onConnected() {", SERVICE)
-        self.assertIn("foreignHelperConnected = true", SERVICE)
+        #
+        # Anchored to the helper's own host: the transport's host implements the
+        # same callback, so a bare search for it passes even when the helper's
+        # override is gone.
+        host = SERVICE[SERVICE.index("private class ForeignHelperHost("):]
+        host = host[: host.index("private fun regionsSuffix()")]
+        self.assertIn("override fun onConnected() {", host)
+        self.assertIn("onConnected()", host[host.index("override fun onConnected() {"):][:400])
+        self.assertIn("onConnected = { foreignHelperConnected = true }", SERVICE)
         idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
         block = SERVICE[idx:SERVICE.index("private fun stopForeignHandshakeHelper", idx)]
         self.assertIn("if (foreignHelperConnected) {", block)
@@ -211,9 +218,14 @@ class HelperLifecycle(unittest.TestCase):
         self.assertIn('failAndStop("FOREIGN IP: the foreign handshake hop did not come up")', SERVICE)
         idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
         block = SERVICE[idx:SERVICE.index("private fun stopForeignHandshakeHelper", idx)]
-        self.assertIn("no helper tunnel within ${foreignHelperBudgetMs / 1000}s", block)
+        self.assertIn(
+            '"FOREIGN IP: no helper tunnel within ${foreignHelperBudgetMs / 1000}s" + regionsSuffix()',
+            block,
+        )
         self.assertIn("exited before a tunnel came up", block)
-        self.assertIn("regionsSuffix()", block)
+        # Both failure paths say which countries the helper could egress from.
+        skip = block[block.index("exited before a tunnel came up"):][:200]
+        self.assertIn("regionsSuffix()", skip)
         self.assertIn("private fun regionsSuffix()", SERVICE)
         # It must not silently continue without the assisted handshake.
         idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
