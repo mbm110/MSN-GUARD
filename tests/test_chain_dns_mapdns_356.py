@@ -7,8 +7,8 @@ holds an address keeps working, and nothing that needs a name opens. The engines
 that own a fake-IP table answer DNS in-process, so their synthetic address alone
 goes on the interface and the name reaches the exit inside a CONNECT.
 
-The decision itself is a pure function (`ChainDns.resolvers`) and is proved by the
-JVM test beside this file (`app/src/test/java/com/msnguard/vpn/ChainDnsTest.kt`).
+The decision itself is a pure function (`TunnelDns.resolvers`) and is proved by the
+JVM test beside this file (`app/src/test/java/com/msnguard/vpn/TunnelDnsTest.kt`).
 What is pinned here is the wiring — the chained builder publishes exactly that
 list and no other builder moved — because the JVM test cannot see a call site.
 
@@ -24,10 +24,10 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 APP = ROOT / "app/src/main/java/com/msnguard/vpn"
 SERVICE = (APP / "MsnGuardVpnService.kt").read_text(encoding="utf-8")
-CHAIN_DNS = (APP / "ChainDns.kt").read_text(encoding="utf-8")
+TUNNEL_DNS = (APP / "TunnelDns.kt").read_text(encoding="utf-8")
 FRONT = (APP / "ChainSocksFront.kt").read_text(encoding="utf-8")
 GRADLE = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-JVM_TEST = ROOT / "app/src/test/java/com/msnguard/vpn/ChainDnsTest.kt"
+JVM_TEST = ROOT / "app/src/test/java/com/msnguard/vpn/TunnelDnsTest.kt"
 
 
 def function_body(text, signature):
@@ -57,7 +57,7 @@ class TheChainedInterfacePublishesOneResolver(unittest.TestCase):
         # Same key the manager starts, read the same way: the interface and the
         # engine cannot disagree about which resolver answers.
         self.assertIn("TunEnginePref.get(this@MsnGuardVpnService)", body)
-        self.assertIn("ChainDns.resolvers(chainEngine, address.router)", body)
+        self.assertIn("TunnelDns.resolvers(chainEngine, address.router)", body)
 
     def test_the_builder_publishes_that_list_and_nothing_else(self):
         body = chain_builder()
@@ -86,15 +86,15 @@ class TheChainedInterfacePublishesOneResolver(unittest.TestCase):
 
 class TheDecision(unittest.TestCase):
     def test_a_fake_ip_engine_gets_the_synthetic_address_alone(self):
-        body = code_only(CHAIN_DNS)
+        body = code_only(TUNNEL_DNS)
         self.assertIn("TunEnginePref.HEV, TunEnginePref.ZEPTUN -> listOf(HevEngine.MAP_DNS_ADDRESS)", body)
 
     def test_badvpn_keeps_the_list_this_path_had(self):
-        body = code_only(CHAIN_DNS)
+        body = code_only(TUNNEL_DNS)
         self.assertIn('else -> listOf(router, "1.1.1.1", "8.8.8.8")', body)
 
     def test_no_address_is_written_out_a_second_time(self):
-        body = code_only(CHAIN_DNS)
+        body = code_only(TUNNEL_DNS)
         found = re.findall(r"TunEnginePref\.HEV, TunEnginePref\.ZEPTUN -> listOf\(([^)]*)\)", body)
         self.assertEqual(1, len(found), "one branch, naming the constant")
         self.assertEqual("HevEngine.MAP_DNS_ADDRESS", found[0].strip())
@@ -136,13 +136,11 @@ class NoOtherTransportMoved(unittest.TestCase):
         body = code_only(function_body(SERVICE, "private fun establishLanternTun("))
         self.assertIn("builder.addDnsServer(java.net.InetAddress.getByName(server))", body)
 
-    def test_the_direct_psiphon_path_keeps_its_strategy_a_list(self):
-        # Explicitly out of scope: the unchained path still publishes the lwIP
-        # router plus the public resolvers, with the comment that justifies it.
-        body = function_body(SERVICE, "private fun startTunnel(")
-        self.assertIn("Strategy A: break the DNS bootstrap deadlock", body)
-        self.assertIn('.addDnsServer("1.1.1.1")', code_only(body))
-        self.assertIn('.addDnsServer("8.8.8.8")', code_only(body))
+    def test_the_unchained_builders_still_use_applyDns(self):
+        # WARP/MASQUE and the native fallback publish through applyDns(), which
+        # already decides by engine; this change did not touch them.
+        self.assertIn("applyDns(effectiveConfig, addresses, activeEngine)", SERVICE)
+        self.assertIn("applyDns(effectiveConfig, fbAddr, TunEnginePref.LEGACY)", SERVICE)
 
     def test_apply_dns_still_decides_by_engine(self):
         body = code_only(function_body(SERVICE, "private fun Builder.applyDns("))
@@ -153,8 +151,8 @@ class NoOtherTransportMoved(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version_is_the_release_version(self):
-        self.assertIn("versionCode = 608", GRADLE)
-        self.assertIn('versionName = "3.5.6"', GRADLE)
+        self.assertIn("versionCode = 609", GRADLE)
+        self.assertIn('versionName = "3.5.7"', GRADLE)
 
 
 if __name__ == "__main__":

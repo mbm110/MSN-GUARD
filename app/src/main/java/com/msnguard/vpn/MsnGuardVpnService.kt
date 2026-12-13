@@ -3076,20 +3076,20 @@ ConnectionLog.record("MTU: $psiphonChainMtu for ${chainMethod.title} (chain)")
                     // On the engines that own a fake-IP table the synthetic
                     // address is the only resolver, so the engine answers the
                     // query itself and the exit receives a CONNECT carrying the
-                    // name. ChainDns decides that from the engine key the
+                    // name. TunnelDns decides that from the engine key the
                     // manager will actually start.
                     val chainEngine = TunEnginePref.get(this@MsnGuardVpnService)
-                    val chainResolvers = ChainDns.resolvers(chainEngine, address.router)
+                    val chainResolvers = TunnelDns.resolvers(chainEngine, address.router)
                     ConnectionLog.record(
                         "DNS: chain → ${chainResolvers.joinToString(", ")}" +
-                            (if (ChainDns.isMapDnsOnly(chainEngine)) {
+                            (if (TunnelDns.isMapDnsOnly(chainEngine)) {
                                 " (resolved in-engine; a name reaches the exit as a CONNECT name)"
                             } else {
                                 " (engine ${TunEnginePref.label(chainEngine, this@MsnGuardVpnService)} has no in-engine resolver)"
                             })
                     )
                     TunnelDiagnostics.noteDnsMode(
-                        if (ChainDns.isMapDnsOnly(chainEngine)) "mapdns" else "custom+fallback"
+                        if (TunnelDns.isMapDnsOnly(chainEngine)) "mapdns" else "custom+fallback"
                     )
                     tun = Builder()
                         .setSession("MSN-GUARD")
@@ -6255,36 +6255,45 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     val psiphonMtu = MtuAutoScan.tunMtu(this, MtuConfig.Method.PSIPHON, Tun2SocksManager.VPN_INTERFACE_MTU)
                     currentTunMtu = psiphonMtu
                     ConnectionLog.record("MTU: $psiphonMtu for Psiphon")
+                    // Resolvers for this interface are decided by TunnelDns, the
+                    // same function the chained path uses, so the two cannot
+                    // drift apart. On the engines that own a fake-IP table the
+                    // synthetic address is the only resolver: the engine answers
+                    // the query itself out of its own table, with no upstream and
+                    // no tunnel needed, and the later connection is turned back
+                    // into a CONNECT carrying the domain name — which Psiphon's
+                    // listener forwards. This replaces the three-address list this
+                    // builder used to publish (the lwIP router plus two public
+                    // resolvers), which on a carrying path only produced queries
+                    // that nothing answers.
+                    val psiphonEngine = TunEnginePref.get(this@MsnGuardVpnService)
+                    val psiphonResolvers = TunnelDns.resolvers(psiphonEngine, address.router)
+                    ConnectionLog.record(
+                        "DNS: psiphon → ${psiphonResolvers.joinToString(", ")}" +
+                            (if (TunnelDns.isMapDnsOnly(psiphonEngine)) {
+                                " (resolved in-engine; a name reaches Psiphon as a CONNECT name)"
+                            } else {
+                                " (engine ${TunEnginePref.label(psiphonEngine, this@MsnGuardVpnService)} has no in-engine resolver)"
+                            })
+                    )
+                    TunnelDiagnostics.noteDnsMode(
+                        if (TunnelDns.isMapDnsOnly(psiphonEngine)) "mapdns" else "custom+fallback"
+                    )
                     tun = Builder()
                         .setSession("MSN-GUARD")
                         .setMtu(psiphonMtu)
                         .addAddress(address.ipAddress, address.prefixLength)
                         .addRoute("0.0.0.0", 0)
                         .addRoute(address.subnet, address.prefixLength)
-                        .addDnsServer(address.router)
-                        // --- Strategy A: break the DNS bootstrap deadlock ---
-                        // With only address.router as a resolver, every DNS
-                        // query goes lwIP → udpgw → Psiphon. Before a tunnel
-                        // exists there is nothing on the far end, so DNS is
-                        // dead exactly when Psiphon needs it to resolve the
-                        // CDN hostnames that FRONTED-MEEK depends on. The log
-                        // showed this as "resp 0/0" with 20-second RTTs and
-                        // four consecutive "resolve canceled" tactics failures.
-                        //
-                        // Listing public resolvers as additional DNS servers
-                        // gives the resolver somewhere to go. Combined with
-                        // addDisallowedApplication(packageName) below — which
-                        // keeps our own process off the TUN entirely — Psiphon's
-                        // queries leave over the carrier link and resolve
-                        // normally, so the fronted protocols become usable.
-                        .addDnsServer("1.1.1.1")
-                        .addDnsServer("8.8.8.8")
+                        .apply { psiphonResolvers.forEach { runCatching { addDnsServer(it) } } }
                         // Split tunnelling was ignored on this path: it only ever
                         // excluded our own package, so a user who picked apps in the
                         // Split screen and then connected with Psiphon silently got
                         // every app tunnelled. applySplitTunneling() honours the
                         // choice and still keeps our own process off the TUN in every
-                        // mode — which the DNS bootstrap above depends on.
+                        // mode — which is what lets Psiphon's own dialling resolve
+                        // its CDN hostnames over the carrier link before any tunnel
+                        // exists, independently of the app-facing resolvers above.
                         .applyLanAccess(tun = address)
                         .applyIranBypass()
                         .applySplitTunneling()
