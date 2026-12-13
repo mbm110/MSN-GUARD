@@ -1,4 +1,4 @@
-"""Guard the local patches that must survive a core upgrade (3.5.11).
+"""Guard the local patches that must survive a core upgrade (3.5.12).
 
 The vendored engine is upstream source plus a set of app-facing patches. The
 upgrade to 2.5.0 moved whole regions of the entry point into modules, so three
@@ -29,8 +29,8 @@ UI = (APP / "MainActivity.kt").read_text()
 class CorePatchedPaths(unittest.TestCase):
     def test_the_core_version_is_2_5_0_and_the_output_is_3_5_10(self):
         self.assertIn('version = "2.5.0"', CARGO)
-        self.assertIn("versionCode = 613", GRADLE)
-        self.assertIn('versionName = "3.5.11"', GRADLE)
+        self.assertIn("versionCode = 614", GRADLE)
+        self.assertIn('versionName = "3.5.12"', GRADLE)
 
     def test_host_log_sink_wins_over_env_logger(self):
         # set_logger takes &'static, so the sink is a static; env_logger stays

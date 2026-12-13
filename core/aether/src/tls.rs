@@ -36,8 +36,6 @@ extern "C" {
         num_cipher_ids: usize,
     ) -> c_int;
 
-    fn SSL_CTX_set_grease_sigalgs_enabled(ctx: *mut c_void, enabled: c_int);
-
     fn SSL_set1_client_key_shares(
         ssl: *mut c_void,
         group_ids: *const u16,
@@ -87,6 +85,42 @@ extern "C" {
     ) -> c_int;
 
     fn SSL_set_server_padding_request(ssl: *mut c_void, num_bytes: u16);
+}
+
+/// The GREASE-for-signature_algorithms toggle, resolved at run time.
+///
+/// BoringSSL added this under that name after the revision the boring crate
+/// pins, and upstream has since folded it into `SSL_CTX_set_grease_enabled` and
+/// dropped the symbol. Declared as a plain extern it stayed the one name in the
+/// block above that no BoringSSL in this build defines: the crate links its
+/// BoringSSL statically, so the linker left it undefined in the cdylib, and this
+/// library is linked `-z now`, so Android resolves it eagerly at `dlopen` and
+/// refuses to load the library at all when the platform has no such name.
+///
+/// The lookup is scoped to this library: `RTLD_NOLOAD` only returns a handle to
+/// an object already mapped (it never loads one), and `dlsym` on that handle
+/// searches that object and its dependencies, not the process-wide namespace.
+/// So the toggle is honoured when the BoringSSL behind it carries the name and
+/// skipped when it does not (the option is off unless
+/// AETHER_ENABLE_GREASE_SIGALGS says otherwise). The handle is deliberately not
+/// closed: it is this library's own.
+fn grease_sigalgs_toggle() -> Option<unsafe extern "C" fn(*mut c_void, c_int)> {
+    type Toggle = unsafe extern "C" fn(*mut c_void, c_int);
+    static TOGGLE: std::sync::OnceLock<Option<Toggle>> = std::sync::OnceLock::new();
+    *TOGGLE.get_or_init(|| unsafe {
+        let handle = libc::dlopen(b"libaether.so\0".as_ptr().cast(), libc::RTLD_NOLOAD);
+        if handle.is_null() {
+            return None;
+        }
+        let symbol = libc::dlsym(
+            handle,
+            b"SSL_CTX_set_grease_sigalgs_enabled\0".as_ptr().cast(),
+        );
+        if symbol.is_null() {
+            return None;
+        }
+        Some(std::mem::transmute::<*mut c_void, Toggle>(symbol))
+    })
 }
 
 /// BoringSSL's ssl_cert_compression_func_t: (ssl, out, in, in_len).
@@ -519,12 +553,17 @@ impl Fingerprint {
             .set_max_proto_version(Some(SslVersion::TLS1_3))
             .map_err(tls)?;
         builder.set_grease_enabled(self.grease);
-        unsafe {
-            SSL_CTX_set_grease_sigalgs_enabled(
-                builder.as_ptr().cast(),
-                c_int::from(self.grease_sigalgs),
-            )
-        };
+        // Never a plain call: the symbol is not in every BoringSSL behind this
+        // crate, and a hard reference to it is what made the library refuse to
+        // load on the device. See `grease_sigalgs_toggle`.
+        if let Some(set_grease_sigalgs) = grease_sigalgs_toggle() {
+            unsafe {
+                set_grease_sigalgs(
+                    builder.as_ptr().cast(),
+                    c_int::from(self.grease_sigalgs),
+                )
+            };
+        }
         builder.set_permute_extensions(self.permute_extensions);
         set_groups(builder, &self.groups)?;
         builder.set_alpn_protos(alpn).map_err(tls)?;
