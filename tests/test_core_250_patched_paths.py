@@ -1,4 +1,4 @@
-"""Guard the local patches that must survive a core upgrade (3.5.10).
+"""Guard the local patches that must survive a core upgrade (3.5.11).
 
 The vendored engine is upstream source plus a set of app-facing patches. The
 upgrade to 2.5.0 moved whole regions of the entry point into modules, so three
@@ -29,8 +29,8 @@ UI = (APP / "MainActivity.kt").read_text()
 class CorePatchedPaths(unittest.TestCase):
     def test_the_core_version_is_2_5_0_and_the_output_is_3_5_10(self):
         self.assertIn('version = "2.5.0"', CARGO)
-        self.assertIn("versionCode = 612", GRADLE)
-        self.assertIn('versionName = "3.5.10"', GRADLE)
+        self.assertIn("versionCode = 613", GRADLE)
+        self.assertIn('versionName = "3.5.11"', GRADLE)
 
     def test_host_log_sink_wins_over_env_logger(self):
         # set_logger takes &'static, so the sink is a static; env_logger stays
@@ -55,7 +55,7 @@ class CorePatchedPaths(unittest.TestCase):
         # Scoped to the engine body: the unit-test module further down sets the
         # same variable, so a whole-file match would pass without the retry.
         body = MASQUE_MODE.split("mod tests")[0]
-        self.assertIn("if !masque_h2::enabled() {", body)
+        self.assertIn("if !masque_h2::enabled() && crate::handoff::via().is_none() {", body)
         self.assertIn('crate::settings::set("AETHER_MASQUE_HTTP2", "1")', body)
         self.assertIn('crate::settings::remove("AETHER_MASQUE_HTTP2")', body)
         # The retry re-runs the hunt, inside the scan-failure branch.

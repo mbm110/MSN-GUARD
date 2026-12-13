@@ -303,7 +303,12 @@ pub(crate) async fn run_masque(
                             // their run sets AETHER_MASQUE_HTTP2, and
                             // re-probing as h2 then is a no-op that would
                             // loop.
-                            if !masque_h2::enabled() {
+                            // ...and never when a handshake-via is set: that path
+                            // needs the HTTP/3 face on purpose (it hands the
+                            // connection over after the assisted handshake) and
+                            // refuses h2 at startup, so switching carriers here
+                            // would only move the failure one step later.
+                            if !masque_h2::enabled() && crate::handoff::via().is_none() {
                                 log::warn!(
                                     "[-] no usable MASQUE gateway over HTTP/3: {e}; \
                                      retrying the same candidates over HTTP/2"

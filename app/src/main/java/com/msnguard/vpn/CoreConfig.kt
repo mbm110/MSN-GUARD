@@ -123,6 +123,33 @@ object CoreConfig {
     const val MIM_ARMED_DEFAULT = false
 
     /**
+     * Whether MASQUE's third state — a foreign exit reached by handing the
+     * first handshake to a German Psiphon hop — is the selected one.
+     *
+     * A separate key from [MIM_ARMED_PREF] rather than an int holding all three
+     * states: the two flags are never both true ([setMasqueMode] is the only
+     * writer and clears the other), and keeping the existing key means every
+     * install that already armed double MASQUE keeps exactly that behaviour and
+     * exactly its stored value — nothing to migrate, nothing to re-ask.
+     *
+     * OFF by default, like [MIM_ARMED_PREF]: a mode that changes where the
+     * internet sees the user come from is opted into, never assumed.
+     */
+    const val FOREIGN_IP_PREF = "masque_foreign_ip"
+
+    /** The three states of the MASQUE card, in the card's own order. */
+    enum class MasqueMode {
+        /** Middle cell: plain MASQUE, exactly what every build before this did. */
+        OFF,
+
+        /** END cell: a second MASQUE hop inside the first (upstream 2.0.0 "mim"). */
+        CHAINED,
+
+        /** START cell: the handshake is assisted from a foreign Psiphon hop. */
+        FOREIGN,
+    }
+
+    /**
      * Whether WoW runs gool over MASQUE (foreign exit) instead of classic
      * wireguard-in-wireguard (local, Iranian exit).
      *
@@ -430,6 +457,69 @@ object CoreConfig {
         context.profiled()
             .getBoolean(MIM_ARMED_PREF, MIM_ARMED_DEFAULT)
 
+    /** Whether the user selected MASQUE's foreign-exit state. See [FOREIGN_IP_PREF]. */
+    fun foreignIpArmed(context: Context): Boolean =
+        context.profiled()
+            .getBoolean(FOREIGN_IP_PREF, false)
+
+    /**
+     * The MASQUE card's one state, derived from the two flags so a corrupted or
+     * half-written preference pair can never present two selected cells.
+     *
+     * Foreign wins a tie on purpose: if both somehow ended up set, the state that
+     * needs the stranger setup (a helper, h3, a foreign exit) is the one the user
+     * last asked for, and silently downgrading it to double MASQUE would hand back
+     * a local exit they did not choose. [setMasqueMode] never writes that pair.
+     */
+    fun masqueMode(context: Context): MasqueMode =
+        masqueModeOf(
+            foreign = foreignIpArmed(context),
+            chained = mimArmed(context),
+        )
+
+    /** [masqueMode]'s rule without a Context, so a JVM test can pin all four inputs. */
+    fun masqueModeOf(foreign: Boolean, chained: Boolean): MasqueMode = when {
+        foreign -> MasqueMode.FOREIGN
+        chained -> MasqueMode.CHAINED
+        else -> MasqueMode.OFF
+    }
+
+    /**
+     * The one writer of the pair. Selecting a cell clears the other flag, which
+     * is what keeps [masqueMode] total and the engine env unambiguous.
+     */
+    fun setMasqueMode(context: Context, mode: MasqueMode) {
+        context.profiled().edit()
+            .putBoolean(MIM_ARMED_PREF, mode == MasqueMode.CHAINED)
+            .putBoolean(FOREIGN_IP_PREF, mode == MasqueMode.FOREIGN)
+            .apply()
+    }
+
+    /**
+     * The loopback port the foreign-exit handshake helper listens on, or 0 when
+     * no helper is up.
+     *
+     * Written by the service once the helper's SOCKS listener answers and
+     * cleared when it stops; [env] reads it to build AETHER_HANDSHAKE_VIA, so
+     * the value only ever exists for a connect that actually has a helper
+     * behind it.
+     *
+     * 1829 is the next free slot in the internal block: 1819 core SOCKS, 1820
+     * chain outer, 1821/1822 Tor, 1824/1825 SHARD, 1826 Warp exit, 1827
+     * SmartDns/WarpUdpgw fronts, 1828 [ChainSocksFront]. A FOREIGN IP connect is
+     * a plain MASQUE connect, so none of those are bound while this one is —
+     * and the port is never opened unless that state is selected.
+     */
+    const val FOREIGN_HELPER_PORT_PREF = "masque_foreign_helper_port"
+    const val FOREIGN_HELPER_SOCKS_PORT = 1829
+
+    fun foreignHelperPort(context: Context): Int =
+        context.profiled().getInt(FOREIGN_HELPER_PORT_PREF, 0)
+
+    fun setForeignHelperPort(context: Context, port: Int) {
+        context.profiled().edit().putInt(FOREIGN_HELPER_PORT_PREF, port).apply()
+    }
+
     /** Whether WoW runs gool over MASQUE (foreign exit). See [GOOL_OVER_MASQUE_PREF]. */
     fun goolOverMasque(context: Context): Boolean =
         context.profiled()
@@ -673,6 +763,19 @@ object CoreConfig {
         // this the masque handshake would run on the wireguard-shaped env.
         val isMasqueForEnv = effectiveProtocol == "masque" || effectiveProtocol == MIM_PROTOCOL ||
             (effectiveProtocol == "gool" && masqueCarrierArmed)
+        // FOREIGN IP is the MASQUE card's START cell and nothing else: a mim or
+        // gool run carries its own second hop and must keep the env it has, so
+        // the guard is the plain protocol, not the masque-carrier family.
+        //
+        // `listenOverride`/`socksProxyForCore` are the two arguments a run that is
+        // ALREADY being carried by another leg passes: the Psiphon-over-WARP
+        // chain moves the engine's listener aside, and every exit/custom chain
+        // hands it an upstream. Those runs have their own carrier and their own
+        // h2 contract, so the assisted handshake — and the h3 lock that comes
+        // with it — belongs to neither.
+        val foreignExit = effectiveProtocol == "masque" &&
+            prefs.getBoolean(FOREIGN_IP_PREF, false) &&
+            listenOverride == null && socksProxyForCore.isBlank()
         out["AETHER_IP"] = if (isMasqueForEnv) "v4" else text("default_scan", "both")
 
         // Obfuscation (aethernoize). off/light/balanced/aggressive/firewall/gfw;
@@ -732,10 +835,25 @@ object CoreConfig {
 
         // MASQUE transport: H2/TCP is the only working mode on this carrier.
         // Hardcode for masque/mim (2026-10-10); other transports keep the toggle.
+        //
+        // The foreign-exit state is the ONE exception, and it is not a preference:
+        // the engine hands an HTTP/3 connection over to the local line after the
+        // assisted handshake (handoff.rs) and refuses to start at all with h2
+        // ("--handshake-via hands an HTTP/3 connection over to this line, so it
+        // does not work with --h2"), so h3 is the only shape that can carry it.
         if (isMasqueForEnv) {
-            out["AETHER_MASQUE_HTTP2"] = "1"
+            out["AETHER_MASQUE_HTTP2"] = if (foreignExit) "0" else "1"
         } else if (text("default_masque_transport", "h3") == "h2") {
             out["AETHER_MASQUE_HTTP2"] = "1"
+        }
+        // The handshake helper the service started for this very connect. Absent
+        // for every other mode and every other transport, so the engine's own
+        // default (no assisted handshake) stands everywhere else.
+        if (foreignExit) {
+            val helperPort = foreignHelperPort(context)
+            if (helperPort > 0) {
+                out["AETHER_HANDSHAKE_VIA"] = "socks5://127.0.0.1:$helperPort"
+            }
         }
 
         // 2.3.21: the user's MTU has to reach the engine too, not just the
@@ -1106,6 +1224,11 @@ object CoreConfig {
             "AETHER_WIW_OUTER_PEER", "AETHER_WIW_INNER_PEER", "AETHER_WIW_PEERS",
             "AETHER_MIM_INNER_PEER", "AETHER_PEER", "AETHER_WG_PEER",
             "AETHER_MASQUE_SNI",
+            // FOREIGN IP's assisted handshake: the helper behind it lives only
+            // for that one connect, so a stale socks5:// URL here would make the
+            // NEXT masque connect dial a closed loopback port before it scanned
+            // anything.
+            "AETHER_HANDSHAKE_VIA",
         )
         for (key in clearIfAbsent) if (key !in map) NativeCore.clearEnv(key)
     }

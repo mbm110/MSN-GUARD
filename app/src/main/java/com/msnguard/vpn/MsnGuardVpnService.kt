@@ -2577,6 +2577,201 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         }, "psiphon-stop").start()
     }
 
+    /**
+     * The FOREIGN IP handshake helper.
+     *
+     * MASQUE's third state hands the engine `AETHER_HANDSHAKE_VIA`, and the
+     * engine's own handoff path then carries the QUIC handshake over that proxy,
+     * moves the connection to this line, and keeps the exit it registered with.
+     * The engine wants either a region code — which it turns into a Psiphon
+     * *binary* it spawns, and this APK ships the Go library, not a console
+     * client — or a `socks5://` URL. So the app runs its own Psiphon controller
+     * for the length of that connect and hands the engine the loopback URL: the
+     * same library the Psiphon transport already uses, in its own data directory
+     * and on its own port, with Germany as the egress region the request names.
+     *
+     * Lifecycle: started by [startForeignHandshakeHelper] immediately before the
+     * engine env is built, stopped by [stopForeignHandshakeHelper] on every
+     * teardown path beside [stopPsiphonTunnel] and at the head of the next start.
+     * Nothing here touches the psiphon transport's own ladder, controller,
+     * region phase or callbacks — a MASQUE connect has none of them running, and
+     * the two controllers never share a port or a data directory.
+     */
+    @Volatile private var foreignHelper: ca.psiphon.PsiphonTunnel? = null
+
+    /** Set by the helper's own controller when it unwinds; read by the wait loop. */
+    @Volatile private var foreignHelperExited = false
+
+    /**
+     * How long the helper gets before the connect is refused.
+     *
+     * The same 120 seconds [buildPsiphonConfig] already gives every Psiphon
+     * controller (`EstablishTunnelTimeoutSeconds`): the helper's own Go core
+     * gives up at that point, so waiting exactly that long and no longer is the
+     * only figure that needs no justification of its own.
+     */
+    private val foreignHelperBudgetMs = 120_000L
+
+    /**
+     * The region the request names for the assisted handshake, handed to the
+     * helper as Psiphon's `EgressRegion` (a hard filter: everything else is
+     * removed from its candidate set).
+     */
+    private val foreignHelperRegion = "DE"
+
+    /** The independent host a second controller needs; only two methods are not default. */
+    private class ForeignHelperHost(
+        private val context: Context,
+        private val config: String,
+        private val protectFd: (Long) -> Boolean,
+        private val onListening: (Int) -> Unit,
+        private val onExit: () -> Unit,
+    ) : ca.psiphon.PsiphonTunnel.HostService {
+        override fun getContext(): Context = context
+        override fun getPsiphonConfig(): String = config
+        override fun onListeningSocksProxyPort(port: Int) = onListening(port)
+        override fun onExiting() = onExit()
+
+        /**
+         * The same protect() the transport's own host performs, and for the same
+         * reason: with split tunnelling in EXCLUDE mode the app's own UID is not
+         * excluded from the interface, so every socket this controller opens
+         * would be routed back into the TUN it is trying to help build.
+         */
+        override fun bindToDevice(fd: Long) {
+            if (!protectFd(fd)) {
+                throw ca.psiphon.PsiphonTunnel.Exception("protect(fd=$fd) failed")
+            }
+        }
+
+        override fun onDiagnosticMessage(message: String) {
+            // Same flood filter as the transport's own host: tun2socks-style
+            // UDP ASSOCIATE reports say nothing about whether the helper's TCP
+            // CONNECT works, which is all the engine asks of it.
+            if (message.contains("s0 proxy accept error") &&
+                message.contains("0x03, not 0x01")
+            ) {
+                return
+            }
+            ConnectionLog.record("FOREIGN IP helper: $message")
+        }
+    }
+
+    /**
+     * Brings the helper up and publishes its port for [CoreConfig.env].
+     *
+     * Blocking on purpose: it runs on the connect worker, before the engine env
+     * is built, because the engine refuses to start with a handshake-via value
+     * it cannot use. Returns false when the helper never answered — the caller
+     * refuses the connect rather than silently dialling without it, since a
+     * non-foreign exit is exactly what this state promises not to give.
+     */
+    private fun startForeignHandshakeHelper(): Boolean {
+        stopForeignHandshakeHelper()
+        CoreConfig.setForeignHelperPort(this, 0)
+        val port = CoreConfig.FOREIGN_HELPER_SOCKS_PORT
+        if (!socksPortFree(port)) {
+            // Something else of ours is on the slot; refuse rather than hand the
+            // engine a URL that answers but is not the helper.
+            ConnectionLog.record("FOREIGN IP: loopback port $port is already in use — not starting the helper")
+            return false
+        }
+        val config = runCatching {
+            org.json.JSONObject(buildPsiphonConfig()).apply {
+                put("LocalSocksProxyPort", port)
+                put("EgressRegion", foreignHelperRegion)
+                // Its own state directory: the transport's controller keeps the
+                // account database in filesDir, and two Go controllers pointed at
+                // one directory fight over it.
+                put("DataDirectory", java.io.File(filesDir, "handshake").absolutePath)
+            }.toString()
+        }.getOrElse {
+            ConnectionLog.record("FOREIGN IP: could not build the helper config: ${it.message}")
+            return false
+        }
+        val serverEntries = runCatching {
+            assets.open("server_entries.txt").bufferedReader().readText().trim()
+        }.getOrElse { "" }
+        val listening = java.util.concurrent.atomic.AtomicInteger(0)
+        foreignHelperExited = false
+        val host = ForeignHelperHost(
+            context = this,
+            config = config,
+            // The service's own protect(), exactly as the transport's host uses it.
+            protectFd = { fd -> protect(fd.toInt()) },
+            onListening = { reported -> listening.set(reported) },
+            onExit = { foreignHelperExited = true },
+        )
+        val started = runCatching {
+            val tunnel = ca.psiphon.PsiphonTunnel.newPsiphonTunnel(host)
+            tunnel.setVpnMode(false)
+            foreignHelper = tunnel
+            tunnel.startTunneling(serverEntries)
+            true
+        }.getOrElse {
+            ConnectionLog.record("FOREIGN IP: the helper would not start: ${it.message}")
+            false
+        }
+        if (!started) {
+            stopForeignHandshakeHelper()
+            return false
+        }
+        ConnectionLog.record(
+            "FOREIGN IP: helper starting (region $foreignHelperRegion, SOCKS $port) for the assisted handshake"
+        )
+        val deadline = android.os.SystemClock.elapsedRealtime() + foreignHelperBudgetMs
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            if (stopRequested.get() || userInitiatedStop.get()) {
+                ConnectionLog.record("FOREIGN IP: connect cancelled while the helper was starting")
+                stopForeignHandshakeHelper()
+                return false
+            }
+            if (foreignHelperExited) {
+                ConnectionLog.record("FOREIGN IP: the helper exited before it listened")
+                stopForeignHandshakeHelper()
+                return false
+            }
+            val answered = runCatching {
+                // Prefer the port the controller reports: with a fixed
+                // LocalSocksProxyPort it is the same number, and if the AAR ever
+                // moves its listener the wait still follows it.
+                val target = listening.get().takeIf { it > 0 } ?: port
+                java.net.Socket().use { probe ->
+                    probe.connect(java.net.InetSocketAddress("127.0.0.1", target), SOCKS_READY_PROBE_MS)
+                }
+                true
+            }.getOrElse { false }
+            if (answered) {
+                CoreConfig.setForeignHelperPort(this, listening.get().takeIf { it > 0 } ?: port)
+                ConnectionLog.record(
+                    "FOREIGN IP: helper listening on 127.0.0.1:$port — the engine handshakes through it, then moves to this line"
+                )
+                return true
+            }
+            try {
+                Thread.sleep(SOCKS_READY_PROBE_MS.toLong())
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+        }
+        ConnectionLog.record("FOREIGN IP: the helper did not listen in time")
+        stopForeignHandshakeHelper()
+        return false
+    }
+
+    /** Takes the helper down and drops its published port. Safe to call any time. */
+    private fun stopForeignHandshakeHelper() {
+        CoreConfig.setForeignHelperPort(this, 0)
+        val tunnel = foreignHelper ?: return
+        foreignHelper = null
+        foreignHelperExited = true
+        Thread({
+            try { tunnel.stop() } catch (_: Exception) {}
+        }, "foreign-helper-stop").start()
+    }
+
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // The service can start before the activity ever runs (quick tile,
         // auto-reconnect after process death), so it seeds the language
@@ -6577,6 +6772,28 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     localUdpAssociate = _exitCustom && _warpOverV2ray && currentProtocol.contains("WIREGUARD") &&
                         TunEnginePref.get(this@MsnGuardVpnService) != TunEnginePref.LEGACY,
                 )
+                // FOREIGN IP (MASQUE's third state): the engine only starts with a
+                // handshake-via value it can dial, so the helper has to be up
+                // BEFORE the env below is handed over. It is started on every MTU
+                // rung of this same connect — startForeignHandshakeHelper() is
+                // idempotent (its first act is to take any previous one down) —
+                // and its port reaches the engine through the pref [CoreConfig.env]
+                // reads, so the retry ladder cannot rebuild the env without it.
+                //
+                // Not with a custom exit: that connect already hands the WARP leg
+                // its own outbound (the Exit sidecar, forward or reverse), and the
+                // assisted handshake belongs to a connect that dials the edge
+                // itself — CoreConfig.env drops the value for those runs anyway,
+                // so starting the helper there would leave a Psiphon running for
+                // nothing.
+                if (!_exitCustom && _warpProto == "masque" &&
+                    CoreConfig.masqueMode(this@MsnGuardVpnService) == CoreConfig.MasqueMode.FOREIGN
+                ) {
+                    if (!startForeignHandshakeHelper()) {
+                        failAndStop("FOREIGN IP: the German handshake hop did not come up")
+                        return@execute
+                    }
+                }
                 val patchedEnv = baseEnv
                 // Warp Setting log — prove which endpoint scanner family actually hit the wire.
                 // Isolated: one ConnectionLog line, no protocol/connect change. For Ptech-ipv6
@@ -7003,6 +7220,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         com.msnguard.vpn.foxy.FoxyControlPlaneHttp.socketProtector = null
         TorManager.stop()
         stopPsiphonTunnel()
+        stopForeignHandshakeHelper()
         NativeCore.stop()
         // The aether session is over: no listener to probe any more.
         socksListenerPortForWatchdog = null

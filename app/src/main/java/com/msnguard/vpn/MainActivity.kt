@@ -781,7 +781,7 @@ class MainActivity : Activity() {
         ) { openTrafficMonitorScreen() }
         exitNodeCard = ExitNodeCard(this, palette) { refreshPublicIp() }
         chainCard = ChainModeCard(this, palette) { armed -> setChainArmed(armed) }
-        mimCard = MimCard(this, palette) { armed -> setMimArmed(armed) }
+        mimCard = MimCard(this, palette) { mode -> setMasqueMode(mode) }
         // 3.2.45: onToggle is no longer the last parameter (the carrier cards
         // pass strings after it), so the lambda must be a named argument — a
         // trailing lambda would bind to `name` and fail to compile.
@@ -16098,7 +16098,7 @@ class MainActivity : Activity() {
             else -> null
         }
         mimCard.setUnavailable(reason, applicable = applies)
-        mimCard.setArmed(CoreConfig.mimArmed(this))
+        mimCard.setMode(CoreConfig.masqueMode(this))
     }
 
     /**
@@ -16175,21 +16175,26 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Records the masque-over-masque choice. Takes effect on the next connect,
-     * like every other slot-card switch.
+     * Records the MASQUE card's choice. Takes effect on the next connect, like
+     * every other slot-card switch.
      *
-     * OFF by default; see [CoreConfig.MIM_ARMED_PREF] for why this one inverts
-     * the chain card's default rather than following it.
+     * [CoreConfig.setMasqueMode] writes both flags, so the three states are
+     * mutually exclusive by construction — and OFF stays the default, see
+     * [CoreConfig.MIM_ARMED_PREF] for why this card's resting state is off
+     * rather than following the chain card's.
      */
-    private fun setMimArmed(armed: Boolean) {
-        preferences().edit().putBoolean(CoreConfig.MIM_ARMED_PREF, armed).apply()
-        if (armed) {
-            ConnectionLog.record(
-                "Masque-over-Masque armed: outer hop from this network, inner hop dialled through it"
-            )
-        } else {
-            ConnectionLog.record("Masque-over-Masque disarmed")
-        }
+    private fun setMasqueMode(mode: CoreConfig.MasqueMode) {
+        CoreConfig.setMasqueMode(this, mode)
+        ConnectionLog.record(
+            when (mode) {
+                CoreConfig.MasqueMode.OFF ->
+                    "Masque mode off: a single hop"
+                CoreConfig.MasqueMode.CHAINED ->
+                    "Masque-over-Masque armed: outer hop from this network, inner hop dialled through it"
+                CoreConfig.MasqueMode.FOREIGN ->
+                    "FOREIGN IP armed: handshake assisted from a foreign hop, then this line, exit stays there"
+            }
+        )
     }
 
     private fun isTunnelActive(): Boolean = visualState == OrbitDialView.State.CONNECTED ||

@@ -1,245 +1,268 @@
 package com.msnguard.vpn
 
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Paint
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
 
 /**
- * Masque-over-Masque card: the MASQUE-transport twin of [ChainModeCard].
+ * The MASQUE card: one box, three equal cells, one selected.
  *
- * Sits in the same slot on the home screen and is the same dp(56) height.
- * Exactly one of the three slot occupants is ever visible: the chain card on
- * Psiphon/Tor, Smart Split on SHARD, this one on MASQUE — the transport the
- * user selected decides, so the layout never grows.
+ * The card's OUTER geometry is not this class's to decide — the home screen adds
+ * it with `MATCH_PARENT` width and a fixed 56dp height (the slot shared with the
+ * chain/split/gool/wg carriers), and that call site did not change. The interior
+ * is what changed: two states became three, and the three cells divide the
+ * content box equally (weight 1 each), so no cell can grow at another's expense
+ * and the box cannot change size.
  *
- * Upstream Aether v2.0.0 calls this masque-in-masque: the outer hop is dialled
- * from the carrier network, the inner hop is dialled *through* the outer one,
- * so the edge only ever sees the outer hop's exit address — the same shape as
- * Psiphon/Tor over WARP, with MASQUE in both positions.
+ * Cell order is START → middle → END:
  *
- * Defaults to OFF: two stacked MASQUE handshakes are measurably slower than
- * one, and plain MASQUE is the configuration most networks need. The user
- * arms it for the networks where one layer is not enough.
+ *  - START = FOREIGN IP. The engine is handed `AETHER_HANDSHAKE_VIA` and locked
+ *    to HTTP/3, so the QUIC handshake is carried from a German Psiphon hop and
+ *    the session then moves to this line while the exit stays where it was — the
+ *    engine's own handoff path, nothing re-implemented here.
+ *  - middle = OFF, and the default: plain single-hop MASQUE, byte for byte what
+ *    every build before this one did.
+ *  - END = MASQUE OVER MASQUE, unchanged: a second masque hop inside the first.
+ *
+ * START/END, not left/right: the home screen mirrors with the UI language (the
+ * same RTL rule [TransportRail] follows), so Persian shows the START cell on the
+ * right like every other row on the page and English keeps the left/centre/right
+ * the design names.
+ *
+ * The selected cell gets the design system's lit treatment — a wider neon ring in
+ * that state's own hue plus the bloom GlassDrawable draws for an accent, the same
+ * "lit control" idiom as the rail's thumb — and the caption under the row says
+ * what the state will do on the next connect.
  */
 class MimCard(
     context: Context,
     private val palette: AppAppearance.Palette,
-    private val onToggle: (Boolean) -> Unit,
+    private val onSelect: (CoreConfig.MasqueMode) -> Unit,
 ) : LinearLayout(context) {
 
-    private val titleView: TextView
-    private val subtitleView: TextView
-    private val badgeView: TextView
-    private val icon: MimGlyphView
-    private var armed = false
+    /** START → END. The card's own order, independent of the enum's order. */
+    private val order = listOf(
+        CoreConfig.MasqueMode.FOREIGN,
+        CoreConfig.MasqueMode.OFF,
+        CoreConfig.MasqueMode.CHAINED,
+    )
 
-    /** Why the card cannot be used, shown in place of the normal subtitle. */
+    private val cells = ArrayList<TextView>(3)
+    private val captionView: TextView
+
+    private var mode = CoreConfig.MasqueMode.OFF
+
+    /** Why the card cannot be used, shown in place of the normal caption. */
     private var unavailableReason: String? = null
 
-    /** Whether masque-over-masque applies to the selected transport at all. */
+    /** Whether any of the three states applies to the selected transport. */
     private var applicable = false
 
     private fun px(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
+    private fun label(mode: CoreConfig.MasqueMode): String = when (mode) {
+        CoreConfig.MasqueMode.FOREIGN -> Strings.t("FOREIGN IP")
+        CoreConfig.MasqueMode.OFF -> Strings.t("OFF")
+        CoreConfig.MasqueMode.CHAINED -> Strings.t("MASQUE OVER MASQUE")
+    }
+
+    /**
+     * Each cell's hue, taken from the two fixed neon frame accents the home cards
+     * are already drawn with, plus neutral ink for OFF.
+     *
+     * OFF is deliberately colourless: it is the resting state, and a lit accent
+     * there would read as "something is armed" when nothing is.
+     */
+    private fun hue(mode: CoreConfig.MasqueMode): Int = when (mode) {
+        CoreConfig.MasqueMode.FOREIGN -> palette.neonBlue
+        CoreConfig.MasqueMode.OFF -> palette.ink
+        CoreConfig.MasqueMode.CHAINED -> palette.neonViolet
+    }
+
+    private fun caption(mode: CoreConfig.MasqueMode): String = when (mode) {
+        CoreConfig.MasqueMode.FOREIGN -> Strings.t("handshake from germany, then your own line")
+        CoreConfig.MasqueMode.OFF -> Strings.t("plain masque, one hop")
+        CoreConfig.MasqueMode.CHAINED -> Strings.t("two hops — the network sees the outer one")
+    }
+
     init {
-        orientation = HORIZONTAL
+        orientation = VERTICAL
         gravity = Gravity.CENTER_VERTICAL
+        // Same padding as the two-state card, so the content box that is now
+        // split in three is exactly the box that was there before.
         setPadding(px(13), px(6), px(14), px(6))
-        isClickable = true
-        isFocusable = true
-        setOnClickListener {
-            // Same guard as the chain card: a focus-based tap (TV remote,
-            // keyboard) is delivered even when isEnabled is false, and flipping
-            // state there would leave the card and the next config disagreeing.
-            if (!isEnabled) return@setOnClickListener
-            performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-            setArmed(!armed)
-            onToggle(armed)
+
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-
-        icon = MimGlyphView(context, palette.violet)
-        addView(icon, LayoutParams(px(34), px(34)))
-
-        val column = LinearLayout(context).apply { orientation = VERTICAL }
-        titleView = TextView(context).apply {
-            text = Strings.t("MASQUE OVER MASQUE")
-            textSize = 11f
-            letterSpacing = if (AppLanguage.current() == "fa") 0f else spacing(0.1f)
-            typeface = Typefaces.medium(context)
-            if (AppLanguage.current() != "en") {
-                setLineSpacing(0f, Typefaces.lineHeightMult())
+        for ((index, cellMode) in order.withIndex()) {
+            val cell = TextView(context).apply {
+                text = label(cellMode)
+                textSize = 8.5f
+                letterSpacing = if (AppLanguage.current() == "fa") 0f else spacing(0.1f)
+                typeface = Typefaces.medium(context)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                includeFontPadding = false
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { pick(cellMode) }
+                contentDescription = label(cellMode)
             }
-            setSingleLine(true)
-            // RTL ROW RULE: the card title pins to the START edge.
-            gravity = Gravity.START
-            textAlignment = android.view.View.TEXT_ALIGNMENT_VIEW_START
+            // Equal thirds by weight, not by a measured width: the split cannot
+            // drift with the locale or with how long a label happens to be. The
+            // 2dp gaps sit between the cells only, as start/end margins so they
+            // mirror in RTL.
+            val params = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                if (index > 0) marginStart = px(2)
+                if (index < order.size - 1) marginEnd = px(2)
+            }
+            row.addView(cell, params)
+            cells.add(cell)
         }
-        subtitleView = TextView(context).apply {
+        // 30 + 2 + the caption's one line ≈ the whole 44dp content box of the
+        // 56dp card (6+6 padding), so nothing is clipped and nothing grows.
+        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30)))
+        captionView = TextView(context).apply {
             textSize = 9.5f
             if (AppLanguage.current() != "en") {
                 setLineSpacing(0f, Typefaces.lineHeightMult())
             }
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
-            // RTL ROW RULE: the subtitle sits under the START-pinned title.
+            // RTL ROW RULE: the caption sits at the START edge under the row.
             gravity = Gravity.START
-            textAlignment = android.view.View.TEXT_ALIGNMENT_VIEW_START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
         }
-        column.addView(titleView)
-        column.addView(
-            subtitleView,
-            LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = if (AppLanguage.current() == "en") px(1) else px(4) }
-        )
         addView(
-            column,
-            LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            captionView,
+            LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
                 // RTL ROW RULE (3.4.25): start/end margins flip with the locale.
                 marginStart = px(11)
-                if (AppLanguage.current() != "en") marginEnd = px(14)
-            }
+                topMargin = px(2)
+            },
         )
 
-        badgeView = TextView(context).apply {
-            textSize = 8.5f
-            letterSpacing = if (AppLanguage.current() == "fa") 0f else spacing(0.12f)
-            typeface = Typefaces.medium(context)
-            gravity = Gravity.CENTER
-            val localized = AppLanguage.current() != "en"
-            setPadding(
-                px(if (localized) 10 else 9),
-                px(if (localized) 6 else 4),
-                px(if (localized) 10 else 9),
-                px(if (localized) 6 else 4),
-            )
-        }
-        addView(
-            badgeView,
-            LayoutParams(
-                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-            )
-        )
-
-        setArmed(false)
+        paint(mode)
     }
 
     /**
      * Marks the card unavailable and says why.
      *
-     * @param reason shown instead of the usual subtitle; null means available.
+     * @param reason shown instead of the usual caption; null means available.
      * @param applicable whether the feature applies to the selected transport.
      *   Defaults to `reason == null` so "locked while connected" (a non-null
-     *   reason with applicable=true) still shows CHAINED rather than N/A —
-     *   while connected the double hop is carrying traffic.
+     *   reason with applicable=true) still shows the selected cell lit rather
+     *   than dimmed — while connected that choice is carrying traffic.
      */
     fun setUnavailable(reason: String?, applicable: Boolean = reason == null) {
         unavailableReason = reason
         this.applicable = applicable
         isEnabled = reason == null
-        setArmed(armed)
+        paint(mode)
     }
 
-    /** Paints the armed/disarmed look. Does not notify [onToggle]. */
-    fun setArmed(value: Boolean) {
-        armed = value
-        // Lit means "on and it applies here" — NOT "interactive". Same
-        // distinction as the chain card's, for the same reason: a live
-        // masque-over-masque session is locked but carrying every packet.
-        val lit = value && applicable
+    /** Paints the selected cell. Does not notify [onSelect]. */
+    fun setMode(value: CoreConfig.MasqueMode) {
+        mode = value
+        paint(value)
+    }
+
+    fun currentMode(): CoreConfig.MasqueMode = mode
+
+    private fun pick(selected: CoreConfig.MasqueMode) {
+        // Same guard as the chain card: a focus-based tap (TV remote, keyboard)
+        // is delivered even when isEnabled is false, and flipping state there
+        // would leave the card and the next config disagreeing.
+        if (!isEnabled) return
+        if (selected == mode) return
+        performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        mode = selected
+        paint(selected)
+        onSelect(selected)
+    }
+
+    private fun paint(selected: CoreConfig.MasqueMode) {
+        // Lit means "this state will be used here" — NOT "interactive". Same
+        // distinction as the chain card's, for the same reason: a live MASQUE
+        // session is locked but that choice is carrying every packet.
+        val lit = applicable || unavailableReason == null
         val density = resources.displayMetrics.density
-        val fill = if (lit) {
-            Sculpt.blend(palette.surface, palette.violet, 0.16f)
-        } else {
-            Sculpt.blend(palette.surface, palette.ink, 0.02f)
+        for ((index, cellMode) in order.withIndex()) {
+            val cell = cells[index]
+            val chosen = cellMode == selected
+            val accent = hue(cellMode)
+            val fill = if (chosen) {
+                Sculpt.blend(palette.surface, accent, 0.16f)
+            } else {
+                Sculpt.recess(palette.surface, 0.22f)
+            }
+            cell.background = if (chosen && lit) {
+                // The lit cell: a wider neon ring in that state's own hue plus
+                // the soft outer bloom GlassDrawable draws for an accent — the
+                // same treatment the rail's selected cell and the armed chain
+                // card already use, so the page keeps one visual language.
+                Sculpt.sculptedBackground(
+                    density = density,
+                    fill = fill,
+                    radius = 14,
+                    accent = Sculpt.withAlpha(accent, 0.78f),
+                    strokeWidth = 2,
+                )
+            } else if (chosen) {
+                Sculpt.recessedBackground(
+                    density,
+                    fill,
+                    14,
+                    accent = Sculpt.withAlpha(accent, 0.45f),
+                )
+            } else {
+                Sculpt.recessedBackground(
+                    density,
+                    fill,
+                    14,
+                    accent = Sculpt.withAlpha(palette.ink, 0.10f),
+                )
+            }
+            cell.setTextColor(if (chosen && lit) palette.ink else palette.muted)
         }
-        // v2.0.0: the frame is a fixed neon-violet accent whether lit or not —
-        // the same constant border as the other occupants of this slot.
+        // The box itself: the same fixed neon-violet frame the other occupants
+        // of this slot draw, lit when a state other than OFF is chosen.
+        val armed = selected != CoreConfig.MasqueMode.OFF && lit
         background = Sculpt.sculptedRipple(
-            density, fill, 18, palette.violet,
+            density,
+            if (armed) Sculpt.blend(palette.surface, palette.violet, 0.16f)
+            else Sculpt.blend(palette.surface, palette.ink, 0.02f),
+            18,
+            palette.violet,
             accent = Sculpt.withAlpha(palette.neonViolet, 0.55f),
         )
-        titleView.setTextColor(if (lit) palette.ink else palette.muted)
-        // States the effect for the user, not the mechanism: the outer hop is
-        // what the network sees, which is the entire point of the second hop.
-        subtitleView.text = unavailableReason ?: if (value) {
-            Strings.t("two hops — the network sees the outer one")
-        } else {
-            Strings.t("chain a second masque hop inside the first")
-        }
+        captionView.text = unavailableReason ?: caption(selected)
         // `muted` for the same measured-contrast reason as SmartSplitCard.
-        subtitleView.setTextColor(palette.muted)
-        badgeView.text = when {
-            !applicable -> Strings.t("N/A")
-            value -> Strings.t("CHAINED")
-            else -> Strings.t("OFF")
-        }
-        badgeView.setTextColor(if (lit) palette.violetText else palette.faint)
-        badgeView.background = Sculpt.sculptedBackground(
-            density,
-            if (lit) Sculpt.withAlpha(palette.violet, 0.16f) else Sculpt.recess(palette.surface, 0.16f),
-            999,
-            Sculpt.withAlpha(if (lit) palette.violet else palette.ink, if (lit) 0.4f else 0.10f),
-        )
-        icon.setLinked(lit)
+        captionView.setTextColor(palette.muted)
         contentDescription = when {
-            !applicable -> "Masque over Masque unavailable: $unavailableReason"
-            value && unavailableReason != null -> "Masque over Masque is on, $unavailableReason"
-            value -> "Masque over Masque is on"
-            else -> "Masque over Masque is off"
+            !applicable -> "MASQUE mode unavailable: $unavailableReason"
+            selected == CoreConfig.MasqueMode.FOREIGN ->
+                "FOREIGN IP selected: the handshake is assisted from a foreign hop"
+            selected == CoreConfig.MasqueMode.CHAINED -> "Masque over Masque selected"
+            else -> "MASQUE mode off"
         }
     }
-
-    fun isArmed(): Boolean = armed
 
     override fun setEnabled(enabled: Boolean) {
         super.setEnabled(enabled)
         alpha = if (enabled) 1f else 0.45f
-    }
-}
-
-/**
- * Two interlocking rounded links — the chain glyph, in MASQUE's violet.
- *
- * The same drawing ChainModeCard uses for "one tunnel inside another";
- * masque-over-masque is exactly that shape with both tunnels MASQUE.
- */
-private class MimGlyphView(
-    context: Context,
-    private val accent: Int,
-) : View(context) {
-
-    private var linked = false
-
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-    }
-
-    fun setLinked(value: Boolean) {
-        linked = value
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val d = resources.displayMetrics.density
-        paint.strokeWidth = 1.9f * d
-        paint.color = if (linked) accent else Sculpt.withAlpha(accent, 0.45f)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        val r = w * 0.19f
-        canvas.drawCircle(w * 0.38f, h * 0.38f, r, paint)
-        canvas.drawCircle(w * 0.62f, h * 0.62f, r, paint)
     }
 }
 

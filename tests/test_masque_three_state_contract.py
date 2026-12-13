@@ -1,0 +1,216 @@
+"""The MASQUE card's three states and the engine wiring behind FOREIGN IP.
+
+The card was two states (off / masque-over-masque) in one fixed 56dp slot on the
+home screen. This pins everything that makes it three without changing anything
+else:
+
+  * the card's outer geometry — the home screen still adds it MATCH_PARENT wide
+    and 56dp tall, 10dp below the previous slot;
+  * three EQUAL cells in the order START=FOREIGN IP, middle=OFF, END=M2, with
+    OFF the resting state and the M2 behaviour untouched;
+  * the engine env: h3 is forced ONLY for FOREIGN IP, the handshake-via URL is
+    built only from a live helper port, and it is cleared from every other
+    connect;
+  * the helper itself: a German Psiphon controller of its own, on its own port
+    and data directory, protected from the interface it is helping to build,
+    started only for a plain MASQUE connect and torn down with the session;
+  * and the things this change must NOT move: MTU, the scan order, the psiphon
+    connect order, the single MASQUE SNI, Zero Trust.
+"""
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+APP = ROOT / "app/src/main/java/com/msnguard/vpn"
+MAIN = (APP / "MainActivity.kt").read_text()
+CARD = (APP / "MimCard.kt").read_text()
+CONFIG = (APP / "CoreConfig.kt").read_text()
+SERVICE = (APP / "MsnGuardVpnService.kt").read_text()
+STRINGS = (APP / "Strings.kt").read_text()
+GRADLE = (ROOT / "app/build.gradle.kts").read_text()
+
+
+class CardGeometry(unittest.TestCase):
+    """The box must not change size — that was the whole request."""
+
+    def test_the_card_keeps_its_slot_and_its_56dp_height(self):
+        self.assertIn(
+            "addView(mimCard, LinearLayout.LayoutParams(\n"
+            "            ViewGroup.LayoutParams.MATCH_PARENT,\n"
+            "            dp(56),\n"
+            "        ).apply { topMargin = dp(10) })",
+            MAIN,
+        )
+
+    def test_the_card_keeps_the_padding_that_defines_its_content_box(self):
+        self.assertIn("setPadding(px(13), px(6), px(14), px(6))", CARD)
+
+    def test_the_three_cells_divide_the_row_equally_by_weight(self):
+        # weight, not a measured width: three equal parts that cannot drift with
+        # the locale or the label length.
+        self.assertEqual(CARD.count("LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)"), 1)
+        self.assertIn("for ((index, cellMode) in order.withIndex())", CARD)
+        self.assertIn("row.addView(cell, params)", CARD)
+
+    def test_the_cell_order_is_foreign_off_chained(self):
+        order = CARD[CARD.index("private val order = listOf("):CARD.index(")", CARD.index("private val order = listOf("))]
+        self.assertLess(order.index("CoreConfig.MasqueMode.FOREIGN"), order.index("CoreConfig.MasqueMode.OFF"))
+        self.assertLess(order.index("CoreConfig.MasqueMode.OFF"), order.index("CoreConfig.MasqueMode.CHAINED"))
+
+    def test_the_selected_cell_is_the_lit_one_with_a_neon_ring(self):
+        self.assertIn("strokeWidth = 2", CARD)
+        self.assertIn("accent = Sculpt.withAlpha(accent, 0.78f)", CARD)
+        # The same lit idiom the rest of the page uses; no bespoke drawing.
+        self.assertIn("Sculpt.sculptedBackground(", CARD)
+        self.assertIn("hue(cellMode)", CARD)
+
+
+class ThreeStates(unittest.TestCase):
+    def test_the_middle_cell_is_off_and_it_is_the_default(self):
+        self.assertIn("const val MIM_ARMED_DEFAULT = false", CONFIG)
+        self.assertIn('const val FOREIGN_IP_PREF = "masque_foreign_ip"', CONFIG)
+        # A fresh install reads neither flag: OFF.
+        self.assertIn("getBoolean(FOREIGN_IP_PREF, false)", CONFIG)
+        self.assertIn("else -> MasqueMode.OFF", CONFIG)
+
+    def test_the_writer_keeps_the_pair_mutually_exclusive(self):
+        block = CONFIG[CONFIG.index("fun setMasqueMode("):]
+        block = block[:block.index("\n    }")]
+        self.assertIn("putBoolean(MIM_ARMED_PREF, mode == MasqueMode.CHAINED)", block)
+        self.assertIn("putBoolean(FOREIGN_IP_PREF, mode == MasqueMode.FOREIGN)", block)
+
+    def test_masque_over_masque_keeps_its_own_behaviour(self):
+        # The armed M2 state still rewrites the engine protocol to mim, in both
+        # places it did before; FOREIGN IP must not.
+        self.assertIn('protocol == "masque" && mimArmed(context) -> MIM_PROTOCOL', CONFIG)
+        self.assertIn('originalProtocol == "masque" && mimArmed(context) -> MIM_PROTOCOL', CONFIG)
+
+    def test_the_card_reads_one_state_and_reports_the_selection(self):
+        self.assertIn("mimCard.setMode(CoreConfig.masqueMode(this))", MAIN)
+        self.assertIn("private fun setMasqueMode(mode: CoreConfig.MasqueMode)", MAIN)
+        self.assertIn("CoreConfig.setMasqueMode(this, mode)", MAIN)
+
+    def test_the_three_labels_exist_in_every_language(self):
+        for key in ("FOREIGN IP", "plain masque, one hop", "handshake from germany, then your own line"):
+            self.assertIn('"%s" to Triple(' % key, STRINGS, key)
+
+
+class EngineEnv(unittest.TestCase):
+    def test_h3_is_forced_only_for_foreign_ip(self):
+        block = CONFIG[CONFIG.index("if (isMasqueForEnv) {"):]
+        block = block[:block.index("\n        }", block.index("if (isMasqueForEnv) {"))]
+        self.assertIn('out["AETHER_MASQUE_HTTP2"] = if (foreignExit) "0" else "1"', block)
+
+    def test_foreign_ip_is_plain_masque_only(self):
+        self.assertIn(
+            'val foreignExit = effectiveProtocol == "masque" &&\n'
+            "            prefs.getBoolean(FOREIGN_IP_PREF, false) &&\n"
+            "            listenOverride == null && socksProxyForCore.isBlank()",
+            CONFIG,
+        )
+
+    def test_a_run_carried_by_another_leg_never_gets_the_assisted_handshake(self):
+        # The chain moves the listener aside and every exit chain hands the
+        # engine an upstream; both keep their own carrier and their own h2.
+        block = CONFIG[CONFIG.index("val foreignExit = "):]
+        block = block[:block.index("\n        }\n", block.index("val foreignExit = "))]
+        self.assertIn("listenOverride == null", block)
+        self.assertIn("socksProxyForCore.isBlank()", block)
+
+    def test_the_handshake_url_exists_only_with_a_live_helper_port(self):
+        self.assertIn(
+            'out["AETHER_HANDSHAKE_VIA"] = "socks5://127.0.0.1:$helperPort"',
+            CONFIG,
+        )
+        block = CONFIG[CONFIG.index("if (foreignExit) {"):]
+        block = block[:block.index("}", block.index("helperPort > 0"))]
+        self.assertIn("if (helperPort > 0)", block)
+
+    def test_a_stale_handshake_url_cannot_survive_into_the_next_connect(self):
+        start = CONFIG.index("val clearIfAbsent = listOf(")
+        block = CONFIG[start:CONFIG.index("for (key in clearIfAbsent)", start)]
+        self.assertIn('"AETHER_HANDSHAKE_VIA"', block)
+
+
+class HelperLifecycle(unittest.TestCase):
+    def test_the_helper_only_runs_for_a_plain_masque_connect_in_that_state(self):
+        self.assertIn(
+            'if (!_exitCustom && _warpProto == "masque" &&\n'
+            "                    CoreConfig.masqueMode(this@MsnGuardVpnService) == CoreConfig.MasqueMode.FOREIGN",
+            SERVICE,
+        )
+
+    def test_the_helper_is_a_german_psiphon_on_its_own_port_and_directory(self):
+        self.assertIn('private val foreignHelperRegion = "DE"', SERVICE)
+        self.assertIn('put("EgressRegion", foreignHelperRegion)', SERVICE)
+        self.assertIn('put("LocalSocksProxyPort", port)', SERVICE)
+        self.assertIn('put("DataDirectory", java.io.File(filesDir, "handshake").absolutePath)', SERVICE)
+        self.assertIn("const val FOREIGN_HELPER_SOCKS_PORT = 1829", CONFIG)
+
+    def test_the_helper_is_protected_from_the_interface_it_helps_build(self):
+        # EXCLUDE-mode split tunnelling does not exclude our own UID, so without
+        # protect() the controller's sockets would be routed into the TUN.
+        self.assertIn("override fun bindToDevice(fd: Long)", SERVICE)
+        self.assertIn("protectFd = { fd -> protect(fd.toInt()) }", SERVICE)
+
+    def test_the_published_port_is_the_one_the_helper_listens_on(self):
+        # The engine only gets a URL when the pref holds a live port; publishing
+        # a hard-coded 0 (or any other number) would either drop the assisted
+        # handshake or point the engine at a closed loopback slot.
+        idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
+        block = SERVICE[idx:SERVICE.index("return true", idx)]
+        self.assertIn(
+            "CoreConfig.setForeignHelperPort(this, listening.get().takeIf { it > 0 } ?: port)",
+            block,
+        )
+        # And nothing on the success path clears it after the probe answers.
+        success = block[block.index("if (answered) {"):]
+        self.assertNotIn("CoreConfig.setForeignHelperPort(this, 0)", success)
+
+    def test_a_helper_that_never_answers_refuses_the_connect(self):
+        self.assertIn('failAndStop("FOREIGN IP: the German handshake hop did not come up")', SERVICE)
+        # It must not silently continue without the assisted handshake.
+        idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
+        block = SERVICE[idx:idx + 4200]
+        self.assertNotIn("return true //", block)
+        self.assertIn("return false", block)
+
+    def test_the_helper_dies_with_the_session(self):
+        self.assertIn("stopForeignHandshakeHelper()", SERVICE)
+        # beside the psiphon teardown, on the one path every disconnect runs
+        self.assertIn("TorManager.stop()\n        stopPsiphonTunnel()\n        stopForeignHandshakeHelper()", SERVICE)
+
+    def test_the_helper_is_not_a_second_psiphon_ladder(self):
+        # Its own controller only: the transport's callbacks and ladder are not
+        # touched by this feature.
+        self.assertIn("class ForeignHelperHost(", SERVICE)
+        self.assertIn("ca.psiphon.PsiphonTunnel.HostService", SERVICE)
+
+
+class NothingElseMoved(unittest.TestCase):
+    def test_the_wg_mtu_rule_and_masque_mtu_plumbing_are_untouched(self):
+        self.assertIn('out["AETHER_MASQUE_MTU"] = MtuConfig.get(context, MtuConfig.Method.MASQUE).toString()', CONFIG)
+        self.assertIn('AETHER_WG_MTU', CONFIG)
+
+    def test_zero_trust_is_still_unreachable(self):
+        # No UI writes the team pref, so the engine never receives AETHER_TEAM
+        # and the feature cannot activate. Pinned here because this change is the
+        # first that adds a mode with a foreign hop.
+        self.assertNotIn("zero_trust_team", MAIN)
+        self.assertIn("takeIf { it.isNotBlank() }?.let { out[\"AETHER_TEAM\"] = it }", CONFIG)
+
+    def test_the_single_masque_sni_is_still_the_default_one(self):
+        self.assertIn('const val MASQUE_SNI_DEFAULT = "chatgpt.com"', CONFIG)
+        self.assertIn(
+            'out["AETHER_MASQUE_SNI"] = masqueSniOf(text(MASQUE_SNI_PREF, MASQUE_SNI_DEFAULT))',
+            CONFIG,
+        )
+
+    def test_the_version_is_3_5_11(self):
+        self.assertIn("versionCode = 613", GRADLE)
+        self.assertIn('versionName = "3.5.11"', GRADLE)
+
+
+if __name__ == "__main__":
+    unittest.main()
