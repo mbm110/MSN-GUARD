@@ -813,7 +813,7 @@ internal object RussianStrings {
         "only for the MASQUE transport" to "только для транспорта MASQUE",
         "MASQUE OVER MASQUE" to "MASQUE ЧЕРЕЗ MASQUE",
         "FOREIGN IP" to "ВНЕШНИЙ IP",
-        "handshake from germany, then your own line" to "рукопожатие из Германии, затем ваша линия",
+        "handshake from a foreign hop, then your own line" to "рукопожатие из-за рубежа, затем ваша линия",
         "plain masque, one hop" to "обычный MASQUE, один переход",
         "Masque over Masque" to "Masque через Masque",
         "GOOL OVER MASQUE" to "GOOL ЧЕРЕЗ MASQUE",

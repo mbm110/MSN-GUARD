@@ -2588,7 +2588,16 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
      * client — or a `socks5://` URL. So the app runs its own Psiphon controller
      * for the length of that connect and hands the engine the loopback URL: the
      * same library the Psiphon transport already uses, in its own data directory
-     * and on its own port, with Germany as the egress region the request names.
+     * and on its own port.
+     *
+     * No country is pinned. Psiphon's `EgressRegion` is a hard filter, and the
+     * app already learned what a pin costs on this carrier: the only
+     * FRONTED-MEEK entries in the embedded list are US/GB, so a pin on any other
+     * country deletes the one protocol family that works and the helper ends
+     * with zero candidates (the same rule the transport's region phase is built
+     * around, see [regionPhase]). The helper therefore inherits the base
+     * config's empty `EgressRegion` and the country it really gets is reported
+     * by [ForeignHelperHost.onConnectedServerRegion], not assumed.
      *
      * Lifecycle: started by [startForeignHandshakeHelper] immediately before the
      * engine env is built, stopped by [stopForeignHandshakeHelper] on every
@@ -2603,21 +2612,33 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
     @Volatile private var foreignHelperExited = false
 
     /**
-     * How long the helper gets before the connect is refused.
+     * Set by [ForeignHelperHost.onConnected] — the tunnel actually exists.
      *
-     * The same 120 seconds [buildPsiphonConfig] already gives every Psiphon
-     * controller (`EstablishTunnelTimeoutSeconds`): the helper's own Go core
-     * gives up at that point, so waiting exactly that long and no longer is the
-     * only figure that needs no justification of its own.
+     * This, not the listening port, is what "ready" means: the SOCKS listener
+     * answers as soon as the controller binds it, long before any tunnel is up,
+     * and a CONNECT through it then fails with "no active tns". The device log
+     * of 3.5.12 shows exactly that: the port answered at :08 while the
+     * controller reported `Tunnels: count 0`.
      */
-    private val foreignHelperBudgetMs = 120_000L
+    @Volatile private var foreignHelperConnected = false
+
+    /** The country the helper's tunnel exits in, as Psiphon reported it. */
+    @Volatile private var foreignHelperExitRegion = ""
+
+    /** The egress countries Psiphon says it can reach, as reported. */
+    @Volatile private var foreignHelperRegions: List<String> = emptyList()
 
     /**
-     * The region the request names for the assisted handshake, handed to the
-     * helper as Psiphon's `EgressRegion` (a hard filter: everything else is
-     * removed from its candidate set).
+     * How long the helper gets before the connect is refused.
+     *
+     * The base config's own `EstablishTunnelTimeoutSeconds` is 120 seconds, but
+     * a ladder rung may shorten it (the device log shows 60s for the rung in
+     * force) and the helper's controller then exits by itself, which the loop
+     * below sees through [foreignHelperExited]. This is the outer bound: waiting
+     * past it would only delay the refusal, and waiting less would kill a
+     * helper that is still within its own budget.
      */
-    private val foreignHelperRegion = "DE"
+    private val foreignHelperBudgetMs = 120_000L
 
     /** The independent host a second controller needs; only two methods are not default. */
     private class ForeignHelperHost(
@@ -2625,12 +2646,51 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         private val config: String,
         private val protectFd: (Long) -> Boolean,
         private val onListening: (Int) -> Unit,
+        private val onConnected: () -> Unit,
         private val onExit: () -> Unit,
+        private val onRegions: (List<String>) -> Unit,
+        private val onExitCountry: (String) -> Unit,
     ) : ca.psiphon.PsiphonTunnel.HostService {
         override fun getContext(): Context = context
         override fun getPsiphonConfig(): String = config
         override fun onListeningSocksProxyPort(port: Int) = onListening(port)
         override fun onExiting() = onExit()
+
+        override fun onConnecting() {
+            ConnectionLog.record("FOREIGN IP: helper dialling its tunnel")
+        }
+
+        /**
+         * The tunnel exists.
+         *
+         * The listener has been answering since it bound its port, but a CONNECT
+         * through it fails with "no active tns" until this fires — which is what
+         * the engine was hitting. Nothing is published to the engine before it.
+         */
+        override fun onConnected() {
+            ConnectionLog.record("FOREIGN IP: helper tunnel up")
+            onConnected()
+        }
+
+        /**
+         * The countries this network can egress from right now.
+         *
+         * Logged because it is the answer to "why did the helper never come up":
+         * with a pinned country it shows whether that country was even on offer.
+         */
+        override fun onAvailableEgressRegions(regions: MutableList<String>?) {
+            val list = regions?.filterNotNull().orEmpty()
+            if (list.isEmpty()) return
+            onRegions(list)
+            ConnectionLog.record("FOREIGN IP: helper egress countries: ${list.joinToString(", ")}")
+        }
+
+        /** Which country the tunnel really exits in. Never assumed, always reported. */
+        override fun onConnectedServerRegion(region: String?) {
+            if (region.isNullOrBlank()) return
+            onExitCountry(region.uppercase())
+            ConnectionLog.record("FOREIGN IP: helper exit country: ${region.uppercase()}")
+        }
 
         /**
          * The same protect() the transport's own host performs, and for the same
@@ -2657,14 +2717,23 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         }
     }
 
+    /** The egress countries the helper reported, appended to the lines that explain a failure. */
+    private fun regionsSuffix(): String =
+        if (foreignHelperRegions.isEmpty()) ""
+        else " (egress countries it reported: ${foreignHelperRegions.joinToString(", ")})"
+
     /**
      * Brings the helper up and publishes its port for [CoreConfig.env].
      *
      * Blocking on purpose: it runs on the connect worker, before the engine env
      * is built, because the engine refuses to start with a handshake-via value
-     * it cannot use. Returns false when the helper never answered — the caller
-     * refuses the connect rather than silently dialling without it, since a
-     * non-foreign exit is exactly what this state promises not to give.
+     * it cannot use. "Up" means [ForeignHelperHost.onConnected] has fired — a
+     * tunnel exists behind the SOCKS port — not that the port answers: the
+     * listener binds seconds before any tunnel, and a CONNECT through it then
+     * fails with "no active tns", which is exactly how 3.5.12 failed on the
+     * device. Returns false when no tunnel comes, and the caller refuses the
+     * connect rather than silently dialling without it, since a non-foreign exit
+     * is exactly what this state promises not to give.
      */
     private fun startForeignHandshakeHelper(): Boolean {
         stopForeignHandshakeHelper()
@@ -2679,7 +2748,10 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         val config = runCatching {
             org.json.JSONObject(buildPsiphonConfig()).apply {
                 put("LocalSocksProxyPort", port)
-                put("EgressRegion", foreignHelperRegion)
+                // No `EgressRegion`: the base config carries "" on purpose, and
+                // pinning one is what kept the helper at zero candidates. See
+                // the class comment.
+                //
                 // Its own state directory: the transport's controller keeps the
                 // account database in filesDir, and two Go controllers pointed at
                 // one directory fight over it.
@@ -2694,14 +2766,21 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         }.getOrElse { "" }
         val listening = java.util.concurrent.atomic.AtomicInteger(0)
         foreignHelperExited = false
+        foreignHelperConnected = false
+        foreignHelperExitRegion = ""
+        foreignHelperRegions = emptyList()
         val host = ForeignHelperHost(
             context = this,
             config = config,
             // The service's own protect(), exactly as the transport's host uses it.
             protectFd = { fd -> protect(fd.toInt()) },
             onListening = { reported -> listening.set(reported) },
+            onConnected = { foreignHelperConnected = true },
             onExit = { foreignHelperExited = true },
+            onRegions = { regions -> foreignHelperRegions = regions },
+            onExitCountry = { region -> foreignHelperExitRegion = region },
         )
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         val started = runCatching {
             val tunnel = ca.psiphon.PsiphonTunnel.newPsiphonTunnel(host)
             tunnel.setVpnMode(false)
@@ -2717,34 +2796,45 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             return false
         }
         ConnectionLog.record(
-            "FOREIGN IP: helper starting (region $foreignHelperRegion, SOCKS $port) for the assisted handshake"
+            "FOREIGN IP: helper starting (SOCKS $port, no country pinned) — waiting for its tunnel, not its port"
         )
-        val deadline = android.os.SystemClock.elapsedRealtime() + foreignHelperBudgetMs
+        val deadline = startedAt + foreignHelperBudgetMs
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             if (stopRequested.get() || userInitiatedStop.get()) {
                 ConnectionLog.record("FOREIGN IP: connect cancelled while the helper was starting")
                 stopForeignHandshakeHelper()
                 return false
             }
-            if (foreignHelperExited) {
-                ConnectionLog.record("FOREIGN IP: the helper exited before it listened")
+            if (foreignHelperExited && !foreignHelperConnected) {
+                ConnectionLog.record(
+                    "FOREIGN IP: the helper's controller exited before a tunnel came up" +
+                        regionsSuffix()
+                )
                 stopForeignHandshakeHelper()
                 return false
             }
-            val answered = runCatching {
-                // Prefer the port the controller reports: with a fixed
-                // LocalSocksProxyPort it is the same number, and if the AAR ever
-                // moves its listener the wait still follows it.
-                val target = listening.get().takeIf { it > 0 } ?: port
-                java.net.Socket().use { probe ->
-                    probe.connect(java.net.InetSocketAddress("127.0.0.1", target), SOCKS_READY_PROBE_MS)
+            if (foreignHelperConnected) {
+                // The request's own rule: a tunnel that exits in Iran is not a
+                // foreign hop, and passing it off as one would be a lie in the
+                // UI. Refused only when Psiphon says so — an unreported country
+                // is not evidence of anything.
+                if (foreignHelperExitRegion == "IR") {
+                    ConnectionLog.record(
+                        "FOREIGN IP: the helper's tunnel exits in IR — refusing rather than" +
+                            " calling a domestic exit foreign"
+                    )
+                    stopForeignHandshakeHelper()
+                    return false
                 }
-                true
-            }.getOrElse { false }
-            if (answered) {
-                CoreConfig.setForeignHelperPort(this, listening.get().takeIf { it > 0 } ?: port)
+                val published = listening.get().takeIf { it > 0 } ?: port
+                CoreConfig.setForeignHelperPort(this, published)
+                val seconds = (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000
+                val exitCountry = foreignHelperExitRegion.ifBlank { "unreported" }
                 ConnectionLog.record(
-                    "FOREIGN IP: helper listening on 127.0.0.1:$port — the engine handshakes through it, then moves to this line"
+                    "FOREIGN IP: helper tunnel up after ${seconds}s" +
+                        " (exit country $exitCountry" +
+                        regionsSuffix() +
+                        ", SOCKS 127.0.0.1:$published) — the engine handshakes through it, then moves to this line"
                 )
                 return true
             }
@@ -2755,7 +2845,9 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                 break
             }
         }
-        ConnectionLog.record("FOREIGN IP: the helper did not listen in time")
+        ConnectionLog.record(
+            "FOREIGN IP: no helper tunnel within ${foreignHelperBudgetMs / 1000}s" + regionsSuffix()
+        )
         stopForeignHandshakeHelper()
         return false
     }
@@ -2763,6 +2855,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
     /** Takes the helper down and drops its published port. Safe to call any time. */
     private fun stopForeignHandshakeHelper() {
         CoreConfig.setForeignHelperPort(this, 0)
+        foreignHelperConnected = false
         val tunnel = foreignHelper ?: return
         foreignHelper = null
         foreignHelperExited = true
@@ -6790,7 +6883,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     CoreConfig.masqueMode(this@MsnGuardVpnService) == CoreConfig.MasqueMode.FOREIGN
                 ) {
                     if (!startForeignHandshakeHelper()) {
-                        failAndStop("FOREIGN IP: the German handshake hop did not come up")
+                        failAndStop("FOREIGN IP: the foreign handshake hop did not come up")
                         return@execute
                     }
                 }

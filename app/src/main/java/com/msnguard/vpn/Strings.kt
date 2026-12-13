@@ -892,7 +892,7 @@ object Strings {
         "chain a second masque hop inside the first" to Triple("chain a second masque hop inside the first", "ساده، خروجی محلی Masque", "在第一层 MASQUE 内再串联一层"),
         "two hops — the network sees the outer one" to Triple("two hops — the network sees the outer one", "دو هاپ — شبکه فقط هاپ بیرونی را می‌بیند", "两跳 — 网络只看见外层"),
         "FOREIGN IP" to Triple("FOREIGN IP", "IP خارجی", "境外 IP"),
-        "handshake from germany, then your own line" to Triple("handshake from germany, then your own line", "هندشیک از آلمان، بعد خط خودت", "德国握手，随后走你自己的线路"),
+        "handshake from a foreign hop, then your own line" to Triple("handshake from a foreign hop, then your own line", "هندشیک از یک هاپ خارجی، بعد خط خودت", "经境外跳板完成握手，然后走你自己的线路"),
         "plain masque, one hop" to Triple("plain masque, one hop", "MASQUE ساده، یک هاپ", "普通 MASQUE，单跳"),
         "only for the SHARD transport" to Triple("only for the SHARD transport", "فقط مخصوص پروتکل SHARD", "仅适用于 SHARD 传输"),
         "over WARP is active" to Triple("over WARP is active", "روی WARP فعال است", "over WARP 已运行"),

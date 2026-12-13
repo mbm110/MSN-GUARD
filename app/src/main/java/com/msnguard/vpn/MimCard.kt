@@ -86,7 +86,7 @@ class MimCard(
     }
 
     private fun caption(mode: CoreConfig.MasqueMode): String = when (mode) {
-        CoreConfig.MasqueMode.FOREIGN -> Strings.t("handshake from germany, then your own line")
+        CoreConfig.MasqueMode.FOREIGN -> Strings.t("handshake from a foreign hop, then your own line")
         CoreConfig.MasqueMode.OFF -> Strings.t("plain masque, one hop")
         CoreConfig.MasqueMode.CHAINED -> Strings.t("two hops — the network sees the outer one")
     }

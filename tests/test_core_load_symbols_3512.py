@@ -18,7 +18,7 @@ What this pins:
   * the lookup cannot bind a foreign copy (RTLD_NOLOAD, not RTLD_DEFAULT);
   * the lookup name matches the library's own SONAME;
   * the call site is guarded, and the ordinary GREASE toggle still happens;
-  * the build is 3.5.12 / 614.
+  * the build is 3.5.13 / 614.
 """
 import pathlib
 import re
@@ -101,8 +101,8 @@ class CallSite(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_the_build_is_3_5_12(self):
-        self.assertIn("versionCode = 614", GRADLE)
-        self.assertIn('versionName = "3.5.12"', GRADLE)
+        self.assertIn("versionCode = 615", GRADLE)
+        self.assertIn('versionName = "3.5.13"', GRADLE)
 
 
 if __name__ == "__main__":

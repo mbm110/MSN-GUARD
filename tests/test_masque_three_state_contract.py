@@ -92,7 +92,7 @@ class ThreeStates(unittest.TestCase):
         self.assertIn("CoreConfig.setMasqueMode(this, mode)", MAIN)
 
     def test_the_three_labels_exist_in_every_language(self):
-        for key in ("FOREIGN IP", "plain masque, one hop", "handshake from germany, then your own line"):
+        for key in ("FOREIGN IP", "plain masque, one hop", "handshake from a foreign hop, then your own line"):
             self.assertIn('"%s" to Triple(' % key, STRINGS, key)
 
 
@@ -141,12 +141,22 @@ class HelperLifecycle(unittest.TestCase):
             SERVICE,
         )
 
-    def test_the_helper_is_a_german_psiphon_on_its_own_port_and_directory(self):
-        self.assertIn('private val foreignHelperRegion = "DE"', SERVICE)
-        self.assertIn('put("EgressRegion", foreignHelperRegion)', SERVICE)
+    def test_the_helper_is_an_independent_psiphon_on_its_own_port_and_directory(self):
         self.assertIn('put("LocalSocksProxyPort", port)', SERVICE)
         self.assertIn('put("DataDirectory", java.io.File(filesDir, "handshake").absolutePath)', SERVICE)
         self.assertIn("const val FOREIGN_HELPER_SOCKS_PORT = 1829", CONFIG)
+
+    def test_no_country_is_pinned(self):
+        # A pin is a hard filter. The device log of 3.5.13: with `EgressRegion=DE`
+        # the helper had `count:0` candidates while the network reported only
+        # GB/US, so no tunnel ever came up. The base config keeps "" and the
+        # country that is actually reached is reported, not assumed.
+        self.assertNotIn('private val foreignHelperRegion = "DE"', SERVICE)
+        self.assertNotIn('put("EgressRegion", foreignHelperRegion)', SERVICE)
+        idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
+        config_block = SERVICE[idx:SERVICE.index("val serverEntries", idx)]
+        self.assertNotIn('put("EgressRegion"', config_block)
+        self.assertIn('put("EgressRegion", "")', SERVICE)
 
     def test_the_helper_is_protected_from_the_interface_it_helps_build(self):
         # EXCLUDE-mode split tunnelling does not exclude our own UID, so without
@@ -154,22 +164,57 @@ class HelperLifecycle(unittest.TestCase):
         self.assertIn("override fun bindToDevice(fd: Long)", SERVICE)
         self.assertIn("protectFd = { fd -> protect(fd.toInt()) }", SERVICE)
 
-    def test_the_published_port_is_the_one_the_helper_listens_on(self):
-        # The engine only gets a URL when the pref holds a live port; publishing
-        # a hard-coded 0 (or any other number) would either drop the assisted
-        # handshake or point the engine at a closed loopback slot.
+    def test_readiness_is_the_tunnel_not_the_listening_port(self):
+        # The listener answers as soon as it binds — the 3.5.13 log has the port
+        # open at :08 with `Tunnels: count 0`, and the engine's CONNECT then came
+        # back "no active tns". Only onConnected means a tunnel exists.
+        self.assertIn("override fun onConnected() {", SERVICE)
+        self.assertIn("foreignHelperConnected = true", SERVICE)
         idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
-        block = SERVICE[idx:SERVICE.index("return true", idx)]
-        self.assertIn(
-            "CoreConfig.setForeignHelperPort(this, listening.get().takeIf { it > 0 } ?: port)",
-            block,
-        )
-        # And nothing on the success path clears it after the probe answers.
-        success = block[block.index("if (answered) {"):]
-        self.assertNotIn("CoreConfig.setForeignHelperPort(this, 0)", success)
+        block = SERVICE[idx:SERVICE.index("private fun stopForeignHandshakeHelper", idx)]
+        self.assertIn("if (foreignHelperConnected) {", block)
+        # No socket probe decides readiness any more.
+        self.assertNotIn("InetSocketAddress(\"127.0.0.1\", target)", block)
 
-    def test_a_helper_that_never_answers_refuses_the_connect(self):
-        self.assertIn('failAndStop("FOREIGN IP: the German handshake hop did not come up")', SERVICE)
+    def test_the_port_is_published_only_after_the_tunnel(self):
+        idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
+        block = SERVICE[idx:SERVICE.index("private fun stopForeignHandshakeHelper", idx)]
+        ready = block[block.index("if (foreignHelperConnected) {"):]
+        self.assertIn("CoreConfig.setForeignHelperPort(this, published)", ready)
+        # Before that gate the pref may only be cleared, never filled: anything
+        # else would hand the engine a port with no tunnel behind it — the 3.5.12
+        # failure mode.
+        before = block[:block.index("if (foreignHelperConnected) {")]
+        publishes = [line.strip() for line in before.splitlines() if "setForeignHelperPort(" in line]
+        self.assertEqual(1, len(publishes), publishes)
+        self.assertIn("CoreConfig.setForeignHelperPort(this, 0)", publishes[0])
+
+    def test_a_domestic_exit_is_never_passed_off_as_foreign(self):
+        idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
+        block = SERVICE[idx:SERVICE.index("private fun stopForeignHandshakeHelper", idx)]
+        self.assertIn('if (foreignHelperExitRegion == "IR") {', block)
+        guard = block[block.index('if (foreignHelperExitRegion == "IR") {'):]
+        self.assertIn("return false", guard[:700])
+
+    def test_the_log_says_when_the_helper_started_and_when_it_connected(self):
+        idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
+        block = SERVICE[idx:SERVICE.index("private fun stopForeignHandshakeHelper", idx)]
+        self.assertIn("helper starting (SOCKS $port, no country pinned)", block)
+        self.assertIn("helper tunnel up after ${seconds}s", block)
+        self.assertIn("exit country $exitCountry", block)
+        self.assertIn("val startedAt = android.os.SystemClock.elapsedRealtime()", block)
+        # And the country the tunnel really exits in is reported, never assumed.
+        self.assertIn("override fun onConnectedServerRegion(region: String?)", SERVICE)
+        self.assertIn("FOREIGN IP: helper exit country: ${region.uppercase()}", SERVICE)
+
+    def test_a_helper_that_never_gets_a_tunnel_refuses_the_connect_and_says_why(self):
+        self.assertIn('failAndStop("FOREIGN IP: the foreign handshake hop did not come up")', SERVICE)
+        idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
+        block = SERVICE[idx:SERVICE.index("private fun stopForeignHandshakeHelper", idx)]
+        self.assertIn("no helper tunnel within ${foreignHelperBudgetMs / 1000}s", block)
+        self.assertIn("exited before a tunnel came up", block)
+        self.assertIn("regionsSuffix()", block)
+        self.assertIn("private fun regionsSuffix()", SERVICE)
         # It must not silently continue without the assisted handshake.
         idx = SERVICE.index("private fun startForeignHandshakeHelper(): Boolean")
         block = SERVICE[idx:idx + 4200]
@@ -208,8 +253,8 @@ class NothingElseMoved(unittest.TestCase):
         )
 
     def test_the_version_is_3_5_11(self):
-        self.assertIn("versionCode = 614", GRADLE)
-        self.assertIn('versionName = "3.5.12"', GRADLE)
+        self.assertIn("versionCode = 615", GRADLE)
+        self.assertIn('versionName = "3.5.13"', GRADLE)
 
 
 if __name__ == "__main__":

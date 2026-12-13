@@ -31,7 +31,7 @@ class RussianStringsContract(unittest.TestCase):
         # 1070 since fix 5: the DNS Query Size sheet's own title, its range
         # line and the four preset subtitles had never been in the catalog, so
         # the picker was English-only in every language.
-        # 1170 since 3.5.12: the MASQUE card's third state and its two captions.
+        # 1170 since 3.5.13: the MASQUE card's third state and its two captions.
         self.assertEqual(len(keys), 1170)
 
     def test_placeholders_and_russian_copy(self):
