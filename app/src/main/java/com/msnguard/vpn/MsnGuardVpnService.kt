@@ -1505,7 +1505,10 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             return
         }
         psiphonVpnActivated = true
-        ConnectionLog.record("Whole-device routing active via tun2socks → $socksProxy")
+        ConnectionLog.record(
+            "Whole-device routing active via tun2socks → engine at 127.0.0.1:$enginePort " +
+                "(Psiphon listener $port)"
+        )
 
         // Work 6: the timing landmarks of a chained session, in one place.
         //

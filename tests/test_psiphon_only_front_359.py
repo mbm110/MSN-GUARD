@@ -64,6 +64,13 @@ class FrontIsOnBothPsiphonPaths(unittest.TestCase):
         self.assertIn("17", block)
         self.assertIn("0x05", block)
 
+    def test_the_session_log_names_the_port_the_engine_actually_uses(self):
+        # The old line printed the Psiphon port, which is no longer what the
+        # engine talks to: on a device log the two numbers are the only proof
+        # that the front is in the path.
+        self.assertIn("engine at 127.0.0.1:$enginePort", SERVICE)
+        self.assertIn("(Psiphon listener $port)", SERVICE)
+
 
 class FrontCountsFakeAddressTargets(unittest.TestCase):
     def test_fake_ranges_are_the_ones_the_engines_write(self):
