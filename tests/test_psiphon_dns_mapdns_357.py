@@ -1,4 +1,4 @@
-"""3.5.7: the standalone Psiphon interface publishes one resolver on a fake-IP engine.
+"""3.5.7 (corrected by 3.5.9): the standalone Psiphon interface starts at the in-engine resolver.
 
 Psiphon's listener is CONNECT-only: it has no UDP path, so a real resolver
 published on its interface turns every app name into one UDP/53 flow that ends
@@ -10,6 +10,18 @@ CONNECT.
 
 The decision is shared with the chained path (`TunnelDns.resolvers`) and proved by
 the JVM test beside it (`app/src/test/java/com/msnguard/vpn/TunnelDnsTest.kt`).
+3.5.9 corrects the shape without giving up that fix. The synthetic address exists
+only inside the TUN: an app reaches it because the app's packets enter the TUN, and
+the core does not because its sockets are protected out of it — and the core
+resolves before it connects, while the engine that answers that address is started
+after. So on this path alone the two public resolvers sit BEHIND the synthetic
+address: apps still get the in-process answer first, and the core can still resolve
+while the engine is not up. The 3.5.8 device log is the evidence — with the list cut
+down to the synthetic address alone, Zeptun spent a minute in `resolve canceled` and
+`EstablishTunnelTimeout` and Hev's session died the same way, while the same build
+connected on BadVPN, whose list never lost 1.1.1.1. The 3.5 release, whose list was
+`router, 1.1.1.1, 8.8.8.8`, connected with both engines in 6–10 s.
+
 What is pinned here is the wiring of this path — and that it is the same function
 as the chained one, so the two cannot drift apart again.
 
@@ -60,14 +72,19 @@ class TheInterfacePublishesOneResolver(unittest.TestCase):
     def test_it_reads_the_engine_it_will_start(self):
         body = psiphon_builder()
         self.assertIn("TunEnginePref.get(this@MsnGuardVpnService)", body)
-        self.assertIn("TunnelDns.resolvers(psiphonEngine, address.router)", body)
+        self.assertIn(
+            "TunnelDns.resolvers(psiphonEngine, address.router, realFallback = true)", body
+        )
 
     def test_there_is_exactly_one_publication_site(self):
         body = psiphon_builder()
         self.assertEqual(1, body.count("addDnsServer("), "one publication site only")
         self.assertIn("psiphonResolvers.forEach", body)
 
-    def test_the_old_three_address_list_is_gone(self):
+    def test_the_builder_publishes_no_address_of_its_own(self):
+        # The list comes from TunnelDns; a literal here is how the two paths drifted
+        # apart the first time. Since 3.5.9 the fallbacks exist, but they are named
+        # once, in that shared decision.
         body = psiphon_builder()
         self.assertNotIn("1.1.1.1", body)
         self.assertNotIn("8.8.8.8", body)
@@ -90,21 +107,27 @@ class OneDecisionServesBothPaths(unittest.TestCase):
     def test_both_builders_call_the_same_function(self):
         chain = code_only(function_body(SERVICE, "private fun startChainTunnel()"))
         self.assertIn("TunnelDns.resolvers(chainEngine, address.router)", chain)
-        self.assertIn("TunnelDns.resolvers(psiphonEngine, address.router)", psiphon_builder())
+        self.assertIn(
+            "TunnelDns.resolvers(psiphonEngine, address.router, realFallback = true)",
+            psiphon_builder(),
+        )
+        # The chained path keeps the single address: only this path opts in.
+        self.assertNotIn("realFallback", chain)
         # Exactly one implementation exists, and it is the shared file.
         self.assertIn("object TunnelDns", TUNNEL_DNS)
         self.assertFalse((APP / "ChainDns.kt").exists(), "the chain-only name is gone")
 
     def test_the_decision_names_the_constant_not_a_literal(self):
         body = code_only(TUNNEL_DNS)
-        found = re.findall(r"TunEnginePref\.HEV, TunEnginePref\.ZEPTUN -> listOf\(([^)]*)\)", body)
-        self.assertEqual(1, len(found), "one branch, naming the constant")
-        self.assertEqual("HevEngine.MAP_DNS_ADDRESS", found[0].strip())
+        found = re.findall(r"listOf\((HevEngine\.MAP_DNS_ADDRESS)\)", body)
+        self.assertEqual(2, len(found), "one branch per path, both naming the constant")
+        self.assertEqual({"HevEngine.MAP_DNS_ADDRESS"}, {f.strip() for f in found})
         self.assertIsNone(re.search(r"198\.18\.", body), "the synthetic address is a constant, not a literal")
 
     def test_badvpn_keeps_the_list_it_had(self):
         body = code_only(TUNNEL_DNS)
-        self.assertIn('else -> listOf(router, "1.1.1.1", "8.8.8.8")', body)
+        self.assertIn("else -> listOf(router) + REAL_FALLBACK", body)
+        self.assertIn('private val REAL_FALLBACK = listOf("1.1.1.1", "8.8.8.8")', body)
 
     def test_the_jvm_test_covers_both_engines_and_the_router(self):
         text = JVM_TEST.read_text(encoding="utf-8")

@@ -34,10 +34,46 @@ class TunnelDnsTest {
 
     @Test
     fun the_synthetic_case_is_exactly_one_server() {
-        // Android asks the published resolvers in order and stalls on one that
-        // answers nothing. A second entry behind mapdns would be that stall.
+        // The chained path asks for the synthetic address alone. Android asks the
+        // published resolvers in order and stalls on one that answers nothing —
+        // and on the chained path the engine is already up, so there is nothing
+        // to stall on. (The standalone path passes realFallback = true; see the
+        // test below for why it cannot do the same.)
         val published = TunnelDns.resolvers(TunEnginePref.HEV, router)
         assertEquals(1, published.size)
+    }
+
+    @Test
+    fun the_standalone_path_publishes_the_real_resolvers_behind_the_synthetic_one() {
+        // The synthetic address exists only inside the TUN: an app reaches it
+        // because the app's packets enter the TUN, the core does not because its
+        // sockets are protected out of it. The core also resolves before it
+        // connects, while the engine that answers that address starts after — so
+        // on the standalone path a list of the synthetic address alone is a list
+        // of nothing for the core. The 3.5.8 device log shows both engines dying
+        // there in `resolve canceled` and EstablishTunnelTimeout (1m0s) while the
+        // same build connected on BadVPN, whose list never lost these two.
+        assertEquals(
+            listOf(mapDns, "1.1.1.1", "8.8.8.8"),
+            TunnelDns.resolvers(TunEnginePref.HEV, router, realFallback = true),
+        )
+        assertEquals(
+            listOf(mapDns, "1.1.1.1", "8.8.8.8"),
+            TunnelDns.resolvers(TunEnginePref.ZEPTUN, router, realFallback = true),
+        )
+    }
+
+    @Test
+    fun the_fallback_is_never_ahead_of_the_synthetic_address() {
+        // Apps must keep getting the in-process answer first, or a name stops
+        // reaching the exit as a name — which is the one thing this path fixed.
+        for (engine in listOf(TunEnginePref.HEV, TunEnginePref.ZEPTUN)) {
+            assertEquals(
+                "$engine: the synthetic address answers first",
+                mapDns,
+                TunnelDns.resolvers(engine, router, realFallback = true).first(),
+            )
+        }
     }
 
     @Test

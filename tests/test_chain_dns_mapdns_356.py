@@ -64,6 +64,13 @@ class TheChainedInterfacePublishesOneResolver(unittest.TestCase):
         self.assertEqual(1, body.count("addDnsServer("), "one publication site only")
         self.assertIn("chainResolvers.forEach", body)
 
+    def test_the_chained_path_is_not_handed_the_standalone_fallbacks(self):
+        # 3.5.9 gives only the standalone path the two public resolvers behind the
+        # synthetic one. The chained path works as it is and keeps its single
+        # address, so its call site must not grow the flag.
+        body = chain_builder()
+        self.assertNotIn("realFallback", body)
+
     def test_no_real_resolver_is_published_on_the_chained_interface(self):
         body = chain_builder()
         self.assertNotIn("1.1.1.1", body)
@@ -86,18 +93,21 @@ class TheChainedInterfacePublishesOneResolver(unittest.TestCase):
 
 class TheDecision(unittest.TestCase):
     def test_a_fake_ip_engine_gets_the_synthetic_address_alone(self):
+        # The default branch is what the chained builder gets: one address, the
+        # in-engine one. The standalone path opts into the fallbacks explicitly.
         body = code_only(TUNNEL_DNS)
-        self.assertIn("TunEnginePref.HEV, TunEnginePref.ZEPTUN -> listOf(HevEngine.MAP_DNS_ADDRESS)", body)
+        self.assertIn("else listOf(HevEngine.MAP_DNS_ADDRESS)", body)
 
     def test_badvpn_keeps_the_list_this_path_had(self):
         body = code_only(TUNNEL_DNS)
-        self.assertIn('else -> listOf(router, "1.1.1.1", "8.8.8.8")', body)
+        self.assertIn("else -> listOf(router) + REAL_FALLBACK", body)
+        self.assertIn('private val REAL_FALLBACK = listOf("1.1.1.1", "8.8.8.8")', body)
 
     def test_no_address_is_written_out_a_second_time(self):
         body = code_only(TUNNEL_DNS)
-        found = re.findall(r"TunEnginePref\.HEV, TunEnginePref\.ZEPTUN -> listOf\(([^)]*)\)", body)
-        self.assertEqual(1, len(found), "one branch, naming the constant")
-        self.assertEqual("HevEngine.MAP_DNS_ADDRESS", found[0].strip())
+        found = re.findall(r"listOf\((HevEngine\.MAP_DNS_ADDRESS)\)", body)
+        self.assertEqual(2, len(found), "one branch per path, both naming the constant")
+        self.assertEqual({"HevEngine.MAP_DNS_ADDRESS"}, {f.strip() for f in found})
         self.assertIsNone(re.search(r"198\.18\.", body), "the synthetic address is a constant, not a literal")
 
     def test_the_jvm_test_watches_the_same_contract(self):

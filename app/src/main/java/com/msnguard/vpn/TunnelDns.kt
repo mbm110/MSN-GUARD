@@ -45,13 +45,44 @@ object TunnelDns {
      * so the interface and the engine can never disagree about which resolver
      * answers. [router] is the lwIP router of the chosen address plan — it is
      * the resolver BadVPN keeps.
+     *
+     * [realFallback] appends the two public resolvers these paths have always
+     * published, after the synthetic one. The chained path passes false; the
+     * standalone Psiphon path passes true, and the reason is the one thing the
+     * synthetic address cannot do:
+     *
+     * the address exists only inside the TUN. An app's query reaches it because
+     * the app's packets enter the TUN; the core's own queries do not, because
+     * its sockets are protected out of the TUN, so for the core a list that holds
+     * only the synthetic address is a list of nothing. And the core resolves
+     * before it connects, while the engine that answers that address is started
+     * after it connects — a closed loop. The 3.5 device log shows the loop closed
+     * at both engines on this path (Zeptun: `resolve canceled` twice, then
+     * `EstablishTunnelTimeout`, 1m0s; Hev: the same cancel then a dead session),
+     * and the 3.5.8 log shows it closing again with `resolvers` reduced to the
+     * synthetic address alone, while the same build connects on BadVPN, whose
+     * list never lost 1.1.1.1 and 8.8.8.8.
+     *
+     * Order matters both ways: the synthetic address stays FIRST so app names are
+     * still answered in-process by the engine and still reach the exit as names,
+     * and the real resolvers sit behind it so the core can resolve through them
+     * while the engine is not up yet.
      */
-    fun resolvers(engine: String, router: String): List<String> = when (engine) {
-        TunEnginePref.HEV, TunEnginePref.ZEPTUN -> listOf(HevEngine.MAP_DNS_ADDRESS)
+    fun resolvers(
+        engine: String,
+        router: String,
+        realFallback: Boolean = false,
+    ): List<String> = when (engine) {
+        TunEnginePref.HEV, TunEnginePref.ZEPTUN ->
+            if (realFallback) listOf(HevEngine.MAP_DNS_ADDRESS) + REAL_FALLBACK
+            else listOf(HevEngine.MAP_DNS_ADDRESS)
         // BadVPN: no fake-IP table, so its DNS really does travel as UDP. The
         // order is the one these paths have always used.
-        else -> listOf(router, "1.1.1.1", "8.8.8.8")
+        else -> listOf(router) + REAL_FALLBACK
     }
+
+    /** The two public resolvers every Psiphon path has published since 3.5. */
+    private val REAL_FALLBACK = listOf("1.1.1.1", "8.8.8.8")
 
     /** True when [resolvers] is the in-process synthetic resolver alone. */
     fun isMapDnsOnly(engine: String): Boolean =

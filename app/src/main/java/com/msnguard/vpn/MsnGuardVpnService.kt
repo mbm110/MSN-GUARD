@@ -6276,22 +6276,32 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     currentTunMtu = psiphonMtu
                     ConnectionLog.record("MTU: $psiphonMtu for Psiphon")
                     // Resolvers for this interface are decided by TunnelDns, the
-                    // same function the chained path uses, so the two cannot
-                    // drift apart. On the engines that own a fake-IP table the
-                    // synthetic address is the only resolver: the engine answers
-                    // the query itself out of its own table, with no upstream and
-                    // no tunnel needed, and the later connection is turned back
-                    // into a CONNECT carrying the domain name — which Psiphon's
-                    // listener forwards. This replaces the three-address list this
-                    // builder used to publish (the lwIP router plus two public
-                    // resolvers), which on a carrying path only produced queries
-                    // that nothing answers.
+                    // same function the chained path uses. On the engines that own
+                    // a fake-IP table the synthetic address comes first: the engine
+                    // answers that query itself out of its own table, with no
+                    // upstream and no tunnel needed, and the later connection is
+                    // turned back into a CONNECT carrying the domain name — which
+                    // Psiphon's listener forwards. That is what makes a site open on
+                    // these engines at all (in 3.5 a name resolved through a public
+                    // resolver inside this TUN became one refused UDP flow).
+                    //
+                    // The two public resolvers stay BEHIND it on this path, and the
+                    // 3.5.8 device log is why: the core's own sockets are protected
+                    // out of the TUN, so an address that only exists inside the TUN
+                    // is not a resolver for the core, and the core resolves before
+                    // it connects while the engine starts after. With this list cut
+                    // down to the synthetic address alone, both engines died in
+                    // `resolver.(*Resolver).ResolveIP ... resolve canceled` and
+                    // `EstablishTunnelTimeout` (1m0s), on the same build that
+                    // connected with BadVPN, whose list never lost 1.1.1.1.
                     val psiphonEngine = TunEnginePref.get(this@MsnGuardVpnService)
-                    val psiphonResolvers = TunnelDns.resolvers(psiphonEngine, address.router)
+                    val psiphonResolvers =
+                        TunnelDns.resolvers(psiphonEngine, address.router, realFallback = true)
                     ConnectionLog.record(
                         "DNS: psiphon → ${psiphonResolvers.joinToString(", ")}" +
                             (if (TunnelDns.isMapDnsOnly(psiphonEngine)) {
-                                " (resolved in-engine; a name reaches Psiphon as a CONNECT name)"
+                                " (in-engine first; the core uses the rest to resolve " +
+                                    "before the engine is up)"
                             } else {
                                 " (engine ${TunEnginePref.label(psiphonEngine, this@MsnGuardVpnService)} has no in-engine resolver)"
                             })
