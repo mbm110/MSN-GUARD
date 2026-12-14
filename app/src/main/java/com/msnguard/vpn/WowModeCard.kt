@@ -1,7 +1,8 @@
 package com.msnguard.vpn
 
 import android.content.Context
-import android.util.TypedValue
+import android.text.TextUtils
+import android.view.ViewGroup
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -21,63 +22,130 @@ internal class WowModeCard(
         WowMode.OFF to Strings.t("OFF"),
         WowMode.MASQUE to Strings.t("GOOL OVER MASQUE"),
     )
-    private val density = resources.displayMetrics.density
-    private fun px(dp: Int) = (density * dp).roundToInt()
+    private val cells = ArrayList<TextView>(3)
+    private val captionView: TextView
+    private fun px(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+
+    private fun caption(mode: WowMode): String {
+        val route = when (mode) {
+            WowMode.NAT64 -> "NAT64"
+            WowMode.OFF -> "WARP"
+            WowMode.MASQUE -> "MASQUE"
+        }
+        return when (AppLanguage.current()) {
+            "fa" -> "اتصال WoW از طریق $route"
+            "zh" -> "通过 $route 连接 WoW"
+            "ru" -> "Подключение WoW через $route"
+            else -> "Connect WoW via $route"
+        }
+    }
 
     init {
-        orientation = HORIZONTAL
-        layoutDirection = View.LAYOUT_DIRECTION_LTR
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_VERTICAL
         setPadding(px(13), px(6), px(14), px(6))
-        background = Sculpt.sculptedBackground(
-            density, palette.surface, 18, accent = Sculpt.withAlpha(palette.neonViolet, 0.55f),
-        )
-        for ((mode, title) in choices) {
+
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        choices.forEachIndexed { index, (mode, title) ->
             val cell = TextView(context).apply {
                 text = title
-                textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+                textSize = 8.5f
+                letterSpacing = if (AppLanguage.current() == "en") 0.1f else 0f
                 typeface = Typefaces.medium(context)
                 gravity = Gravity.CENTER
-                maxLines = 2
-                setPadding(px(4), px(2), px(4), px(2))
-                setAutoSizeTextTypeUniformWithConfiguration(1, px(14), 1, TypedValue.COMPLEX_UNIT_PX)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                includeFontPadding = false
+                isClickable = true
                 isFocusable = true
                 setOnClickListener {
                     if (!isEnabled || isSelected) return@setOnClickListener
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     onSelect(mode)
                 }
+                contentDescription = title
             }
-            addView(cell, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-                marginStart = px(2)
-                marginEnd = px(2)
-            })
+            val params = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                if (index > 0) marginStart = px(2)
+                if (index < choices.size - 1) marginEnd = px(2)
+            }
+            row.addView(cell, params)
+            cells.add(cell)
         }
+        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30)))
+        captionView = TextView(context).apply {
+            textSize = 9.5f
+            if (AppLanguage.current() != "en") {
+                setLineSpacing(0f, Typefaces.lineHeightMult())
+            }
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+        }
+        addView(
+            captionView,
+            LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = px(11)
+                topMargin = px(2)
+            },
+        )
     }
 
     fun render(selected: WowMode, reason: String?) {
+        val density = resources.displayMetrics.density
         choices.forEachIndexed { index, (mode, title) ->
-            val cell = getChildAt(index) as TextView
+            val cell = cells[index]
             cell.isEnabled = reason == null
             cell.isSelected = selected == mode
             cell.contentDescription = if (reason == null) title else "$title, $reason"
-            cell.setTextColor(if (cell.isSelected) palette.ink else palette.muted)
-            val hue = when (mode) {
+            val chosen = cell.isSelected
+            val accent = when (mode) {
                 WowMode.NAT64 -> palette.neonBlue
-                WowMode.OFF -> palette.mint
+                WowMode.OFF -> palette.ink
                 WowMode.MASQUE -> palette.neonViolet
             }
-            cell.background = if (cell.isSelected) {
+            val fill = if (chosen) {
+                Sculpt.blend(palette.surface, accent, 0.16f)
+            } else {
+                Sculpt.recess(palette.surface, 0.22f)
+            }
+            cell.background = if (chosen) {
                 Sculpt.sculptedBackground(
-                    density, Sculpt.blend(palette.surface, hue, 0.16f), 14,
-                    accent = Sculpt.withAlpha(hue, 0.78f), strokeWidth = 2,
+                    density = density,
+                    fill = fill,
+                    radius = 14,
+                    accent = Sculpt.withAlpha(accent, 0.78f),
+                    strokeWidth = 2,
                 )
             } else {
                 Sculpt.recessedBackground(
-                    density, Sculpt.recess(palette.surface, 0.22f), 14,
+                    density,
+                    fill,
+                    14,
                     accent = Sculpt.withAlpha(palette.ink, 0.10f),
                 )
             }
+            cell.setTextColor(if (chosen) palette.ink else palette.muted)
         }
-        alpha = if (reason == null) 1f else 0.65f
+        val armed = selected != WowMode.OFF
+        background = Sculpt.sculptedRipple(
+            density,
+            if (armed) Sculpt.blend(palette.surface, palette.violet, 0.16f)
+            else Sculpt.blend(palette.surface, palette.ink, 0.02f),
+            18,
+            palette.violet,
+            accent = Sculpt.withAlpha(palette.neonViolet, 0.55f),
+        )
+        captionView.text = reason ?: caption(selected)
+        captionView.setTextColor(palette.muted)
+        alpha = if (reason == null) 1f else 0.45f
     }
 }

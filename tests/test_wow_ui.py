@@ -13,16 +13,48 @@ class WowUi(unittest.TestCase):
     def test_slot(self):
         self.assertRegex(' '.join(UI.split()), r'addView\(goolCard, LinearLayout.LayoutParams\( ViewGroup.LayoutParams.MATCH_PARENT, dp\(56\), \).apply \{ topMargin = dp\(10\)')
         self.assertIn('setPadding(px(13), px(6), px(14), px(6))', CARD)
-        self.assertIn('LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)', CARD)
+        self.assertIn('LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)', CARD)
 
     def test_order_and_fit(self):
         self.assertEqual(re.findall(r'WowMode\.(\w+) to ', CARD), ['NAT64', 'OFF', 'MASQUE'])
         self.assertIn('layoutDirection = View.LAYOUT_DIRECTION_LTR', CARD)
-        self.assertIn('setAutoSizeTextTypeUniformWithConfiguration', CARD)
-        self.assertNotIn('ellipsize', CARD)
-        self.assertIn('maxLines = 2', CARD)
-        self.assertIn('accent = Sculpt.withAlpha(hue', CARD)
-        self.assertIn('WowMode.OFF -> palette.mint', CARD)
+        self.assertNotIn('setAutoSizeTextType', CARD)
+        self.assertIn('WowMode.OFF -> palette.ink', CARD)
+        self.assertIn('accent = Sculpt.withAlpha(accent, 0.78f)', CARD)
+
+    def test_home_matches_masque(self):
+        reference = (APP / 'MimCard.kt').read_text()
+        for token in ('textSize = 8.5f', 'maxLines = 1', 'includeFontPadding = false',
+                      'if (index > 0) marginStart = px(2)', 'marginEnd = px(2)',
+                      'addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30)))',
+                      'textSize = 9.5f', 'marginStart = px(11)', 'topMargin = px(2)',
+                      'background = Sculpt.sculptedRipple(', 'strokeWidth = 2',
+                      'Sculpt.withAlpha(palette.neonViolet, 0.55f)'):
+            self.assertIn(token, reference)
+            self.assertIn(token, CARD)
+        self.assertIn('captionView.text = reason ?: caption(selected)', CARD)
+
+    def test_warp_header(self):
+        box = UI.split('private fun wowNat64Box()')[1].split('private fun validWowPrefix')[0]
+        header = UI.split('sniBox.addView(LinearLayout(this@MainActivity).apply {')[1].split('sniBox.addView(masqueSniRow')[0]
+        self.assertIn(header.replace('Strings.t("MASQUE SNI")', '"WoW NAT64"'), box)
+
+    def test_separate_arrow(self):
+        box = UI.split('private fun wowNat64Box()')[1].split('private fun validWowPrefix')[0]
+        self.assertNotIn('setCompoundDrawables', box)
+        for token in ('settingsField(', 'LayoutParams(0, dp(46), 1f)', 'addView(ImageView(',
+                      'setImageResource(R.drawable.ic_chevron_right)', 'LayoutParams(dp(40), dp(46))',
+                      'current.setOnClickListener', 'Strings.t("Current")'):
+            self.assertIn(token, box)
+
+    def test_custom_in_radio_column(self):
+        for token in ('"Custom NAT64"', 'setPadding(dp(2), dp(7), dp(2), dp(7))',
+                      'column.addView(label(name, 14f, INK, TypefaceStyle.REGULAR))',
+                      'if (code == "custom") column.addView(custom)',
+                      'row.addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))',
+                      'custom.isEnabled = chosen == "custom"', 'rows.addView(row)', 'dp(320)'):
+            self.assertIn(token, SHEET)
+        self.assertNotIn('rows.addView(custom', SHEET)
 
     def test_state(self):
         self.assertIn('CoreConfig.wowMode(this)', UI)

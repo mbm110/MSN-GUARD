@@ -12934,26 +12934,61 @@ class MainActivity : Activity() {
             "US" to "🇺🇸 ${country("US")}",
         )
         var saved = CoreConfig.wowNat64(this)
-        val current = label(presets[saved] ?: saved, 14f, INK).apply {
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = roundedBackground(SURFACE_VARIANT, 8, DIVIDER)
-            setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_chevron_right, 0)
-            compoundDrawableTintList = android.content.res.ColorStateList.valueOf(MUTED)
+        val current = settingsField(value = presets[saved] ?: saved, hintText = "").apply {
+            isFocusable = false
+            isFocusableInTouchMode = false
+            isCursorVisible = false
+            isLongClickable = false
         }
-        return LinearLayout(this).apply {
+        val currentLine = label("", 11.5f, MUTED)
+        fun refresh() {
+            val value = presets[saved] ?: saved
+            current.setText(value)
+            currentLine.text = Strings.t("Current") + ": " + value
+        }
+        fun openPicker() {
+            showWowNat64(presets, saved) { spec ->
+                saved = spec
+                refresh()
+            }
+        }
+        val selectorRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            addView(current, LinearLayout.LayoutParams(0, dp(46), 1f))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_chevron_right)
+                imageTintList = android.content.res.ColorStateList.valueOf(MUTED)
+                scaleType = ImageView.ScaleType.CENTER
+            }, LinearLayout.LayoutParams(dp(40), dp(46)))
+            setOnClickListener { openPicker() }
+        }
+        current.setOnClickListener { openPicker() }
+
+        val wowBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = frameStroke(DIVIDER))
-            addView(label("▸ WoW NAT64", 11f, palette.neonBlue, TypefaceStyle.MEDIUM))
-            addView(current, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
-            isFocusable = true
-            setOnClickListener {
-                showWowNat64(presets, saved) { spec ->
-                    saved = spec
-                    current.text = presets[spec] ?: spec
-                }
-            }
         }
+        wowBox.addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(TextView(this@MainActivity).apply { text = "\u25CF"; textSize = 7f; setTextColor(0xFFFF5F56.toInt()); setPadding(0, 0, dp(4), 0) })
+                addView(TextView(this@MainActivity).apply { text = "\u25CF"; textSize = 7f; setTextColor(0xFF27C93F.toInt()); setPadding(0, 0, dp(4), 0) })
+                addView(TextView(this@MainActivity).apply { text = "\u25CF"; textSize = 7f; setTextColor(0xFFFFBD2E.toInt()) })
+            })
+            addView(label("\u25B8 " + "WoW NAT64", 11f, primary, TypefaceStyle.MEDIUM).apply { setPadding(dp(10), 0, 0, 0); letterSpacing = 0.06f })
+        })
+        wowBox.addView(selectorRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+        wowBox.addView(currentLine, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        refresh()
+        wowBox.isFocusable = true
+        wowBox.setOnClickListener { openPicker() }
+        return wowBox
     }
 
     private fun validWowPrefix(spec: String): Boolean {
@@ -12965,11 +13000,24 @@ class MainActivity : Activity() {
     }
 
     private fun showWowNat64(presets: Map<String, String>, saved: String, onSaved: (String) -> Unit) {
-        val rows = android.widget.RadioGroup(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(2), dp(20), dp(6))
+        fun rippleRow(view: View) {
+            val out = android.util.TypedValue()
+            view.context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
+            view.setBackgroundResource(out.resourceId)
         }
-        val choices = presets + ("custom" to Strings.t("Custom"))
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(2), dp(20), 0)
+        }
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val radios = mutableMapOf<String, android.widget.RadioButton>()
+        val customTitle = when (AppLanguage.current()) {
+            "fa" -> "NAT64 دلخواه"
+            "zh" -> "自定义 NAT64"
+            "ru" -> "Свой NAT64"
+            else -> "Custom NAT64"
+        }
+        val choices = presets + ("custom" to customTitle)
         val custom = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setSingleLine(true)
@@ -12983,30 +13031,41 @@ class MainActivity : Activity() {
             if (saved !in presets) setText(saved)
         }
         var chosen = if (saved in presets) saved else "custom"
-        val codes = mutableMapOf<Int, String>()
-        rows.setOnCheckedChangeListener { _, id ->
-            chosen = codes.getValue(id)
+        fun paint() {
+            radios.forEach { (code, radio) -> radio.isChecked = code == chosen }
             custom.error = null
             custom.isEnabled = chosen == "custom"
             custom.alpha = if (custom.isEnabled) 1f else 0.45f
         }
         for ((code, name) in choices) {
-            val radio = android.widget.RadioButton(this).apply {
-                id = View.generateViewId()
-                text = name
-                textSize = 14f
-                typeface = Typefaces.regular(this@MainActivity)
-                setTextColor(INK)
-                minimumHeight = dp(48)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                setPadding(dp(2), dp(7), dp(2), dp(7))
             }
-            codes[radio.id] = code
-            rows.addView(radio, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            if (code == chosen) rows.check(radio.id)
+            rippleRow(row)
+            row.addView(android.widget.RadioButton(this).apply {
+                isClickable = false
+                isFocusable = false
+            }.also { radios[code] = it })
+            val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            column.addView(label(name, 14f, INK, TypefaceStyle.REGULAR))
+            if (code == "custom") column.addView(custom)
+            row.addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.setOnClickListener {
+                chosen = code
+                paint()
+            }
+            rows.addView(row)
         }
-        rows.addView(custom, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        val scroll = ScrollView(this).apply { addView(rows) }
+        sheet.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320)))
+        paint()
         val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle("WoW NAT64")
-            .setView(ScrollView(this).apply { addView(rows) })
+            .setView(sheet)
             .setNegativeButton(Strings.t("Cancel"), null)
             .setPositiveButton(Strings.t("OK"), null)
             .create()
