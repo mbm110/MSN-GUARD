@@ -35,10 +35,11 @@ import kotlin.math.roundToInt
  * right like every other row on the page and English keeps the left/centre/right
  * the design names.
  *
- * The selected cell gets the design system's lit treatment — a wider neon ring in
- * that state's own hue plus the bloom GlassDrawable draws for an accent, the same
- * "lit control" idiom as the rail's thumb — and the caption under the row says
- * what the state will do on the next connect.
+ * The selected cell wears the frame of the rail's selected method — `palette.primary`
+ * at the rail thumb's alpha, drawn at the helper's default thickness — so the ring
+ * around a chosen state and the ring around the chosen method are one colour and
+ * one weight. The cell's fill keeps that state's own hue, and the caption under the
+ * row says what the state will do on the next connect.
  */
 class MimCard(
     context: Context,
@@ -128,11 +129,11 @@ class MimCard(
             row.addView(cell, params)
             cells.add(cell)
         }
-        // 30 + 2 + the caption's one line ≈ the whole 44dp content box of the
-        // 56dp card (6+6 padding), so nothing is clipped and nothing grows. The
-        // weight claims whatever height the slot adds on top of that, so the three
-        // buttons grow with the box instead of leaving dead space under them.
-        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30), 1f))
+        // 36dp of buttons, exactly, whatever the slot grows to: the height is the
+        // control's own size, so the row takes no weight. The extra room the slot
+        // adds stays as breathing space around the centred content instead of
+        // being handed to the cells and inflating them.
+        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(36)))
         captionView = TextView(context).apply {
             textSize = 9.5f
             if (AppLanguage.current() != "en") {
@@ -211,23 +212,24 @@ class MimCard(
                 Sculpt.recess(palette.surface, 0.22f)
             }
             cell.background = if (chosen && lit) {
-                // The lit cell: a wider neon ring in that state's own hue plus
-                // the soft outer bloom GlassDrawable draws for an accent — the
-                // same treatment the rail's selected cell and the armed chain
-                // card already use, so the page keeps one visual language.
+                // The rail's selected-method frame, exactly: palette.primary at
+                // the alpha the rail's thumb uses, with no strokeWidth argument so
+                // it is drawn at the helper's default thickness. The bloom comes
+                // from the same accent, so both rings read as one treatment.
                 Sculpt.sculptedBackground(
                     density = density,
                     fill = fill,
                     radius = 14,
-                    accent = Sculpt.withAlpha(accent, 0.78f),
-                    strokeWidth = 2,
+                    accent = Sculpt.withAlpha(palette.primary, 0.45f),
                 )
             } else if (chosen) {
+                // Locked but selected: same frame, same colour — only the cell's
+                // fill and the card's alpha say it cannot be changed right now.
                 Sculpt.recessedBackground(
                     density,
                     fill,
                     14,
-                    accent = Sculpt.withAlpha(accent, 0.45f),
+                    accent = Sculpt.withAlpha(palette.primary, 0.45f),
                 )
             } else {
                 Sculpt.recessedBackground(

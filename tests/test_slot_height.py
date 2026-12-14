@@ -56,10 +56,10 @@ class SlotHeight(unittest.TestCase):
             '(LOCALIZED_DIAL_FLOOR - slotExtraHeight.toFloat() / dialBox)', main)
         self.assertIn('private var slotExtraHeight = 0', main)
 
-        # The three-button cards hand the extra height to their row.
+        # The three-button cards give their row its own fixed 36dp height.
         for key in ('mim', 'wow'):
             self.assertIn(
-                'addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30), 1f))',
+                'addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(36)))',
                 files[key])
             self.assertIn('LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)', files[key])
 
@@ -89,8 +89,8 @@ class SlotHeight(unittest.TestCase):
             ('main', 'val step = height - before', 'val step = 0'),
             ('main', '(LOCALIZED_DIAL_FLOOR - slotExtraHeight.toFloat() / dialBox)',
              'LOCALIZED_DIAL_FLOOR'),
-            ('mim', 'px(30), 1f', 'px(30)'),
-            ('wow', 'px(30), 1f', 'px(30)'),
+            ('mim', 'px(36)))', 'px(36), 1f))'),
+            ('wow', 'px(36)))', 'px(36), 1f))'),
             ('gool', 'gravity = Gravity.CENTER_VERTICAL', 'gravity = Gravity.TOP'),
         ]:
             with self.subTest(mutation=before):

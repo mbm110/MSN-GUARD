@@ -58,10 +58,13 @@ class CardGeometry(unittest.TestCase):
         self.assertLess(order.index("CoreConfig.MasqueMode.FOREIGN"), order.index("CoreConfig.MasqueMode.OFF"))
         self.assertLess(order.index("CoreConfig.MasqueMode.OFF"), order.index("CoreConfig.MasqueMode.CHAINED"))
 
-    def test_the_selected_cell_is_the_lit_one_with_a_neon_ring(self):
-        self.assertIn("strokeWidth = 2", CARD)
-        self.assertIn("accent = Sculpt.withAlpha(accent, 0.78f)", CARD)
-        # The same lit idiom the rest of the page uses; no bespoke drawing.
+    def test_the_selected_cell_wears_the_method_accent_frame(self):
+        # The frame is the selected-method rail's own: palette.primary at the
+        # rail's alpha, at the helper's default thickness — not a per-state hue
+        # ring and not a wider stroke.
+        self.assertIn("accent = Sculpt.withAlpha(palette.primary, 0.45f)", CARD)
+        self.assertNotIn("strokeWidth = 2", CARD)
+        # Still the same shared helper; no bespoke drawing.
         self.assertIn("Sculpt.sculptedBackground(", CARD)
         self.assertIn("hue(cellMode)", CARD)
 
@@ -291,8 +294,8 @@ class NothingElseMoved(unittest.TestCase):
         )
 
     def test_the_version_is_3_5_11(self):
-        self.assertIn("versionCode = 621", GRADLE)
-        self.assertIn('versionName = "3.5.19"', GRADLE)
+        self.assertIn("versionCode = 622", GRADLE)
+        self.assertIn('versionName = "3.5.20"', GRADLE)
 
 
 if __name__ == "__main__":

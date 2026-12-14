@@ -20,15 +20,15 @@ class WowUi(unittest.TestCase):
         self.assertIn('layoutDirection = View.LAYOUT_DIRECTION_LTR', CARD)
         self.assertNotIn('setAutoSizeTextType', CARD)
         self.assertIn('WowMode.OFF -> palette.ink', CARD)
-        self.assertIn('accent = Sculpt.withAlpha(accent, 0.78f)', CARD)
+        self.assertIn('accent = Sculpt.withAlpha(palette.primary, 0.45f)', CARD)
 
     def test_home_matches_masque(self):
         reference = (APP / 'MimCard.kt').read_text()
         for token in ('textSize = 8.5f', 'maxLines = 1', 'includeFontPadding = false',
                       'if (index > 0) marginStart = px(2)', 'marginEnd = px(2)',
-                      'addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30), 1f))',
+                      'addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(36)))',
                       'textSize = 9.5f', 'marginStart = px(11)', 'topMargin = px(2)',
-                      'background = Sculpt.sculptedRipple(', 'strokeWidth = 2',
+                      'background = Sculpt.sculptedRipple(',
                       'Sculpt.withAlpha(palette.neonViolet, 0.55f)'):
             self.assertIn(token, reference)
             self.assertIn(token, CARD)

@@ -76,9 +76,9 @@ internal class WowModeCard(
             row.addView(cell, params)
             cells.add(cell)
         }
-        // Same box as the other slot cards: 30dp of buttons plus the caption, and
-        // the weight lets the buttons take the extra height when the slot grows.
-        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30), 1f))
+        // Same box as the other slot cards, at the control's own 36dp: no weight,
+        // so a taller slot leaves the content centred instead of stretching it.
+        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(36)))
         captionView = TextView(context).apply {
             textSize = 9.5f
             if (AppLanguage.current() != "en") {
@@ -120,12 +120,15 @@ internal class WowModeCard(
                 Sculpt.recess(palette.surface, 0.22f)
             }
             cell.background = if (chosen) {
+                // The rail's selected-method frame, exactly: palette.primary at
+                // the rail thumb's alpha and the helper's default thickness, so a
+                // chosen state and a chosen method wear one ring. The fill keeps
+                // the state's own hue.
                 Sculpt.sculptedBackground(
                     density = density,
                     fill = fill,
                     radius = 14,
-                    accent = Sculpt.withAlpha(accent, 0.78f),
-                    strokeWidth = 2,
+                    accent = Sculpt.withAlpha(palette.primary, 0.45f),
                 )
             } else {
                 Sculpt.recessedBackground(
