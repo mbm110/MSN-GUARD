@@ -190,7 +190,10 @@ class DarkAndEveryOtherSurfaceAreUntouched(unittest.TestCase):
 
     def test_the_cards_and_rows_are_untouched(self):
         # 3.4.85's frame is still drawn on 7 cards and 7 strokes.
-        self.assertEqual(UI.count("stroke = frameStroke(DIVIDER)"), 7)
+        before, rest = UI.split("private fun wowNat64Box()")
+        wow, after = rest.split("private fun validWowPrefix(")
+        self.assertEqual(wow.count("stroke = frameStroke(DIVIDER)"), 1)
+        self.assertEqual((before + after).count("stroke = frameStroke(DIVIDER)"), 7)
         # One framed input box left in the whole file: the export dialog's.
         self.assertEqual(UI.count("boxStrokeColor = frameStroke("), 1)
 

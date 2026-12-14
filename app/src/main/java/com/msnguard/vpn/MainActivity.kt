@@ -97,7 +97,7 @@ class MainActivity : Activity() {
      * The WoW twin of [chainCard]/[mimCard], in the same slot. Only ever
      * visible with WoW (WARP-on-WARP) selected.
      */
-    private lateinit var goolCard: GoolCard
+    private lateinit var goolCard: WowModeCard
     private lateinit var wgOverMasqueCard: GoolCard
     /**
      * The SHARD twin of [chainCard], in the same slot.
@@ -782,12 +782,8 @@ class MainActivity : Activity() {
         exitNodeCard = ExitNodeCard(this, palette) { refreshPublicIp() }
         chainCard = ChainModeCard(this, palette) { armed -> setChainArmed(armed) }
         mimCard = MimCard(this, palette) { mode -> setMasqueMode(mode) }
-        // 3.2.45: onToggle is no longer the last parameter (the carrier cards
-        // pass strings after it), so the lambda must be a named argument — a
-        // trailing lambda would bind to `name` and fail to compile.
-        goolCard = GoolCard(this, palette, onToggle = { armed -> setGoolArmed(armed) })
-        // WireGuard over MASQUE (3.2.45): the same carrier view, the WireGuard
-        // transport's own strings and its own remembered pref.
+        goolCard = WowModeCard(this, palette, ::setWowMode)
+        // WireGuard keeps its two-state carrier card and independent preference.
         wgOverMasqueCard = GoolCard(
             this, palette,
             onToggle = { armed -> setWgOverArmed(armed) },
@@ -6961,11 +6957,7 @@ class MainActivity : Activity() {
             dp(56),
         ).apply { topMargin = dp(10) })
 
-        // Gool over masque, the fourth occupant of the same slot: WoW's own
-        // carrier choice — wireguard registered through the masque tunnel for a
-        // foreign exit, or classic wireguard-in-wireguard. [renderChainCard]
-        // keeps exactly one of the four cards visible, so the screen keeps its
-        // height here too.
+        // WoW shares the fixed-height slot with the other transport cards.
         addView(goolCard, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             dp(56),
@@ -12931,6 +12923,115 @@ class MainActivity : Activity() {
     // Direct/Exit choice so Masque-Direct still means freedom even when WireGuard-Exit is set.
     private fun warpSettingSummary(): String = ""
 
+    private fun wowNat64Box(): LinearLayout {
+        val locale = java.util.Locale.forLanguageTag(AppLanguage.current())
+        fun country(code: String) = java.util.Locale.Builder().setRegion(code).build().getDisplayCountry(locale)
+        val presets = linkedMapOf(
+            "auto" to Strings.t("Auto"),
+            "NL" to "🇳🇱 ${country("NL")}",
+            "GB" to "🇬🇧 ${country("GB")}",
+            "FI" to "🇫🇮 ${country("FI")}",
+            "US" to "🇺🇸 ${country("US")}",
+        )
+        var saved = CoreConfig.wowNat64(this)
+        val current = label(presets[saved] ?: saved, 14f, INK).apply {
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = roundedBackground(SURFACE_VARIANT, 8, DIVIDER)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_chevron_right, 0)
+            compoundDrawableTintList = android.content.res.ColorStateList.valueOf(MUTED)
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = Sculpt.sculptedBackground(resources.displayMetrics.density, SURFACE_VARIANT, 18, stroke = frameStroke(DIVIDER))
+            addView(label("▸ WoW NAT64", 11f, palette.neonBlue, TypefaceStyle.MEDIUM))
+            addView(current, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+            isFocusable = true
+            setOnClickListener {
+                showWowNat64(presets, saved) { spec ->
+                    saved = spec
+                    current.text = presets[spec] ?: spec
+                }
+            }
+        }
+    }
+
+    private fun validWowPrefix(spec: String): Boolean {
+        if (!spec.endsWith("/96")) return false
+        val address = spec.removeSuffix("/96")
+        if (address.any { it !in "0123456789abcdefABCDEF:." }) return false
+        val bytes = android.system.Os.inet_pton(android.system.OsConstants.AF_INET6, address)?.address ?: return false
+        return bytes.size == 16 && (12 until 16).all { bytes[it] == 0.toByte() }
+    }
+
+    private fun showWowNat64(presets: Map<String, String>, saved: String, onSaved: (String) -> Unit) {
+        val rows = android.widget.RadioGroup(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(2), dp(20), dp(6))
+        }
+        val choices = presets + ("custom" to Strings.t("Custom"))
+        val custom = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(true)
+            textDirection = View.TEXT_DIRECTION_LTR
+            hint = "64:ff9b::/96"
+            textSize = 14f
+            setTextColor(INK)
+            setHintTextColor(MUTED)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = roundedBackground(SURFACE_VARIANT, 8, DIVIDER)
+            if (saved !in presets) setText(saved)
+        }
+        var chosen = if (saved in presets) saved else "custom"
+        val codes = mutableMapOf<Int, String>()
+        rows.setOnCheckedChangeListener { _, id ->
+            chosen = codes.getValue(id)
+            custom.error = null
+            custom.isEnabled = chosen == "custom"
+            custom.alpha = if (custom.isEnabled) 1f else 0.45f
+        }
+        for ((code, name) in choices) {
+            val radio = android.widget.RadioButton(this).apply {
+                id = View.generateViewId()
+                text = name
+                textSize = 14f
+                typeface = Typefaces.regular(this@MainActivity)
+                setTextColor(INK)
+                minimumHeight = dp(48)
+            }
+            codes[radio.id] = code
+            rows.addView(radio, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            if (code == chosen) rows.check(radio.id)
+        }
+        rows.addView(custom, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("WoW NAT64")
+            .setView(ScrollView(this).apply { addView(rows) })
+            .setNegativeButton(Strings.t("Cancel"), null)
+            .setPositiveButton(Strings.t("OK"), null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val spec = if (chosen == "custom") custom.text.toString().trim() else chosen
+                if (chosen == "custom" && !validWowPrefix(spec)) {
+                    custom.requestFocus()
+                    custom.error = when (AppLanguage.current()) {
+                        "fa" -> "یک پیشوند معتبر IPv6 با طول ۹۶ بیت وارد کنید."
+                        "zh" -> "请输入有效的 IPv6 /96 前缀。"
+                        "ru" -> "Введите корректный префикс IPv6 /96."
+                        else -> "Enter a valid IPv6 /96 prefix."
+                    }
+                    return@setOnClickListener
+                }
+                CoreConfig.setWowNat64(this, spec)
+                onSaved(spec)
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+        mirrorDialog(dialog)
+    }
+
     private fun openWarpSettingScreen() {
         refreshWarpIdentityCards = null
         warpSettingPage?.let(pageHost::removeView)
@@ -13538,6 +13639,9 @@ class MainActivity : Activity() {
         content.addView(sniBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
         masqueSniBox = sniBox
         sniBox.visibility = View.VISIBLE
+        content.addView(wowNat64Box(), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(14) })
 
 
         // ── Box 2: Identity Vault — 2x2 grid + method row + START + terminal
@@ -16116,29 +16220,18 @@ class MainActivity : Activity() {
             !modeControlsEnabled -> Strings.t("disconnect to change")
             else -> null
         }
-        goolCard.setUnavailable(reason, applicable = applies)
-        goolCard.setArmed(CoreConfig.goolOverMasque(this))
+        goolCard.render(CoreConfig.wowMode(this), reason)
     }
 
-    /**
-     * Records the gool carrier choice. Takes effect on the next connect, like
-     * every other slot-card switch.
-     *
-     * ON by default (see [CoreConfig.GOOL_OVER_MASQUE_PREF]): ON is the foreign
-     * exit, OFF is the classic wireguard-in-wireguard every earlier WoW build
-     * shipped.
-     */
-    private fun setGoolArmed(armed: Boolean) {
-        preferences().edit().putBoolean(CoreConfig.GOOL_OVER_MASQUE_PREF, armed).apply()
-        if (armed) {
-            ConnectionLog.record(
-                "Gool-over-Masque armed: wireguard registers through the masque tunnel for a foreign exit"
-            )
-        } else {
-            ConnectionLog.record(
-                "Gool-over-Masque disarmed: classic wireguard-in-wireguard, local warp exit"
-            )
-        }
+    private fun setWowMode(mode: CoreConfig.WowMode) {
+        if (!modeControlsEnabled || selectedProtocol != Protocol.WARP_IN_WARP) return
+        CoreConfig.setWowMode(this, mode)
+        renderGoolCard()
+        ConnectionLog.record(when (mode) {
+            CoreConfig.WowMode.NAT64 -> "WoW NAT64 selected"
+            CoreConfig.WowMode.MASQUE -> "Gool-over-Masque armed: wireguard registers through the masque tunnel for a foreign exit"
+            CoreConfig.WowMode.OFF -> "Gool-over-Masque disarmed: classic wireguard-in-wireguard, local warp exit"
+        })
     }
 
     /** The WireGuard card's twin of [renderGoolCard]. */

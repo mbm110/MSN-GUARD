@@ -343,13 +343,32 @@ async fn gool_inner_routes(
     outer: &netstack::StackHandle,
     identity: &account::Identity,
     policy: Option<&exitloc::Policy>,
+    strict: bool,
 ) -> Result<Vec<InnerRoute>> {
     let edges = gool_inner_peers(identity)?;
     let setting = match nat64::setting()? {
-        nat64::Setting::Auto if handoff::via().is_some() => nat64::Setting::Off,
+        nat64::Setting::Auto if !strict && handoff::via().is_some() => nat64::Setting::Off,
         given => given,
     };
     let mut prefixes = nat64::prefixes(&setting, policy, &identity.device_id);
+    if strict {
+        if prefixes.is_empty() {
+            return Err(AetherError::Masque(
+                "strict NAT64: no eligible prefix for this setting and exit policy".into(),
+            ));
+        }
+        // Even without fallback, the native planner emits direct routes for IPv6-only
+        // peers. Keep only translated dials. Test each by carrying the actual hop
+        // rather than racing TCP probes before the first WireGuard attempt.
+        let mut routes = plan_routes(edges, &prefixes, false);
+        routes.retain(|route| route.nat64.is_some());
+        if routes.is_empty() {
+            return Err(AetherError::Masque(
+                "strict NAT64: no IPv4 inner endpoint to translate".into(),
+            ));
+        }
+        return Ok(routes);
+    }
     let auto = setting == nat64::Setting::Auto;
     if auto && edges.iter().any(SocketAddr::is_ipv4) {
         if prefixes.is_empty() {
@@ -439,19 +458,91 @@ struct InnerHop {
     _forwarder: TaskGuard,
 }
 
+async fn nat64_stage<T>(
+    strict: bool,
+    stage: &str,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    if !strict {
+        return work.await;
+    }
+    let started = Instant::now();
+    let result = work.await;
+    let ms = started.elapsed().as_millis();
+    match &result {
+        Ok(_) => log::info!("[+] strict NAT64 {stage} {ms}ms"),
+        Err(e) => log::warn!("[-] strict NAT64 {stage} {ms}ms failed: {e}"),
+    }
+    result
+}
+
+async fn settle_inner(
+    stack: &netstack::StackHandle,
+    policy: &Option<exitloc::Policy>,
+    strict: bool,
+) -> Result<()> {
+    // A configured policy already traces and logs the exit before its verdict.
+    if !strict || policy.is_some() {
+        return exitloc::settle(stack, policy, "gool").await;
+    }
+    // As in settle without a policy, observation must not delay readiness.
+    let stack = stack.clone();
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let trace = exitloc::trace_through(&stack).await;
+        let ms = started.elapsed().as_millis();
+        match trace {
+            Ok((body, rtt)) => {
+                let exit = exitloc::parse_exit(&body, rtt);
+                log::info!("[+] gool exit: {}", exit.describe());
+                if let Some(country) = exit.country {
+                    log::info!("[+] strict NAT64 observed exit country={country} {ms}ms");
+                } else {
+                    log::warn!("[-] strict NAT64 exit trace {ms}ms: missing country");
+                }
+            }
+            Err(e) => log::warn!("[-] strict NAT64 exit trace {ms}ms failed: {e}"),
+        }
+    });
+    Ok(())
+}
+
 async fn establish_inner(
     outer: &netstack::StackHandle,
     identity: &account::Identity,
     policy: &Option<exitloc::Policy>,
+    strict: bool,
 ) -> Result<InnerHop> {
     let mut last_error = AetherError::from(TunnelError::NoWireGuardEndpoint);
     let mut through_nat64 = false;
-    for route in gool_inner_routes(outer, identity, policy.as_ref()).await? {
+    let routes = nat64_stage(
+        strict,
+        "routes",
+        gool_inner_routes(outer, identity, policy.as_ref(), strict),
+    )
+    .await?;
+    for route in routes {
+        if strict {
+            log::info!("[*] strict NAT64 trying {route}");
+        }
         if through_nat64 && route.nat64.is_none() {
             log::warn!("[-] no NAT64 carried the wireguard hop, {DIRECT_INNER_HOP}");
         }
         through_nat64 = route.nat64.is_some();
-        let (forwarder, guard) = spawn_udp_forwarder(outer, route.dial).await?;
+        let (forwarder, guard) = match nat64_stage(
+            strict,
+            "forwarder",
+            spawn_udp_forwarder(outer, route.dial),
+        )
+        .await
+        {
+            Ok(pair) => pair,
+            Err(e) if strict => {
+                last_error = e;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         log::info!("[*] wireguard to {route} rides inside the masque tunnel via {forwarder}");
         let attempts = if through_nat64 {
             1
@@ -460,7 +551,13 @@ async fn establish_inner(
         };
         for attempt in 1..=attempts {
             let (stack, exit) =
-                match establish_wg(identity, forwarder, INNER_MTU, false, 25, "inner").await {
+                match nat64_stage(
+                    strict,
+                    "wireguard",
+                    establish_wg(identity, forwarder, INNER_MTU, false, 25, "inner"),
+                )
+                .await
+                {
                     Ok(hop) => hop,
                     Err(e) => {
                         log::warn!("[-] inner wireguard {route} attempt {attempt} failed: {e}");
@@ -468,7 +565,7 @@ async fn establish_inner(
                         continue;
                     }
                 };
-            match exitloc::settle(&stack, policy, "gool").await {
+            match nat64_stage(strict, "settle", settle_inner(&stack, policy, strict)).await {
                 Ok(()) => {
                     return Ok(InnerHop {
                         route,
@@ -489,6 +586,9 @@ async fn establish_inner(
             break;
         }
     }
+    if strict {
+        log::warn!("[-] strict NAT64 exhausted all routes; no direct fallback: {last_error}");
+    }
     Err(last_error)
 }
 
@@ -502,7 +602,8 @@ pub(crate) async fn run_gool_tunnel(
     let h2 = masque_h2::enabled();
     let dial = if h2 { masque_h2::h2_peer(peer) } else { peer };
 
-    let mut outer = establish_masque(
+    let strict = crate::settings::flag("AETHER_NAT64_STRICT");
+    let outer = establish_masque(
         identity,
         Hop {
             peer: dial,
@@ -515,17 +616,21 @@ pub(crate) async fn run_gool_tunnel(
             startup: masque_startup_timeout(),
             label: "outer",
         },
+    );
+    let mut outer = nat64_stage(strict, "outer", outer).await?;
+    let inner_identity = nat64_stage(
+        strict,
+        "identity",
+        gool_inner_identity(&outer.stack, inner_path),
     )
     .await?;
-
-    let inner_identity = gool_inner_identity(&outer.stack, inner_path).await?;
     let policy = exitloc::Policy::from_env();
     let InnerHop {
         route,
         stack: inner_stack,
         exit: mut inner_exit,
         _forwarder: _forwarder_guard,
-    } = establish_inner(&outer.stack, &inner_identity, &policy).await?;
+    } = establish_inner(&outer.stack, &inner_identity, &policy, strict).await?;
     // The masque hop carries the wireguard one and the exit settled inside establish_inner,
     // so this pair carried real traffic: remember it for the next connect.
     save_gool_pair(&gool_cache_path(inner_path), peer, route.edge);

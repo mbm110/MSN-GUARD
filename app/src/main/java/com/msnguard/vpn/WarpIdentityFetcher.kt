@@ -54,6 +54,7 @@ object WarpIdentityFetcher {
     // file after any connect. Warp Setting isolated — the connect path sets
     // these again via CoreConfig.applyEnv on the next start.
     private val TUNNEL_ENV_KEYS = listOf(
+        "AETHER_NAT64", "AETHER_NAT64_STRICT",
         "AETHER_REGISTER",            // stale set would re-register wrongly
         "AETHER_QUICK_RECONNECT", "AETHER_STATS", "AETHER_STATS_SECS",
         "AETHER_SCAN", "AETHER_IP", "AETHER_NOIZE", "AETHER_PERF_PROFILE",

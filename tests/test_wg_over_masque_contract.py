@@ -56,8 +56,9 @@ class WgOverMasqueContract(unittest.TestCase):
         # env() (forced-peer, manual endpoint, masque-shaped env, WIW inner)
         # must cover the WireGuard carrier too.
         self.assertIn(
-            """        val masqueCarrierArmed =
-            (originalProtocol == "gool" && goolOverMasque(context)) ||
+            """        val wow = if (originalProtocol == "gool") wowMode(context) else WowMode.OFF
+        val masqueCarrierArmed =
+            (wow != WowMode.OFF) ||
             (originalProtocol == "wireguard" && wgOverMasque(context))""",
             CORE,
         )

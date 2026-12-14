@@ -108,11 +108,8 @@ class GoolOverMasqueContract(unittest.TestCase):
         self.assertIn("if (isMasqueForEnv) {", sni)
 
     def test_slot_card_is_wired_for_the_wow_transport(self):
-        self.assertIn("private lateinit var goolCard: GoolCard", UI)
-        # 3.2.45: onToggle is no longer GoolCard's last parameter (the carrier
-        # cards pass strings after it) — a trailing lambda here would bind to
-        # `name` and fail to compile (the 3.2.45 CI failure).
-        self.assertIn("goolCard = GoolCard(this, palette, onToggle = { armed -> setGoolArmed(armed) })", UI)
+        self.assertIn("private lateinit var goolCard: WowModeCard", UI)
+        self.assertIn("goolCard = WowModeCard(this, palette, ::setWowMode)", UI)
         # Exactly one slot occupant visible: WoW hands the slot to the gool card.
         self.assertIn("val wowSelected = selectedProtocol == Protocol.WARP_IN_WARP", UI)
         self.assertIn(
@@ -121,12 +118,11 @@ class GoolOverMasqueContract(unittest.TestCase):
         )
         self.assertIn("goolCard.visibility = if (wowSelected) View.VISIBLE else View.GONE", UI)
         self.assertIn("private fun renderGoolCard()", UI)
-        self.assertIn("goolCard.setArmed(CoreConfig.goolOverMasque(this))", UI)
-        self.assertIn("private fun setGoolArmed(armed: Boolean)", UI)
-        self.assertIn("putBoolean(CoreConfig.GOOL_OVER_MASQUE_PREF, armed)", UI)
-        # The card's initial paint matches the OFF default; the real state is
-        # still painted from the pref at render time, never hardcoded ON.
-        self.assertIn("setArmed(false)", CARD)
+        self.assertIn("goolCard.render(CoreConfig.wowMode(this), reason)", UI)
+        self.assertIn("private fun setWowMode(mode: CoreConfig.WowMode)", UI)
+        self.assertIn("CoreConfig.setWowMode(this, mode)", UI)
+        self.assertIn("putBoolean(GOOL_OVER_MASQUE_PREF, mode == WowMode.MASQUE)", CORE)
+        self.assertIn("GOOL_OVER_MASQUE_DEFAULT = false", CORE)
 
     def test_strings_exist_in_every_locale_column(self):
         for key in (

@@ -121,7 +121,10 @@ class Item2TheSharedBuildersCarryIt(unittest.TestCase):
         self.assertEqual(MAIN.count("boxStrokeColor = dnsBoxStroke("), 6)
 
     def test_the_page_cards(self):
-        self.assertEqual(MAIN.count("stroke = frameStroke(DIVIDER)"), 7)
+        before, rest = MAIN.split("private fun wowNat64Box()")
+        wow, after = rest.split("private fun validWowPrefix(")
+        self.assertEqual(wow.count("stroke = frameStroke(DIVIDER)"), 1)
+        self.assertEqual((before + after).count("stroke = frameStroke(DIVIDER)"), 7)
 
     def test_the_masque_sni_box_is_the_shared_field(self):
         self.assertIn("val masqueSniField = settingsField(", MAIN)
@@ -201,8 +204,8 @@ class VersionIdentity(unittest.TestCase):
 
     def test_the_pair(self):
         gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-        self.assertIn("versionCode = 617", gradle)
-        self.assertIn('versionName = "3.5.15"', gradle)
+        self.assertIn("versionCode = 618", gradle)
+        self.assertIn('versionName = "3.5.16"', gradle)
 
 
 if __name__ == "__main__":

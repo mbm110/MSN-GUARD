@@ -520,10 +520,33 @@ object CoreConfig {
         context.profiled().edit().putInt(FOREIGN_HELPER_PORT_PREF, port).apply()
     }
 
-    /** Whether WoW runs gool over MASQUE (foreign exit). See [GOOL_OVER_MASQUE_PREF]. */
-    fun goolOverMasque(context: Context): Boolean =
-        context.profiled()
-            .getBoolean(GOOL_OVER_MASQUE_PREF, GOOL_OVER_MASQUE_DEFAULT)
+    enum class WowMode { NAT64, OFF, MASQUE }
+    private const val WOW_NAT64_ACTIVE = "wow_nat64_active"
+    private const val WOW_NAT64_SPEC = "wow_nat64_spec"
+
+    fun wowMode(context: Context): WowMode {
+        val prefs = context.profiled()
+        if (prefs.getBoolean(WOW_NAT64_ACTIVE, false)) return WowMode.NAT64
+        return if (prefs.getBoolean(GOOL_OVER_MASQUE_PREF, GOOL_OVER_MASQUE_DEFAULT))
+            WowMode.MASQUE else WowMode.OFF
+    }
+
+    fun setWowMode(context: Context, mode: WowMode) {
+        context.profiled().edit()
+            .putBoolean(WOW_NAT64_ACTIVE, mode == WowMode.NAT64)
+            .putBoolean(GOOL_OVER_MASQUE_PREF, mode == WowMode.MASQUE)
+            .apply()
+    }
+
+    fun wowNat64(context: Context): String =
+        context.profiled().getString(WOW_NAT64_SPEC, "auto") ?: "auto"
+
+    fun setWowNat64(context: Context, spec: String) {
+        context.profiled().edit().putString(WOW_NAT64_SPEC, spec).apply()
+    }
+
+    /** Both outer buttons require the same carrier identity. */
+    fun goolOverMasque(context: Context): Boolean = wowMode(context) != WowMode.OFF
 
     /**
      * The obfuscation profile used when the user has never picked one.
@@ -689,8 +712,9 @@ object CoreConfig {
         // decides; AETHER_GOOL_MODE below is what actually tells the engine.
         // WireGuard over MASQUE arms the very same carrier (3.2.45), so the
         // armed flag covers either card.
+        val wow = if (originalProtocol == "gool") wowMode(context) else WowMode.OFF
         val masqueCarrierArmed =
-            (originalProtocol == "gool" && goolOverMasque(context)) ||
+            (wow != WowMode.OFF) ||
             (originalProtocol == "wireguard" && wgOverMasque(context))
 
         val out = LinkedHashMap<String, String>()
@@ -706,6 +730,10 @@ object CoreConfig {
         // maps wg/wireguard, gool/wiw/warp-in-warp, mim/m2/masque-in-masque,
         // everything else -> masque.
         out["AETHER_PROTOCOL"] = effectiveProtocol
+        if (wow == WowMode.NAT64) {
+            out["AETHER_NAT64"] = wowNat64(context)
+            out["AETHER_NAT64_STRICT"] = "1"
+        }
 
         // Classic gool selection. The engine's gool_classic() flips to
         // wireguard-in-wireguard on AETHER_GOOL_MODE=classic; without the
@@ -1223,6 +1251,7 @@ object CoreConfig {
             // AETHER_WG_PEER from a manual endpoint or a pinned transport
             // would steer a connect that never asked for it.
             "AETHER_GOOL_MODE", "AETHER_GOOL_INNER",
+            "AETHER_NAT64", "AETHER_NAT64_STRICT",
             "AETHER_WIW_OUTER_PEER", "AETHER_WIW_INNER_PEER", "AETHER_WIW_PEERS",
             "AETHER_MIM_INNER_PEER", "AETHER_PEER", "AETHER_WG_PEER",
             "AETHER_MASQUE_SNI",
