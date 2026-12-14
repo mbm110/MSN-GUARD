@@ -588,7 +588,7 @@ pub struct Guise {
 
 impl Guise {
     pub fn adopt(&self) {
-        crate::sni::adopt(&self.sni);
+        crate::sni::validated(&self.sni);
         if !crate::masque_h2::enabled() {
             crate::opener::adopt(self.opener);
         }
@@ -612,20 +612,10 @@ pub fn guises() -> Result<Vec<Guise>> {
     } else {
         crate::opener::candidates()?
     };
-    let guise = |sni: &str, opener: Opener| Guise {
-        sni: sni.to_string(),
-        opener,
-    };
-    let other_openers = openers[1..].iter().map(|opener| guise(&names[0], *opener));
-    let mut guises = vec![guise(&names[0], openers[0])];
-    if names.len() == 1 {
-        guises.extend(other_openers.clone());
-    }
-    for name in &names[1..] {
-        guises.extend(other_openers.clone());
-        guises.push(guise(name, openers[0]));
-    }
-    Ok(guises)
+    let guises = names.into_iter().flat_map(|sni| {
+        openers.iter().map(move |&opener| Guise { sni: sni.clone(), opener })
+    });
+    Ok(guises.collect())
 }
 
 const ALWAYS_THE_LEAD: usize = 8;
@@ -715,36 +705,40 @@ pub async fn hunt_best_gateway_avoiding(
     );
 
     let ironclad = mode == ScanMode::Ironclad;
-    let count = probe.guises.len();
     let turn = rand::random::<u32>() as usize;
+    // Keep the same gateway sample and opener schedule for each name. Only
+    // gateways within one round race; select_best drops the stream on return.
+    let mut base = 0;
+    for group in probe.guises.chunk_by(|a, b| a.sni == b.sni) {
+        let name = &group[0].sni;
+        let mut round = probe.clone();
+        round.guises = Arc::from(group);
+        let stream = futures::stream::iter(candidates.iter().copied().enumerate().map(
+            |(index, (ip, port))| {
+                verify_one(
+                    &round,
+                    ip,
+                    port,
+                    guise_of(index, turn, group.len()),
+                    timeout,
+                    ironclad,
+                )
+            },
+        ))
+        .buffer_unordered(st.concurrency);
 
-    let stream = futures::stream::iter(candidates.into_iter().enumerate().map(
-        |(index, (ip, port))| {
-            verify_one(
-                probe,
-                ip,
-                port,
-                guise_of(index, turn, count),
-                timeout,
-                ironclad,
-            )
-        },
-    ))
-    .buffer_unordered(st.concurrency);
-
-    match select_best(stream, &st, &probe.guises).await {
-        Some(pr) => {
+        if let Some(mut pr) = select_best(stream, &st, group).await {
             log::info!(
-                "[+] best gateway {}:{} rtt={:?}{}",
-                pr.ip,
-                pr.port,
-                pr.rtt,
-                other_guise(&probe.guises, &pr)
+                "[+] MASQUE SNI {name} scan succeeded; best gateway {}:{} rtt={:?}{}",
+                pr.ip, pr.port, pr.rtt, other_guise(group, &pr)
             );
-            Ok(pr)
+            pr.guise += base;
+            return Ok(pr);
         }
-        None => Err(AetherError::NoCleanEndpoint),
+        log::warn!("[-] MASQUE SNI {name} scan failed");
+        base += group.len();
     }
+    Err(AetherError::NoCleanEndpoint)
 }
 
 async fn select_best<S>(stream: S, st: &Strategy, guises: &[Guise]) -> Option<ProbeResult>

@@ -53,6 +53,13 @@ PRESETS = [
     "speedtest.org",
     "yahoo.com",
     "www.cloudflare.com",
+    "cdnjs.cloudflare.com",
+    "imagedelivery.net",
+    "static.cloudflareinsights.com",
+    "developers.cloudflare.com",
+    "blog.cloudflare.com",
+    "speed.cloudflare.com",
+    "dash.cloudflare.com",
 ]
 
 

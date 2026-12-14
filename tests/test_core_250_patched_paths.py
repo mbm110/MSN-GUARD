@@ -29,8 +29,8 @@ UI = (APP / "MainActivity.kt").read_text()
 class CorePatchedPaths(unittest.TestCase):
     def test_the_core_version_is_2_5_0_and_the_output_is_3_5_10(self):
         self.assertIn('version = "2.5.0"', CARGO)
-        self.assertIn("versionCode = 619", GRADLE)
-        self.assertIn('versionName = "3.5.17"', GRADLE)
+        self.assertIn("versionCode = 620", GRADLE)
+        self.assertIn('versionName = "3.5.18"', GRADLE)
 
     def test_host_log_sink_wins_over_env_logger(self):
         # set_logger takes &'static, so the sink is a static; env_logger stays
@@ -69,7 +69,7 @@ class CorePatchedPaths(unittest.TestCase):
         # the one the engine's own parser would accept, default chatgpt.com.
         self.assertIn('const val MASQUE_SNI_DEFAULT = "chatgpt.com"', CONFIG)
         self.assertIn(
-            'out["AETHER_MASQUE_SNI"] = masqueSniOf(text(MASQUE_SNI_PREF, MASQUE_SNI_DEFAULT))',
+            'out["AETHER_MASQUE_SNI"] = selected',
             CONFIG,
         )
 

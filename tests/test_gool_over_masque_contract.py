@@ -104,8 +104,9 @@ class GoolOverMasqueContract(unittest.TestCase):
         # masque gets, and must NOT inherit the WG Ptech CIDR/port pool.
         ptech = CORE.split("run {\n            val sm = warpScannerMode(context)", 1)[1].split("return@run", 1)[0]
         self.assertIn("if (isMasqueForEnv) return@run", CORE)
-        sni = CORE.split("AETHER_MASQUE_SNI", 1)[1].split("\n        }", 1)[0]
-        self.assertIn("if (isMasqueForEnv) {", sni)
+        sni = CORE.split("if (isMasqueForEnv) {\n            val selected = masqueSni(context)", 1)[1].split("\n        }", 1)[0]
+        self.assertIn('out["AETHER_MASQUE_SNI"] = MASQUE_SNI_PRESETS.joinToString(",")', sni)
+        self.assertIn('out["AETHER_MASQUE_SNI"] = selected', sni)
 
     def test_slot_card_is_wired_for_the_wow_transport(self):
         self.assertIn("private lateinit var goolCard: WowModeCard", UI)

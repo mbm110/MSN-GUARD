@@ -286,13 +286,13 @@ class NothingElseMoved(unittest.TestCase):
     def test_the_single_masque_sni_is_still_the_default_one(self):
         self.assertIn('const val MASQUE_SNI_DEFAULT = "chatgpt.com"', CONFIG)
         self.assertIn(
-            'out["AETHER_MASQUE_SNI"] = masqueSniOf(text(MASQUE_SNI_PREF, MASQUE_SNI_DEFAULT))',
+            'out["AETHER_MASQUE_SNI"] = selected',
             CONFIG,
         )
 
     def test_the_version_is_3_5_11(self):
-        self.assertIn("versionCode = 619", GRADLE)
-        self.assertIn('versionName = "3.5.17"', GRADLE)
+        self.assertIn("versionCode = 620", GRADLE)
+        self.assertIn('versionName = "3.5.18"', GRADLE)
 
 
 if __name__ == "__main__":

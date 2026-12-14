@@ -1,3 +1,6 @@
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::consts;
@@ -72,20 +75,40 @@ pub fn order(setting: &Setting, adopted: Option<&str>, offset: usize) -> Vec<Str
     names
 }
 
-static ADOPTED: Mutex<Option<String>> = Mutex::new(None);
+#[derive(Clone)]
+struct Adopted {
+    profile: Option<PathBuf>,
+    name: String,
+}
+
+static ADOPTED: Mutex<Option<Adopted>> = Mutex::new(None);
 
 fn offset() -> usize {
     static OFFSET: OnceLock<usize> = OnceLock::new();
     *OFFSET.get_or_init(|| rand::random::<u32>() as usize)
 }
 
+fn cache_path(setting: &Setting) -> Option<PathBuf> {
+    if !matches!(setting, Setting::Names(names) if names.len() > 1) {
+        return None;
+    }
+    crate::settings::var("AETHER_SNI_CACHE")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
 pub fn candidates() -> Result<Vec<String>> {
     let setting = setting()?;
-    let adopted = ADOPTED
+    let profile = cache_path(&setting);
+    let preferred = ADOPTED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    Ok(order(&setting, adopted.as_deref(), offset()))
+        .as_ref()
+        .filter(|known| known.profile == profile)
+        .map(|known| known.name.clone())
+        .or_else(|| profile.as_ref().and_then(|path| fs::read_to_string(path).ok()));
+    Ok(order(&setting, preferred.as_deref().map(str::trim), offset()))
 }
 
 pub fn current() -> Result<String> {
@@ -93,13 +116,74 @@ pub fn current() -> Result<String> {
     Ok(names.swap_remove(0))
 }
 
+// Legacy gateway metadata is not a validation and must not override the profile.
 pub fn adopt(name: &str) {
-    if name.is_empty() {
-        return;
+    if !name.is_empty() && setting().ok().as_ref().and_then(cache_path).is_none() {
+        *ADOPTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Adopted {
+            profile: None,
+            name: name.to_owned(),
+        });
     }
-    *ADOPTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(name.to_string());
+}
+
+fn persist(path: &Path, name: &str) -> io::Result<()> {
+    let tmp = path.with_file_name(format!(".sni-{:x}.tmp", rand::random::<u64>()));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let result = file.write_all(name.as_bytes()).and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+pub(crate) fn validated(name: &str) {
+    let Ok(setting) = setting() else { return };
+    let mut adopted = ADOPTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Setting::Names(names) = &setting {
+        if !names.iter().any(|known| known == name) {
+            return;
+        }
+    }
+    let profile = cache_path(&setting);
+    *adopted = Some(Adopted {
+        profile: profile.clone(),
+        name: name.to_owned(),
+    });
+    if let Some(path) = profile {
+        if fs::read_to_string(&path).ok().as_deref() != Some(name) {
+            if let Err(e) = persist(&path, name) {
+                log::warn!("[-] cannot cache MASQUE SNI {name}: {e}");
+            }
+        }
+    }
 }
 
 pub(crate) fn forget() {
     *ADOPTED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn profile_cache_only_promotes_validated_list_members() {
+        let _options = crate::tls::hold_options().await;
+        let path = std::env::temp_dir().join(format!("sni-{:x}", rand::random::<u64>()));
+        crate::settings::set("AETHER_SNI_CACHE", path.to_str().unwrap());
+        crate::settings::set("AETHER_MASQUE_SNI", "a.test,b.test,c.test");
+        fs::write(&path, "stale.test").unwrap();
+        adopt("b.test");
+        assert_eq!(current().unwrap(), "a.test");
+        validated("c.test");
+        forget();
+        assert_eq!(candidates().unwrap(), ["c.test", "a.test", "b.test"]);
+        validated("b.test");
+        crate::settings::set("AETHER_MASQUE_SNI", "a.test");
+        validated("a.test");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "b.test");
+        fs::remove_file(path).unwrap();
+        crate::settings::remove("AETHER_SNI_CACHE");
+        forget();
+    }
 }

@@ -59,14 +59,13 @@ class MasqueSniValidationTest {
 
     @Test
     fun the_preset_list_is_the_shipped_one_in_order() {
-        assertEquals(30, CoreConfig.MASQUE_SNI_PRESETS.size)
+        assertEquals(37, CoreConfig.MASQUE_SNI_PRESETS.size)
         assertEquals("chatgpt.com", CoreConfig.MASQUE_SNI_PRESETS.first())
         assertEquals(CoreConfig.MASQUE_SNI_DEFAULT, CoreConfig.MASQUE_SNI_PRESETS.first())
-        // No duplicates: the list was drawn up from 32 entries, three of them repeated.
-        assertEquals(CoreConfig.MASQUE_SNI_PRESETS.size, CoreConfig.MASQUE_SNI_PRESETS.toSet().size)
-        // 3.4.68: the name every build before 3.4.67 sent is back, as the last
-        // entry — a block belongs to the moment, not to the name.
-        assertEquals("www.cloudflare.com", CoreConfig.MASQUE_SNI_PRESETS.last())
+        // Keep the original thirty entries in place.
+        assertEquals("www.cloudflare.com", CoreConfig.MASQUE_SNI_PRESETS[29])
+        assertEquals("dash.cloudflare.com", CoreConfig.MASQUE_SNI_PRESETS.last())
+        assertEquals(37, CoreConfig.MASQUE_SNI_PRESETS.toSet().size)
     }
 
     @Test
@@ -78,15 +77,13 @@ class MasqueSniValidationTest {
 
     @Test
     fun an_unusable_stored_value_becomes_the_default_instead_of_failing() {
-        // The pref rule without a Context: whatever the store holds, what reaches
-        // the engine is either it, unchanged, or the default — never something it
-        // would refuse.
-        fun effective(stored: String): String = CoreConfig.masqueSniOf(stored) ?: CoreConfig.MASQUE_SNI_DEFAULT
-        assertEquals("chatgpt.com", effective("1.2.3.4"))
-        assertEquals("chatgpt.com", effective(""))
-        assertEquals("chatgpt.com", effective("   "))
-        assertEquals("github.com", effective("github.com"))
-        assertEquals("github.com", effective(" github.com. "))
+        for (stored in listOf(null, "", "   ", "auto", "AUTO.", "1.2.3.4")) {
+            assertEquals("auto", CoreConfig.sniSelection(stored))
+        }
+        assertNull(CoreConfig.masqueSniOf("Auto."))
+        assertEquals("chatgpt.com", CoreConfig.sniSelection("chatgpt.com"))
+        assertEquals("github.com", CoreConfig.sniSelection("github.com"))
+        assertEquals("example.org", CoreConfig.sniSelection(" example.org. "))
     }
 }
 

@@ -109,19 +109,38 @@ pub(crate) async fn quick_verify_masque_peer(
     noize: noize::NoizeConfig,
     over: Option<&str>,
 ) -> bool {
-    // A job may name the server name its check sends (the host's SNI row). With none, the
-    // core's configured name is used, which is what the live session sends too: a check must
-    // not put another name on the session already running.
-    let sni = match over {
-        Some(name) => name.to_string(),
-        None => match crate::sni::current() {
-            Ok(name) => name,
+    // Explicit jobs check only their requested name, without changing the session.
+    let names = match over {
+        Some(name) => vec![name.to_owned()],
+        None => match crate::sni::candidates() {
+            Ok(names) => names,
             Err(e) => {
                 log::warn!("[-] {e}");
                 return false;
             }
         },
     };
+    for name in names {
+        let verified = verify_name(identity, peer, ech.clone(), noize.clone(), name.clone()).await;
+        if verified {
+            log::info!("[+] MASQUE SNI {name} verified at {peer}");
+            if over.is_none() {
+                crate::sni::validated(&name);
+            }
+            return true;
+        }
+        log::warn!("[-] MASQUE SNI {name} verification failed at {peer}");
+    }
+    false
+}
+
+async fn verify_name(
+    identity: &account::Identity,
+    peer: SocketAddr,
+    ech: Option<Vec<u8>>,
+    noize: noize::NoizeConfig,
+    sni: String,
+) -> bool {
     let opener = match crate::opener::current() {
         Ok(opener) => opener,
         Err(e) => {
@@ -477,6 +496,7 @@ pub(crate) struct MasqueHop {
     _guard: TaskGuard,
 }
 
+#[derive(Clone)]
 pub(crate) struct Hop<'a> {
     pub(crate) peer: SocketAddr,
     pub(crate) ech: Option<Vec<u8>>,
@@ -493,6 +513,29 @@ pub(crate) async fn establish_masque(
     identity: &account::Identity,
     hop: Hop<'_>,
 ) -> Result<MasqueHop> {
+    let names = crate::sni::candidates()?;
+    let mut last = AetherError::NoCleanEndpoint;
+    for name in names {
+        match establish_name(identity, hop.clone(), name.clone()).await {
+            Ok(ready) => {
+                log::info!("[+] [{}] MASQUE SNI {name} ready at {}", hop.label, hop.peer);
+                crate::sni::validated(&name);
+                return Ok(ready);
+            }
+            Err(e) => {
+                log::warn!("[-] [{}] MASQUE SNI {name} failed at {}: {e}", hop.label, hop.peer);
+                last = e;
+            }
+        }
+    }
+    Err(last)
+}
+
+async fn establish_name(
+    identity: &account::Identity,
+    hop: Hop<'_>,
+    sni: String,
+) -> Result<MasqueHop> {
     let Hop {
         peer,
         ech,
@@ -504,7 +547,6 @@ pub(crate) async fn establish_masque(
         startup,
         label,
     } = hop;
-    let sni = crate::sni::current()?;
     let (chans, internals) = quic::channels();
     let quic::Channels {
         outbound_tx,

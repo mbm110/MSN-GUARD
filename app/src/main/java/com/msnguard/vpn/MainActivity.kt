@@ -13437,8 +13437,10 @@ class MainActivity : Activity() {
         // (masque, mim, gool-over-MASQUE) and WireGuard/WoW ignore it — hiding
         // the row on those rails made the setting look like it had vanished.
         var masqueSniSelected = CoreConfig.masqueSni(this@MainActivity)
+        fun masqueSniLabel(name: String): String =
+            if (name == CoreConfig.MASQUE_SNI_AUTO) Strings.t("Auto") else name
         var masqueSniTesting = false
-        val masqueSniField = settingsField(value = masqueSniSelected, hintText = "example.com").apply {
+        val masqueSniField = settingsField(value = masqueSniLabel(masqueSniSelected), hintText = "example.com").apply {
             isFocusable = false
             isFocusableInTouchMode = false
             isCursorVisible = false
@@ -13446,8 +13448,9 @@ class MainActivity : Activity() {
         }
         val masqueSniCurrentLine = label("", 11.5f, MUTED)
         fun paintMasqueSniRow() {
-            masqueSniField.setText(masqueSniSelected)
-            masqueSniCurrentLine.text = Strings.t("Current") + ": " + masqueSniSelected
+            val masqueSniSelectedLabel = masqueSniLabel(masqueSniSelected)
+            masqueSniField.setText(masqueSniSelectedLabel)
+            masqueSniCurrentLine.text = Strings.t("Current") + ": " + masqueSniSelectedLabel
         }
         fun storeMasqueSni(name: String) {
             preferences().edit().putString(CoreConfig.MASQUE_SNI_PREF, name).commit()
@@ -13462,7 +13465,7 @@ class MainActivity : Activity() {
             view.setBackgroundResource(out.resourceId)
         }
         /**
-         * The picker sheet: every preset as a radio row with its own Test, plus
+         * The picker sheet: Auto first, then the preset radio rows, then
          * Custom at the bottom of the same list.
          *
          * Same shape as [querySizePicker] on the SlipNet page, for the same
@@ -13471,7 +13474,7 @@ class MainActivity : Activity() {
          * somewhere to explain itself.
          */
         fun showMasqueSniSheet() {
-            val presets = CoreConfig.MASQUE_SNI_PRESETS
+            val presets = listOf(CoreConfig.MASQUE_SNI_AUTO) + CoreConfig.MASQUE_SNI_PRESETS
             val customIndex = presets.size
             val radios = ArrayList<android.widget.RadioButton>()
             // A stored name that is not on the list opens as Custom, carrying
@@ -13524,7 +13527,7 @@ class MainActivity : Activity() {
                     isFocusable = false
                 }.also { radios.add(it) })
                 val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                column.addView(label(name, 14f, INK, TypefaceStyle.REGULAR))
+                column.addView(label(masqueSniLabel(name), 14f, INK, TypefaceStyle.REGULAR))
                 if (control != null) column.addView(control)
                 row.addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 if (withTest) {

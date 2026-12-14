@@ -280,10 +280,8 @@ object CoreConfig {
     // changes: the HTTP :authority of the CONNECT request stays
     // cloudflareaccess.com (the engine's own contract, quic.rs).
     //
-    // It is a per-connect value, so it rides the env map — no engine change and
-    // no new engine flag. `www.cloudflare.com`, what every build before this
-    // one sent, is blocked for masque-h2 on Iranian carriers, which is why the
-    // shipped default is the name that answered there.
+    // Only the picker writes this preference. Missing means Auto.
+    const val MASQUE_SNI_AUTO = "auto"
     const val MASQUE_SNI_PREF = "masque_sni"
     const val MASQUE_SNI_DEFAULT = "chatgpt.com"
 
@@ -294,7 +292,7 @@ object CoreConfig {
      * list was drawn up, so every name here is unique and every one is a domain
      * — the page can render them without re-validating.
      *
-     * `www.cloudflare.com` closes the list. It is what every build before 3.4.67
+     * `www.cloudflare.com` closes the original thirty. It is what every build before 3.4.67
      * sent, and on today's Iranian carriers it is blocked for masque-h2 — but a
      * block is a property of the moment, not of the name, so the pick stays on
      * the list instead of hiding behind the custom field.
@@ -332,6 +330,13 @@ object CoreConfig {
         // 3.4.68: the name every build before 3.4.67 sent. Blocked for masque-h2
         // on today's Iranian carriers, but the list is where a pick belongs.
         "www.cloudflare.com",
+        "cdnjs.cloudflare.com",
+        "imagedelivery.net",
+        "static.cloudflareinsights.com",
+        "developers.cloudflare.com",
+        "blog.cloudflare.com",
+        "speed.cloudflare.com",
+        "dash.cloudflare.com",
     )
 
     /**
@@ -350,6 +355,7 @@ object CoreConfig {
         val value = raw.trim()
         if (value.isEmpty()) return null
         val name = value.removeSuffix(".")
+        if (name.equals(MASQUE_SNI_AUTO, ignoreCase = true)) return null
         if (name.endsWith('.') || isIpLiteral(name) || !isDomainName(name)) return null
         return name
     }
@@ -379,17 +385,11 @@ object CoreConfig {
         }
     }
 
-    /**
-     * The TLS name to send right now: the stored one when the engine would
-     * accept it, else [MASQUE_SNI_DEFAULT].
-     *
-     * Never returns an invalid name — a stored value can go stale (older build,
-     * synced prefs, hand-edited file) and the fallback is silent on purpose: the
-     * user's next connect must work, not fail on a settings value.
-     */
+    internal fun sniSelection(stored: String?): String =
+        masqueSniOf(stored.orEmpty()) ?: MASQUE_SNI_AUTO
+
     fun masqueSni(context: Context): String =
-        masqueSniOf(context.profiled().getString(MASQUE_SNI_PREF, MASQUE_SNI_DEFAULT).orEmpty())
-            ?: MASQUE_SNI_DEFAULT
+        sniSelection(context.profiled().getString(MASQUE_SNI_PREF, null))
 
     fun warpTransportOf(protocol: String): WarpTransport? = when (protocol.trim().lowercase()) {
         "masque", "mim" -> WarpTransport.MASQUE
@@ -981,17 +981,17 @@ object CoreConfig {
             }
         }
 
-        // Masque SNI (DPI bypass): engine reads AETHER_MASQUE_SNI as the ClientHello SNI for
-        // MASQUE handshakes (H2 + H3). PattNG 512726 changed default from
-        // consumer-masque.cloudflareclient.com to www.cloudflare.com; set explicitly, only for
-        // masque/mim — and for gool over MASQUE, whose outer hop is the same H2 handshake.
-        //
-        // 3.4.67: the name comes from the user's Warp Setting pick, validated the
-        // way the engine validates it; an unusable stored value falls back to
-        // the default instead of failing the connect. One name covers all three
-        // MASQUE-shaped carries — they all run this handshake.
+        // Keep the preference separate from the last validated name.
         if (isMasqueForEnv) {
-            out["AETHER_MASQUE_SNI"] = masqueSniOf(text(MASQUE_SNI_PREF, MASQUE_SNI_DEFAULT)) ?: MASQUE_SNI_DEFAULT
+            val selected = masqueSni(context)
+            if (selected == MASQUE_SNI_AUTO) {
+                out["AETHER_MASQUE_SNI"] = MASQUE_SNI_PRESETS.joinToString(",")
+                out["AETHER_SNI_CACHE"] = java.io.File(
+                    context.noBackupFilesDir, "sni-${Profiles.active(context)}"
+                ).absolutePath
+            } else {
+                out["AETHER_MASQUE_SNI"] = selected
+            }
         }
 
         // Traffic counters for the WARP path: socks.rs add_up/add_down is
@@ -1254,7 +1254,7 @@ object CoreConfig {
             "AETHER_NAT64", "AETHER_NAT64_STRICT",
             "AETHER_WIW_OUTER_PEER", "AETHER_WIW_INNER_PEER", "AETHER_WIW_PEERS",
             "AETHER_MIM_INNER_PEER", "AETHER_PEER", "AETHER_WG_PEER",
-            "AETHER_MASQUE_SNI",
+            "AETHER_MASQUE_SNI", "AETHER_SNI_CACHE",
             // FOREIGN IP's assisted handshake: the helper behind it lives only
             // for that one connect, so a stale socks5:// URL here would make the
             // NEXT masque connect dial a closed loopback port before it scanned

@@ -85,6 +85,13 @@ PRESETS = [
     "speedtest.org",
     "yahoo.com",
     "www.cloudflare.com",
+    "cdnjs.cloudflare.com",
+    "imagedelivery.net",
+    "static.cloudflareinsights.com",
+    "developers.cloudflare.com",
+    "blog.cloudflare.com",
+    "speed.cloudflare.com",
+    "dash.cloudflare.com",
 ]
 
 
@@ -147,17 +154,17 @@ class Item1StoredName(unittest.TestCase):
         self.assertTrue('const val MASQUE_SNI_PREF = "masque_sni"' in CORE, "")
         self.assertTrue('const val MASQUE_SNI_DEFAULT = "chatgpt.com"' in CORE, "")
 
-    def test_the_preset_list_is_exactly_his_30_in_his_order(self):
+    def test_the_preset_list_is_exactly_his_37_in_his_order(self):
         listed = re.findall(r'^\s+"([^"]+)",\s*$', PRESET_BLOCK, re.M)
         self.assertEqual(PRESETS, listed)
-        self.assertEqual(30, len(listed))
+        self.assertEqual(37, len(listed))
         self.assertEqual(len(listed), len(set(listed)), "a duplicate crept back in")
 
-    def test_the_blocked_name_is_offered_last(self):
+    def test_the_blocked_name_is_still_thirtieth(self):
         # 3.4.68: a block is a property of the moment, not of the name. It is the
         # thirtieth entry, after yahoo.com, and the default stays chatgpt.com.
         listed = re.findall(r'^\s+"([^"]+)",\s*$', PRESET_BLOCK, re.M)
-        self.assertEqual("www.cloudflare.com", listed[-1])
+        self.assertEqual("www.cloudflare.com", listed[29])
         self.assertEqual("chatgpt.com", listed[0])
         self.assertEqual("chatgpt.com", CoreConfig_default(CORE))
 
@@ -184,7 +191,7 @@ class Item1StoredName(unittest.TestCase):
 
     def test_the_env_uses_the_stored_name_not_a_hardcode(self):
         self.assertTrue(
-            'out["AETHER_MASQUE_SNI"] = masqueSniOf(text(MASQUE_SNI_PREF, MASQUE_SNI_DEFAULT)) ?: MASQUE_SNI_DEFAULT'
+            'out["AETHER_MASQUE_SNI"] = selected'
             in ENV, "")
         self.assertTrue('out["AETHER_MASQUE_SNI"] = "www.cloudflare.com"' not in CORE, "")
 
@@ -373,7 +380,8 @@ class Item3Probe(unittest.TestCase):
         self.assertIn("pub masque_sni: Option<String>", API)
         self.assertIn("spec.masque_sni.as_deref()", API)
         self.assertIn("over: Option<&str>", MODE)
-        self.assertIn("Some(name) => name.to_string()", MODE)
+        self.assertIn("Some(name) => vec![name.to_owned()]", MODE)
+        self.assertIn("None => match crate::sni::candidates()", MODE)
 
     def test_the_live_session_keeps_the_environment_name(self):
         # Every verification the live session makes passes no override, so a tunnel keeps
@@ -432,8 +440,8 @@ class Strings(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 619" in GRADLE, "")
-        self.assertTrue('versionName = "3.5.17"' in GRADLE, "")
+        self.assertTrue("versionCode = 620" in GRADLE, "")
+        self.assertTrue('versionName = "3.5.18"' in GRADLE, "")
 
 
 if __name__ == "__main__":
