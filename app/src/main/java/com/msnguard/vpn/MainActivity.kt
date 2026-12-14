@@ -119,6 +119,15 @@ class MainActivity : Activity() {
     /** Measured once from the rail's own row count; see where it is assigned. */
     private var transportRailHeight = 0
     /**
+     * Height the transport slot gained over its old dp(56), in px.
+     *
+     * [fitConsoleToViewport] keeps the fa/zh dial at [LOCALIZED_DIAL_FLOOR] against
+     * text-driven overflow; this much is a deliberate layout choice (the slot
+     * matching the IP card) and is allowed on top of that floor, down to
+     * [OrbitDialView.MIN_SIZE_SCALE] and no further.
+     */
+    private var slotExtraHeight = 0
+    /**
      * The rail's transport list — every protocol EXCEPT MasterDNS, which is
      * reachable only from the DNS page (3.4.31). Held as a field because the
      * rail's index space is this list's index space, and every later
@@ -6767,6 +6776,41 @@ class MainActivity : Activity() {
     }
 
     /**
+     * Gives the transport slot the IP card's own height, for every occupant.
+     *
+     * Both numbers are measured, never written: the IP card wraps three text
+     * lines, so its height follows the locale and the font scale and any constant
+     * here would drift away from it. The listener runs on every layout of that
+     * card (first pass, rotation, font change) and is a no-op when the height has
+     * not moved, which is what keeps it from re-entering.
+     *
+     * The dial pays the difference and only the difference — see
+     * [fitConsoleToViewport] — so the screen still fits without scrolling.
+     */
+    private fun bindSlotHeight(vararg slots: View) {
+        exitNodeCard.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            val height = bottom - top
+            val before = slots.firstOrNull()?.layoutParams?.height ?: 0
+            if (height <= 0 || before <= 0 || height == before) return@addOnLayoutChangeListener
+            slots.forEach { slot ->
+                (slot.layoutParams as? LinearLayout.LayoutParams)?.let { params ->
+                    params.height = height
+                    slot.layoutParams = params
+                }
+            }
+            val growth = height - dp(56)
+            slotExtraHeight = growth.coerceAtLeast(0)
+            val box = orbitDial.height
+            val step = height - before
+            if (step > 0 && box > 0) {
+                val target = (orbitDial.sizeScale - step.toFloat() / box)
+                    .coerceAtLeast(OrbitDialView.MIN_SIZE_SCALE)
+                orbitDial.post { orbitDial.sizeScale = target }
+            }
+        }
+    }
+
+    /**
      * Shrink the dial until the console fits the viewport, instead of scrolling.
      *
      * The main screen used to scroll on a 1080x2400 phone: the column measured
@@ -6830,7 +6874,10 @@ class MainActivity : Activity() {
             // path — the user saw a dial smaller than any 1.8.x build. The
             // chip line has been compacted (2dp vertical padding, 2dp top
             // margin) so 0.94 fits; anything left over scrolls.
-            val floor = if (localizedTypography) LOCALIZED_DIAL_FLOOR else OrbitDialView.MIN_SIZE_SCALE
+            val floor = if (localizedTypography)
+                (LOCALIZED_DIAL_FLOOR - slotExtraHeight.toFloat() / dialBox)
+                    .coerceAtLeast(OrbitDialView.MIN_SIZE_SCALE)
+            else OrbitDialView.MIN_SIZE_SCALE
             val target = (current * (dialBox - delta).toFloat() / dialBox)
                 .coerceIn(floor, 1f)
 
@@ -6970,6 +7017,13 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT,
             dp(56),
         ).apply { topMargin = dp(10) })
+
+        // The slot is as tall as the IP card above it, for all five occupants at
+        // once: the three-button cards laid out their content against dp(56), and
+        // the single-line ones centre what they have. [bindSlotHeight] measures
+        // the IP card and hands the same height to every occupant, so switching
+        // transport never resizes the box.
+        bindSlotHeight(chainCard, smartSplitCard, mimCard, goolCard, wgOverMasqueCard)
 
         // The LOG / SPLIT / SCAN MODE action bar used to sit here. Its three
         // destinations are now rows in Settings, next to the other things that

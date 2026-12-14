@@ -26,7 +26,7 @@ class WowUi(unittest.TestCase):
         reference = (APP / 'MimCard.kt').read_text()
         for token in ('textSize = 8.5f', 'maxLines = 1', 'includeFontPadding = false',
                       'if (index > 0) marginStart = px(2)', 'marginEnd = px(2)',
-                      'addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30)))',
+                      'addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30), 1f))',
                       'textSize = 9.5f', 'marginStart = px(11)', 'topMargin = px(2)',
                       'background = Sculpt.sculptedRipple(', 'strokeWidth = 2',
                       'Sculpt.withAlpha(palette.neonViolet, 0.55f)'):

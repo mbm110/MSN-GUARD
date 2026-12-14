@@ -76,7 +76,9 @@ internal class WowModeCard(
             row.addView(cell, params)
             cells.add(cell)
         }
-        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30)))
+        // Same box as the other slot cards: 30dp of buttons plus the caption, and
+        // the weight lets the buttons take the extra height when the slot grows.
+        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30), 1f))
         captionView = TextView(context).apply {
             textSize = 9.5f
             if (AppLanguage.current() != "en") {

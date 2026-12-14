@@ -129,8 +129,10 @@ class MimCard(
             cells.add(cell)
         }
         // 30 + 2 + the caption's one line ≈ the whole 44dp content box of the
-        // 56dp card (6+6 padding), so nothing is clipped and nothing grows.
-        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30)))
+        // 56dp card (6+6 padding), so nothing is clipped and nothing grows. The
+        // weight claims whatever height the slot adds on top of that, so the three
+        // buttons grow with the box instead of leaving dead space under them.
+        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(30), 1f))
         captionView = TextView(context).apply {
             textSize = 9.5f
             if (AppLanguage.current() != "en") {
