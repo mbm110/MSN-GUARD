@@ -135,11 +135,16 @@ class EngineEnv(unittest.TestCase):
 
 class HelperLifecycle(unittest.TestCase):
     def test_the_helper_only_runs_for_a_plain_masque_connect_in_that_state(self):
-        self.assertIn(
-            'if (!_exitCustom && _warpProto == "masque" &&\n'
-            "                    CoreConfig.masqueMode(this@MsnGuardVpnService) == CoreConfig.MasqueMode.FOREIGN",
-            SERVICE,
-        )
+        # The connect worker marks this case; the rung is the only place that
+        # starts the helper, after the VPN interface exists.
+        start = SERVICE.index("val foreignHelperPending =")
+        flag = SERVICE[start:SERVICE.index("val patchedEnv = baseEnv", start)]
+        self.assertIn('!_exitCustom && _warpProto == "masque"', flag)
+        self.assertIn("== CoreConfig.MasqueMode.FOREIGN", flag)
+        rung = SERVICE[SERVICE.index("private fun runWarpWithMtuRetry("):]
+        rung = rung[:rung.index("private fun waitForSocksReadyBudget(")]
+        self.assertEqual(1, rung.count("startForeignHandshakeHelper()"))
+        self.assertIn("if (foreignHelper)", rung)
 
     def test_the_helper_is_an_independent_psiphon_on_its_own_port_and_directory(self):
         self.assertIn('put("LocalSocksProxyPort", port)', SERVICE)
@@ -286,8 +291,8 @@ class NothingElseMoved(unittest.TestCase):
         )
 
     def test_the_version_is_3_5_11(self):
-        self.assertIn("versionCode = 616", GRADLE)
-        self.assertIn('versionName = "3.5.14"', GRADLE)
+        self.assertIn("versionCode = 617", GRADLE)
+        self.assertIn('versionName = "3.5.15"', GRADLE)
 
 
 if __name__ == "__main__":

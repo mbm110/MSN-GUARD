@@ -2599,9 +2599,12 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
      * config's empty `EgressRegion` and the country it really gets is reported
      * by [ForeignHelperHost.onConnectedServerRegion], not assumed.
      *
-     * Lifecycle: started by [startForeignHandshakeHelper] immediately before the
-     * engine env is built, stopped by [stopForeignHandshakeHelper] on every
-     * teardown path beside [stopPsiphonTunnel] and at the head of the next start.
+     * Lifecycle: started by [startForeignHandshakeHelper] on each MTU rung right
+     * after the interface is established and before the engine starts — never
+     * before the interface, or its own controller sees the VPN network appear and
+     * re-dials (3.5.14 device log, 09:01:04→09:01:05) — and stopped by
+     * [stopForeignHandshakeHelper] on every teardown path beside
+     * [stopPsiphonTunnel] and at the head of the next start.
      * Nothing here touches the psiphon transport's own ladder, controller,
      * region phase or callbacks — a MASQUE connect has none of them running, and
      * the two controllers never share a port or a data directory.
@@ -2647,6 +2650,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         private val protectFd: (Long) -> Boolean,
         private val onListening: (Int) -> Unit,
         private val signalReady: () -> Unit,
+        private val onRedial: () -> Unit,
         private val onExit: () -> Unit,
         private val onRegions: (List<String>) -> Unit,
         private val onExitCountry: (String) -> Unit,
@@ -2663,6 +2667,10 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         override fun onExiting() = onExit()
 
         override fun onConnecting() {
+            // A dial means no tunnel is live right now — including the re-dial
+            // after onConnected that the 3.5.14 log has one second later. Leaving
+            // readiness latched is what let a dead helper look ready.
+            onRedial()
             notice("connecting", "FOREIGN IP: helper dialling its tunnel")
         }
 
@@ -2796,6 +2804,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             protectFd = { fd -> protect(fd.toInt()) },
             onListening = { reported -> listening.set(reported) },
             signalReady = { foreignHelperConnected = true },
+            onRedial = { foreignHelperConnected = false },
             onExit = { foreignHelperExited = true },
             onRegions = { regions -> foreignHelperRegions = regions },
             onExitCountry = { region -> foreignHelperExitRegion = region },
@@ -2848,10 +2857,11 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                 }
                 val published = listening.get().takeIf { it > 0 } ?: port
                 CoreConfig.setForeignHelperPort(this, published)
-                val seconds = (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000
+                val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+                val seconds = elapsed / 1000
                 val exitCountry = foreignHelperExitRegion.ifBlank { "unreported" }
                 ConnectionLog.record(
-                    "FOREIGN IP: helper tunnel up after ${seconds}s" +
+                    "FOREIGN IP: helper tunnel up after ${seconds}s (${elapsed} ms)" +
                         " (exit country $exitCountry" +
                         regionsSuffix() +
                         ", SOCKS 127.0.0.1:$published) — the engine handshakes through it, then moves to this line"
@@ -6885,13 +6895,12 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     localUdpAssociate = _exitCustom && _warpOverV2ray && currentProtocol.contains("WIREGUARD") &&
                         TunEnginePref.get(this@MsnGuardVpnService) != TunEnginePref.LEGACY,
                 )
-                // FOREIGN IP (MASQUE's third state): the engine only starts with a
-                // handshake-via value it can dial, so the helper has to be up
-                // BEFORE the env below is handed over. It is started on every MTU
-                // rung of this same connect — startForeignHandshakeHelper() is
-                // idempotent (its first act is to take any previous one down) —
-                // and its port reaches the engine through the pref [CoreConfig.env]
-                // reads, so the retry ladder cannot rebuild the env without it.
+                // FOREIGN IP (MASQUE's third state): the helper is NOT started
+                // here. This is only the decision, and the start happens one rung
+                // later in runWarpWithMtuRetry, right after the interface is
+                // established and before the engine starts — the helper's port
+                // still reaches the engine through the pref [CoreConfig.env]
+                // reads, and the rung hands the two FOREIGN keys over itself.
                 //
                 // Not with a custom exit: that connect already hands the WARP leg
                 // its own outbound (the Exit sidecar, forward or reverse), and the
@@ -6899,14 +6908,16 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 // itself — CoreConfig.env drops the value for those runs anyway,
                 // so starting the helper there would leave a Psiphon running for
                 // nothing.
-                if (!_exitCustom && _warpProto == "masque" &&
+                //
+                // Why it moved: started here it dialled first, and the 3.5.14 log
+                // shows what that cost: tunnel up at
+                // 09:01:04, interface created the same second, the controller
+                // re-dialled at 09:01:05 because its network monitor saw the VPN
+                // network appear, and every bootstrap candidate then hit a SOCKS
+                // listener with no active tunnel. The chain path already avoids
+                // this by creating its TUN before either tunnel starts.
+                val foreignHelperPending = !_exitCustom && _warpProto == "masque" &&
                     CoreConfig.masqueMode(this@MsnGuardVpnService) == CoreConfig.MasqueMode.FOREIGN
-                ) {
-                    if (!startForeignHandshakeHelper()) {
-                        failAndStop("FOREIGN IP: the foreign handshake hop did not come up")
-                        return@execute
-                    }
-                }
                 val patchedEnv = baseEnv
                 // Warp Setting log — prove which endpoint scanner family actually hit the wire.
                 // Isolated: one ConnectionLog line, no protocol/connect change. For Ptech-ipv6
@@ -6992,7 +7003,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 // Each rung that reaches SOCKS is persisted for next time (Psiphon/Tor/SHARD excluded).
                 val warpMethod = MtuConfig.methodForProtocol(currentProtocol)
                 if (warpMethod != null) {
-                    if (!runWarpWithMtuRetry(effectiveConfig, warpMethod, socksForEngine, activeEngine, warpListen, generation)) return@execute
+                    if (!runWarpWithMtuRetry(effectiveConfig, warpMethod, socksForEngine, activeEngine, warpListen, generation, foreignHelperPending)) return@execute
                 } else {
                     val warpMtu = MtuConfig.forWarpProtocol(this@MsnGuardVpnService, currentProtocol)
                     ConnectionLog.record("MTU: $warpMtu for $currentProtocol")
@@ -7661,6 +7672,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         activeEngine: String,
         warpListen: String,
         generationAtStart: Int,
+        foreignHelper: Boolean = false,
     ): Boolean {
         publishProgress(45) // entering the MTU/TUN ladder — the core runs next
         val storedMtu = MtuConfig.get(this, method)
@@ -7744,6 +7756,24 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             vpnModeActive.set(true)
             TunnelStatus.isNativeTunMode = false
             TunnelStatus.isProxyMode = false
+            if (foreignHelper) {
+                // The interface exists now, so the helper's sockets are opened on
+                // a network that already carries it: its own monitor no longer
+                // sees a change to react to, and its tunnel survives the connect.
+                if (!startForeignHandshakeHelper()) {
+                    failAndStop("FOREIGN IP: the foreign handshake hop did not come up")
+                    return true
+                }
+                // The engine env was applied before the helper existed, so the two
+                // FOREIGN keys are handed over here — read from the same
+                // CoreConfig.env the whole env comes from, never re-typed.
+                val foreignEnv = CoreConfig.envFromEffectiveConfig(this, effectiveConfig)
+                foreignEnv["AETHER_HANDSHAKE_VIA"]?.let { NativeCore.setEnv("AETHER_HANDSHAKE_VIA", it) }
+                foreignEnv["AETHER_EXIT_LOC"]?.let { NativeCore.setEnv("AETHER_EXIT_LOC", it) }
+                ConnectionLog.record(
+                    "FOREIGN IP: interface is up ($mtu) — the helper dialled on it, the engine starts next"
+                )
+            }
             if (!TunEngineManager.start(this, tun!!, socksForEngine, mtu = mtu)) {
                 ConnectionLog.record("TunEngine failed — falling back to native TUN")
                 try { TunEngineManager.stop(this) } catch (_: Throwable) {}
