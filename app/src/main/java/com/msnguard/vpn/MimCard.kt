@@ -38,8 +38,10 @@ import kotlin.math.roundToInt
  * The selected cell wears the frame of the rail's selected method — `palette.primary`
  * at the rail thumb's alpha, drawn at the helper's default thickness — so the ring
  * around a chosen state and the ring around the chosen method are one colour and
- * one weight. The cell's fill keeps that state's own hue, and the caption under the
- * row says what the state will do on the next connect.
+ * one weight. Every selected cell wears the same fill: the violet wash the
+ * MASQUE OVER MASQUE cell was already drawn with, which is the look the owner
+ * pointed at, so a chosen FOREIGN or OFF no longer reads as a different control.
+ * The caption under the row says what the state will do on the next connect.
  */
 class MimCard(
     context: Context,
@@ -71,19 +73,6 @@ class MimCard(
         CoreConfig.MasqueMode.FOREIGN -> Strings.t("FOREIGN IP")
         CoreConfig.MasqueMode.OFF -> Strings.t("OFF")
         CoreConfig.MasqueMode.CHAINED -> Strings.t("MASQUE OVER MASQUE")
-    }
-
-    /**
-     * Each cell's hue, taken from the two fixed neon frame accents the home cards
-     * are already drawn with, plus neutral ink for OFF.
-     *
-     * OFF is deliberately colourless: it is the resting state, and a lit accent
-     * there would read as "something is armed" when nothing is.
-     */
-    private fun hue(mode: CoreConfig.MasqueMode): Int = when (mode) {
-        CoreConfig.MasqueMode.FOREIGN -> palette.neonBlue
-        CoreConfig.MasqueMode.OFF -> palette.ink
-        CoreConfig.MasqueMode.CHAINED -> palette.neonViolet
     }
 
     private fun caption(mode: CoreConfig.MasqueMode): String = when (mode) {
@@ -129,11 +118,11 @@ class MimCard(
             row.addView(cell, params)
             cells.add(cell)
         }
-        // 36dp of buttons, exactly, whatever the slot grows to: the height is the
+        // 33dp of buttons, exactly, whatever the slot grows to: the height is the
         // control's own size, so the row takes no weight. The extra room the slot
         // adds stays as breathing space around the centred content instead of
         // being handed to the cells and inflating them.
-        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(36)))
+        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(33)))
         captionView = TextView(context).apply {
             textSize = 9.5f
             if (AppLanguage.current() != "en") {
@@ -205,9 +194,11 @@ class MimCard(
         for ((index, cellMode) in order.withIndex()) {
             val cell = cells[index]
             val chosen = cellMode == selected
-            val accent = hue(cellMode)
+            // The fill of the chosen cell, and of every chosen cell: taken from
+            // the MASQUE OVER MASQUE cell that was already right. Only the ring
+            // and the locked alpha now say which state is which.
             val fill = if (chosen) {
-                Sculpt.blend(palette.surface, accent, 0.16f)
+                Sculpt.blend(palette.surface, palette.neonViolet, 0.16f)
             } else {
                 Sculpt.recess(palette.surface, 0.22f)
             }

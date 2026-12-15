@@ -76,9 +76,9 @@ internal class WowModeCard(
             row.addView(cell, params)
             cells.add(cell)
         }
-        // Same box as the other slot cards, at the control's own 36dp: no weight,
+        // Same box as the other slot cards, at the control's own 33dp: no weight,
         // so a taller slot leaves the content centred instead of stretching it.
-        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(36)))
+        addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(33)))
         captionView = TextView(context).apply {
             textSize = 9.5f
             if (AppLanguage.current() != "en") {
@@ -109,21 +109,18 @@ internal class WowModeCard(
             cell.isSelected = selected == mode
             cell.contentDescription = if (reason == null) title else "$title, $reason"
             val chosen = cell.isSelected
-            val accent = when (mode) {
-                WowMode.NAT64 -> palette.neonBlue
-                WowMode.OFF -> palette.ink
-                WowMode.MASQUE -> palette.neonViolet
-            }
+            // Same wash as GOOL OVER MASQUE — the cell the owner named as right —
+            // so NAT64 and OFF stop looking like a different kind of control when
+            // they are chosen. The ring and the alpha still say which is which.
             val fill = if (chosen) {
-                Sculpt.blend(palette.surface, accent, 0.16f)
+                Sculpt.blend(palette.surface, palette.neonViolet, 0.16f)
             } else {
                 Sculpt.recess(palette.surface, 0.22f)
             }
             cell.background = if (chosen) {
                 // The rail's selected-method frame, exactly: palette.primary at
                 // the rail thumb's alpha and the helper's default thickness, so a
-                // chosen state and a chosen method wear one ring. The fill keeps
-                // the state's own hue.
+                // chosen state and a chosen method wear one ring.
                 Sculpt.sculptedBackground(
                     density = density,
                     fill = fill,

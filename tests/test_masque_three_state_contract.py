@@ -66,7 +66,7 @@ class CardGeometry(unittest.TestCase):
         self.assertNotIn("strokeWidth = 2", CARD)
         # Still the same shared helper; no bespoke drawing.
         self.assertIn("Sculpt.sculptedBackground(", CARD)
-        self.assertIn("hue(cellMode)", CARD)
+        self.assertIn("Sculpt.blend(palette.surface, palette.neonViolet, 0.16f)", CARD)
 
 
 class ThreeStates(unittest.TestCase):
@@ -294,8 +294,8 @@ class NothingElseMoved(unittest.TestCase):
         )
 
     def test_the_version_is_3_5_11(self):
-        self.assertIn("versionCode = 622", GRADLE)
-        self.assertIn('versionName = "3.5.20"', GRADLE)
+        self.assertIn("versionCode = 623", GRADLE)
+        self.assertIn('versionName = "3.5.21"', GRADLE)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 Measured numbers, never written ones: the IP card wraps three text lines, so its
 height follows the locale and the font scale. The slot takes that measured
-height, the three-button cards let their row claim the extra, and the dial gives
+height, the buttons keep their fixed height, and the dial gives
 back exactly the difference so the screen still fits without scrolling.
 """
 from pathlib import Path
@@ -56,10 +56,10 @@ class SlotHeight(unittest.TestCase):
             '(LOCALIZED_DIAL_FLOOR - slotExtraHeight.toFloat() / dialBox)', main)
         self.assertIn('private var slotExtraHeight = 0', main)
 
-        # The three-button cards give their row its own fixed 36dp height.
+        # The three-button cards give their row its own fixed 33dp height.
         for key in ('mim', 'wow'):
             self.assertIn(
-                'addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(36)))',
+                'addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(33)))',
                 files[key])
             self.assertIn('LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)', files[key])
 
@@ -89,8 +89,8 @@ class SlotHeight(unittest.TestCase):
             ('main', 'val step = height - before', 'val step = 0'),
             ('main', '(LOCALIZED_DIAL_FLOOR - slotExtraHeight.toFloat() / dialBox)',
              'LOCALIZED_DIAL_FLOOR'),
-            ('mim', 'px(36)))', 'px(36), 1f))'),
-            ('wow', 'px(36)))', 'px(36), 1f))'),
+            ('mim', 'px(33)))', 'px(33), 1f))'),
+            ('wow', 'px(33)))', 'px(33), 1f))'),
             ('gool', 'gravity = Gravity.CENTER_VERTICAL', 'gravity = Gravity.TOP'),
         ]:
             with self.subTest(mutation=before):

@@ -1497,9 +1497,6 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         } else {
             ChainSocksFront.LISTEN_PORT
         }
-        // Chain-only engine tuning: set immediately before the start so nothing
-        // else can read it, and it is cleared in stopTunnel.
-        HevEngine.chainTuning = chainMode
         if (!TunEngineManager.start(this, tunFd, enginePort, mtu = currentTunMtu, psiphon = true)) {
             failAndStop(Strings.t("Could not start whole-device routing"))
             return
@@ -7020,7 +7017,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     vpnModeActive.set(true)
                     TunnelStatus.isNativeTunMode = false
                     TunnelStatus.isProxyMode = false
-                    if (!TunEngineManager.start(this, tun!!, socksForEngine, mtu = warpMtu)) {
+                    if (!TunEngineManager.start(this, tun!!, socksForEngine, mtu = warpMtu, mainHev = true)) {
                     ConnectionLog.record("TunEngine failed — falling back to native TUN")
                     try { TunEngineManager.stop(this) } catch (_: Throwable) {}
                     tun?.close(); tun = null; vpnModeActive.set(false)
@@ -7309,9 +7306,6 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // on every teardown path — left listening it would hold 1828 and make the
         // next chained session fail to bind.
         ChainSocksFront.stop()
-        // The engine profile is per-session: leaving it set would hand the chained
-        // tuning to whatever transport runs next on this same Hev engine.
-        HevEngine.chainTuning = false
         if (stoppingLantern) {
             // Keep the complete Lantern TUN/Hev/sidecar teardown atomic with
             // respect to a worker that may still be establishing the TUN.
@@ -7774,7 +7768,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     "FOREIGN IP: interface is up ($mtu) — the helper dialled on it, the engine starts next"
                 )
             }
-            if (!TunEngineManager.start(this, tun!!, socksForEngine, mtu = mtu)) {
+            if (!TunEngineManager.start(this, tun!!, socksForEngine, mtu = mtu, mainHev = true)) {
                 ConnectionLog.record("TunEngine failed — falling back to native TUN")
                 try { TunEngineManager.stop(this) } catch (_: Throwable) {}
                 tun?.close(); tun = null; vpnModeActive.set(false)

@@ -11,7 +11,7 @@ picked by eye:
     WowModeCard (NAT64 / OFF / GOOL OVER MASQUE) must, when selected, use that
     same colour and that same thickness — no per-state hue ring, no wider
     stroke.
-  * Each of the six cells is exactly 36dp tall, and it is the cell's own height
+  * Each of the six cells is exactly 33dp tall, and it is the cell's own height
     — not a share of whatever the slot grows to — so the row carries no weight.
 
 Source-only: no SDK, no device.
@@ -88,18 +88,44 @@ class Ring(unittest.TestCase):
             self.assertIn('Sculpt.withAlpha(palette.neonViolet, 0.55f)', src, name)
 
 
+class SelectedFill(unittest.TestCase):
+    def test_the_same_fill_for_all_three_choices_in_each_loop(self):
+        for name, src, selected in [('MASQUE', MIM, 'cellMode == selected'),
+                                    ('WoW', WOW, 'cell.isSelected')]:
+            with self.subTest(card=name):
+                self.assertIn(f'val chosen = {selected}', src)
+                start = src.index('val fill =')
+                fill = src[start:src.index('cell.background =', start)]
+                fill = ' '.join(l for l in fill.splitlines() if not l.strip().startswith('//'))
+                self.assertEqual(' '.join(fill.split()),
+                    'val fill = if (chosen) { '
+                    'Sculpt.blend(palette.surface, palette.neonViolet, 0.16f) '
+                    '} else { Sculpt.recess(palette.surface, 0.22f) }')
+
+    def test_ink_and_disabled_state_follow_the_original_selection(self):
+        self.assertIn('cell.isSelected = selected == mode', WOW)
+        for src, condition in [(MIM, 'chosen && lit'), (WOW, 'chosen')]:
+            self.assertEqual(src.count('cell.setTextColor('), 1)
+            self.assertIn(f'cell.setTextColor(if ({condition}) palette.ink else palette.muted)', src)
+            self.assertIn('radius = 14,', lit_block(src))
+            self.assertIn('Sculpt.withAlpha(palette.ink, 0.10f)', lit_block(src))
+        self.assertIn('val lit = applicable || unavailableReason == null', MIM)
+        self.assertIn('alpha = if (enabled) 1f else 0.45f', MIM)
+        self.assertIn('alpha = if (reason == null) 1f else 0.45f', WOW)
+
+
 class Height(unittest.TestCase):
-    def test_both_rows_are_exactly_36dp_with_no_weight(self):
+    def test_both_rows_are_exactly_33dp_with_no_weight(self):
         for name, src in (('MimCard', MIM), ('WowModeCard', WOW)):
             self.assertIn(
-                'addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(36)))',
+                'addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(33)))',
                 src,
                 name,
             )
             self.assertNotIn('px(30)', src, name)
 
-    def test_the_cells_fill_the_row_so_each_one_is_36dp(self):
-        # MATCH_PARENT height inside a fixed 36dp row: the cell is the row's
+    def test_the_cells_fill_the_row_so_each_one_is_33dp(self):
+        # MATCH_PARENT height inside a fixed 33dp row: the cell is the row's
         # height exactly, and the width weight stays what splits it in thirds.
         for name, src in (('MimCard', MIM), ('WowModeCard', WOW)):
             self.assertEqual(
@@ -108,7 +134,7 @@ class Height(unittest.TestCase):
             self.assertIn('row.addView(cell, params)', src, name)
 
     def test_the_slot_binding_still_sets_the_card_height(self):
-        # 36dp is the buttons' own height; the card still follows the IP box.
+        # 33dp is the buttons' own height; the card still follows the IP box.
         main = (APP / 'MainActivity.kt').read_text()
         self.assertIn('private fun bindSlotHeight(vararg slots: View)', main)
         for slot in ('mimCard', 'goolCard'):
