@@ -92,7 +92,7 @@ object TunEngineManager {
      * app says "connected", and no site loads. Every other transport keeps the
      * user's engine (Hev by default) and its fallback behaviour untouched.
      */
-    fun start(ctx: Context, fd: ParcelFileDescriptor, socksPort: Int, mtu: Int = Tun2SocksManager.VPN_INTERFACE_MTU, dnsOnly: Boolean = false, psiphon: Boolean = false, forceLegacy: Boolean = false, mainHev: Boolean = false): Boolean {
+    fun start(ctx: Context, fd: ParcelFileDescriptor, socksPort: Int, mtu: Int = Tun2SocksManager.VPN_INTERFACE_MTU, dnsOnly: Boolean = false, psiphon: Boolean = false, forceLegacy: Boolean = false): Boolean {
         val engine = if (forceLegacy) LegacyEngine else current(ctx)
         try {
             // `psiphon` selects the strict variant of whichever engine is chosen:
@@ -101,7 +101,6 @@ object TunEngineManager {
             // When the path is forced, `engine` is already LegacyEngine and it
             // gets the plain call.
             val ok = when {
-                !psiphon && mainHev && engine === HevEngine -> HevEngine.startMain(fd, socksPort, mtu)
                 !psiphon -> engine.start(fd, socksPort, mtu, dnsOnly)
                 engine === ZeptunEngine -> ZeptunEngine.startPsiphon(fd, socksPort, mtu, dnsOnly)
                 engine === HevEngine -> HevEngine.startPsiphon(fd, socksPort, mtu)

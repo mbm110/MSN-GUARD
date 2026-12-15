@@ -34,9 +34,11 @@ def function_body(text, signature):
 class HevStrictSocks(unittest.TestCase):
     def test_strict_variant_exists_and_is_psiphon_only(self):
         body = function_body(HEV, "fun startPsiphon(")
-        self.assertIn("return startWithProfile(fd, socksPort, mtu, Profile.PSIPHON)", body)
-        self.assertNotIn("appendLine", body)
-        self.assertNotIn("var strictSocks", HEV, "strict mode must not outlive the start call")
+        self.assertIn("strictSocks = true", body)
+        self.assertIn("strictSocks = false", body)
+        self.assertIn("finally", body, "the flag must not survive a failed start")
+        self.assertIn("start(fd, socksPort, mtu, false)", body)
+        self.assertNotIn("udp", body.split("start(fd")[1], "the variant must not re-implement the config")
 
     def test_udp_mode_follows_the_flag(self):
         self.assertIn(
@@ -45,7 +47,7 @@ class HevStrictSocks(unittest.TestCase):
         self.assertNotIn('appendLine("  udp: udp")', HEV, "the hardcoded associate must be gone")
 
     def test_the_flag_defaults_to_the_old_behaviour(self):
-        self.assertIn("val strictSocks = profile == Profile.PSIPHON", HEV)
+        self.assertIn("private var strictSocks: Boolean = false", HEV.replace("@Volatile ", ""))
 
     def test_engine_dispatch_sends_hev_to_the_strict_variant(self):
         self.assertIn("engine === HevEngine -> HevEngine.startPsiphon(fd, socksPort, mtu)", TUN)

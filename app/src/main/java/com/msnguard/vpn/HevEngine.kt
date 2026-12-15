@@ -28,14 +28,28 @@ object HevEngine : TunEngine {
 
     @Volatile private var lastConfigPath: String? = null
 
-    // Capacity and SOCKS behaviour belong to this start, not the next one.
-    internal enum class Profile { DEFAULT, MAIN, PSIPHON }
+    /**
+     * Chain-path tuning. Set by the service for a chained Psiphon session only,
+     * and cleared on every teardown, so no other transport inherits it.
+     *
+     * Why the chained path wants different values: its upstream is a TCP-only
+     * SOCKS listener reached through a WARP leg, and the upload direction is the
+     * one that stalls — small writes queue behind a task stack and a TCP buffer
+     * sized for the direct case. The three values below were specified by the
+     * owner; they are not measured here and are not applied outside this path.
+     */
+    @Volatile var chainTuning: Boolean = false
 
-    private const val TASK_STACK_SIZE = 262144
-    private const val TCP_BUFFER_SIZE = 262144
-    private const val MAX_SESSION_COUNT = 4096
-    private const val MAPDNS_CACHE_SIZE = 32768
+    /** 256 KiB — the task stack for the chained path. */
+    private const val CHAIN_TASK_STACK_SIZE = 262144
 
+    /** 256 KiB — the lwIP TCP send/receive buffer for the chained path. */
+    private const val CHAIN_TCP_BUFFER_SIZE = 262144
+
+    /** 32000 — mapdns cache entries for the chained path. */
+    private const val CHAIN_MAPDNS_CACHE_SIZE = 32000
+
+    /** The values everything except the chained path keeps using. */
     private const val DEFAULT_TASK_STACK_SIZE = 81920
     private const val DEFAULT_MAPDNS_CACHE_SIZE = 10000
 
@@ -43,6 +57,9 @@ object HevEngine : TunEngine {
     // detachFd() strips ownership from ParcelFileDescriptor, so we must close
     // it ourselves — same fix as ZeptunEngine.ownedFd (37e2ae8).
     @Volatile private var ownedFd: Int = -1
+
+    // True only while a Psiphon-path start() is writing its config (startPsiphon).
+    @Volatile private var strictSocks: Boolean = false
 
     private fun closeOwnedFd() {
         val fd = ownedFd
@@ -60,18 +77,15 @@ object HevEngine : TunEngine {
      * udp_in_udp=1). Every other caller keeps `udp: udp` and its behaviour.
      */
     fun startPsiphon(fd: ParcelFileDescriptor, socksPort: Int, mtu: Int): Boolean {
-        return startWithProfile(fd, socksPort, mtu, Profile.PSIPHON)
-    }
-
-    fun startMain(fd: ParcelFileDescriptor, socksPort: Int, mtu: Int): Boolean {
-        return startWithProfile(fd, socksPort, mtu, Profile.MAIN)
+        strictSocks = true
+        return try {
+            start(fd, socksPort, mtu, false)
+        } finally {
+            strictSocks = false
+        }
     }
 
     override fun start(fd: ParcelFileDescriptor, socksPort: Int, mtu: Int, dnsOnly: Boolean): Boolean {
-        return startWithProfile(fd, socksPort, mtu, Profile.DEFAULT)
-    }
-
-    private fun startWithProfile(fd: ParcelFileDescriptor, socksPort: Int, mtu: Int, profile: Profile): Boolean {
         if (isRunning) {
             // The native Hev thread is process-wide: if FOXY's own engine owns
             // it right now, we must NOT pretend we started it — our stop()
@@ -102,50 +116,16 @@ object HevEngine : TunEngine {
         ownedFd = rawFd
         val dir = File(ctx.filesDir, "hev").apply { mkdirs() }
         val cfgFile = File(dir, "hev-$socksPort.yml")
-        val yaml = configYaml(socksPort, mtu, profile)
-        try {
-            cfgFile.writeText(yaml)
-        } catch (e: Exception) {
-            ConnectionLog.record("Hev: write config failed: ${e.message}")
-            return false
-        }
-        lastConfigPath = cfgFile.absolutePath
-        return try {
-            val ok = hev.htproxy.TProxyService.TProxyStartService(cfgFile.absolutePath, rawFd)
-            if (ok) {
-                // We now own the process-wide native thread; the lease tells
-                // the FOXY engine (and us in stop()) who may stop it.
-                HevNativeLease.claim(HevNativeLease.SHARED)
-                ConnectionLog.record(
-                    "Hev started → SOCKS 127.0.0.1:$socksPort mtu=$mtu" +
-                        if (profile != Profile.DEFAULT) {
-                            " (configured: task-stack $TASK_STACK_SIZE, tcp-buffer $TCP_BUFFER_SIZE, sessions $MAX_SESSION_COUNT, mapdns cache $MAPDNS_CACHE_SIZE)"
-                        } else ""
-                )
-            } else {
-                ConnectionLog.record("Hev start returned false (check logcat hev)")
-                // libhev may still hold the fd on a failed start — but ours is
-                // unconditionally ours (detachFd), and a leak here leaves the
-                // TUN interface and the VPN key up with no engine behind it.
-                closeOwnedFd()
-            }
-            ok
-        } catch (e: Throwable) {
-            ConnectionLog.record("Hev start exception: ${e.message}")
-            closeOwnedFd()
-            false
-        }
-    }
-
-    internal fun configYaml(socksPort: Int, mtu: Int, profile: Profile): String {
-        val tuned = profile != Profile.DEFAULT
-        val strictSocks = profile == Profile.PSIPHON
+        // Minimal YAML that matches hev's sample conf/main.yml:
+        // tunnel { name, mtu, ipv4/ipv6, multi-queue off }
+        // socks5 { address, port, udp, mark(0)=no fwmark }
+        // misc { task-stack, connect-timeout etc — defaults OK }
         // External TUN fd (VPN mode) is already configured by VpnService.Builder
         // with the real WARP addresses (e.g. 172.16.0.2/32). For that path Hev
         // ignores tunnel.ipv4 (tunnel_init returns early when fd>=0), so use a
         // non-conflicting CGNAT address instead of privateAddress (10.0.0.1/8)
         // which would confuse logs and could clash with 10/8 LANs.
-        return buildString {
+        val yaml = buildString {
             appendLine("tunnel:")
             appendLine("  name: tun0")
             appendLine("  mtu: $mtu")
@@ -163,11 +143,13 @@ object HevEngine : TunEngine {
             // No fwmark: upstream sockets are already protect()ed by the
             // VpnService or by Zeptun's protect path. Hev's set_sock_mark
             // would only matter with a real mark value.
+            // tcp-buffer-size is a real libhev key (hev_config_get_misc_tcp_buffer_size),
+            // and it is written only on the chained path: on the direct path the
+            // default is left alone so nothing else changes behaviour.
             appendLine("misc:")
-            if (tuned) {
-                appendLine("  tcp-buffer-size: $TCP_BUFFER_SIZE")
-                appendLine("  task-stack-size: $TASK_STACK_SIZE")
-                appendLine("  max-session-count: $MAX_SESSION_COUNT")
+            if (chainTuning) {
+                appendLine("  tcp-buffer-size: $CHAIN_TCP_BUFFER_SIZE")
+                appendLine("  task-stack-size: $CHAIN_TASK_STACK_SIZE")
             } else {
                 appendLine("  task-stack-size: $DEFAULT_TASK_STACK_SIZE")
             }
@@ -180,7 +162,39 @@ object HevEngine : TunEngine {
             appendLine("  port: 53")
             appendLine("  network: 100.64.0.0")
             appendLine("  netmask: 255.192.0.0")
-            appendLine("  cache-size: ${if (tuned) MAPDNS_CACHE_SIZE else DEFAULT_MAPDNS_CACHE_SIZE}")
+            appendLine("  cache-size: ${if (chainTuning) CHAIN_MAPDNS_CACHE_SIZE else DEFAULT_MAPDNS_CACHE_SIZE}")
+        }
+        try {
+            cfgFile.writeText(yaml)
+        } catch (e: Exception) {
+            ConnectionLog.record("Hev: write config failed: ${e.message}")
+            return false
+        }
+        lastConfigPath = cfgFile.absolutePath
+        return try {
+            val ok = hev.htproxy.TProxyService.TProxyStartService(cfgFile.absolutePath, rawFd)
+            if (ok) {
+                // We now own the process-wide native thread; the lease tells
+                // the FOXY engine (and us in stop()) who may stop it.
+                HevNativeLease.claim(HevNativeLease.SHARED)
+                ConnectionLog.record(
+                    "Hev started → SOCKS 127.0.0.1:$socksPort mtu=$mtu" +
+                        if (chainTuning) {
+                            " (chain profile: task-stack $CHAIN_TASK_STACK_SIZE, tcp-buffer $CHAIN_TCP_BUFFER_SIZE, mapdns cache $CHAIN_MAPDNS_CACHE_SIZE)"
+                        } else ""
+                )
+            } else {
+                ConnectionLog.record("Hev start returned false (check logcat hev)")
+                // libhev may still hold the fd on a failed start — but ours is
+                // unconditionally ours (detachFd), and a leak here leaves the
+                // TUN interface and the VPN key up with no engine behind it.
+                closeOwnedFd()
+            }
+            ok
+        } catch (e: Throwable) {
+            ConnectionLog.record("Hev start exception: ${e.message}")
+            closeOwnedFd()
+            false
         }
     }
 

@@ -116,50 +116,41 @@ class TheExitIsWarmedAfterConnectingNotDuring(unittest.TestCase):
 
 
 # ------------------------------------------------------------------ work 5
-class SharedHevProfiles(unittest.TestCase):
-    def test_explicit_capacity_and_defaults(self):
-        for name, value in dict(TASK_STACK_SIZE=262144, TCP_BUFFER_SIZE=262144,
-                                MAX_SESSION_COUNT=4096, MAPDNS_CACHE_SIZE=32768,
-                                DEFAULT_TASK_STACK_SIZE=81920, DEFAULT_MAPDNS_CACHE_SIZE=10000).items():
-            with self.subTest(key=name):
-                self.assertIn(f"private const val {name} = {value}\n", HEV)
+class TheChainEngineProfileIsSeparateAndExact(unittest.TestCase):
+    def test_the_three_values_are_the_ones_specified(self):
+        for needle in ("CHAIN_TASK_STACK_SIZE = 262144",
+                       "CHAIN_TCP_BUFFER_SIZE = 262144",
+                       "CHAIN_MAPDNS_CACHE_SIZE = 32000"):
+            with self.subTest(value=needle):
+                self.assertIn(needle, HEV)
 
-    def test_only_the_two_main_calls_and_psiphon_opt_in(self):
-        calls = re.findall(r'TunEngineManager\.start\(([^)]*)\)', code_only(SERVICE))
-        self.assertCountEqual(calls, [
-            'this, tunFd, enginePort, mtu = currentTunMtu, psiphon = true',
-            'this, tun!!, TorManager.FRONT_SOCKS_PORT, mtu = torMtu, dnsOnly = true, forceLegacy = true',
-            'this, tun!!, ShardSocksFront.LISTEN_PORT, mtu = shardMtu',
-            'this, tun!!, dnsSocksPort, mtu = mtu',
-            'this, tun!!, socksForEngine, mtu = warpMtu, mainHev = true',
-            'this, tun!!, socksForEngine, mtu = mtu, mainHev = true',
-        ])
-        manager = code_only((APP / "TunEngine.kt").read_text())
-        self.assertIn('mainHev: Boolean = false', manager)
-        main = '!psiphon && mainHev && engine === HevEngine -> HevEngine.startMain(fd, socksPort, mtu)'
-        self.assertIn(main, manager)
-        self.assertLess(manager.index(main), manager.index('!psiphon -> engine.start'))
+    def test_the_untouched_defaults_are_still_the_defaults(self):
+        self.assertIn("DEFAULT_TASK_STACK_SIZE = 81920", HEV)
+        self.assertIn("DEFAULT_MAPDNS_CACHE_SIZE = 10000", HEV)
 
-    def test_no_session_flag_can_override_the_next_profile(self):
-        self.assertNotIn('chainTuning', HEV + SERVICE)
-        for entry, profile in [('override fun start(', 'DEFAULT'), ('fun startMain(', 'MAIN'),
-                               ('fun startPsiphon(', 'PSIPHON')]:
-            body = function_body(HEV, entry)
-            self.assertIn(f'return startWithProfile(fd, socksPort, mtu, Profile.{profile})', body)
-        self.assertIn('val yaml = configYaml(socksPort, mtu, profile)', HEV)
-        self.assertIn('cfgFile.writeText(yaml)', HEV)
+    def test_the_tuning_is_written_only_on_the_chained_path(self):
+        self.assertIn("if (chainTuning) {", HEV)
+        # tcp-buffer-size exists in libhev; writing it on the direct path would
+        # change a transport this task was told not to touch. Counted as a written
+        # key, not as a word — the comment above it names the key too.
+        written = [line for line in HEV.splitlines() if "appendLine" in line and "tcp-buffer-size" in line]
+        self.assertEqual(len(written), 1, written)
+        # No path writes a session ceiling: the chained path never had one and the
+        # direct paths must not inherit one either. The buffer must sit behind the
+        # chain flag itself, since a widened or constant condition would put it on
+        # every path.
+        self.assertNotIn("max-session-count", HEV)
+        self.assertIn("if (chainTuning) {", HEV)
+        yaml_block = HEV.split("val yaml = buildString {", 1)[1].split("cfgFile.writeText(yaml)", 1)[0]
+        guards = re.findall(r"if \(chainTuning\) \{(.*?)\} else \{(.*?)\n            \}", yaml_block, re.S)
+        self.assertEqual(len(guards), 1, guards)
+        self.assertIn("tcp-buffer-size", guards[0][0])
+        self.assertNotIn("tcp-buffer-size", guards[0][1])
 
-    def test_only_opted_in_profiles_write_the_extra_keys(self):
-        self.assertIn('val tuned = profile != Profile.DEFAULT', HEV)
-        misc = HEV.split('appendLine("misc:")')[1].split('appendLine("  connect-timeout:')[0]
-        self.assertEqual(' '.join(line.strip() for line in misc.splitlines() if line.strip()),
-            'if (tuned) { appendLine("  tcp-buffer-size: $TCP_BUFFER_SIZE") '
-            'appendLine("  task-stack-size: $TASK_STACK_SIZE") '
-            'appendLine("  max-session-count: $MAX_SESSION_COUNT") '
-            '} else { appendLine("  task-stack-size: $DEFAULT_TASK_STACK_SIZE") }')
-        self.assertIn('appendLine("  cache-size: ${if (tuned) MAPDNS_CACHE_SIZE else DEFAULT_MAPDNS_CACHE_SIZE}")', HEV)
-        for key in ('max-session-count', 'tcp-buffer-size', 'cache-size'):
-            self.assertEqual(HEV.count(f'appendLine("  {key}:'), 1)
+    def test_the_flag_is_set_before_the_start_and_cleared_on_teardown(self):
+        self.assertIn("HevEngine.chainTuning = chainMode", SERVICE)
+        stop = code_only(function_body(SERVICE, "private fun stopTunnel("))
+        self.assertIn("HevEngine.chainTuning = false", stop)
 
     def test_mtu_is_not_touched_anywhere_in_this_change(self):
         for text in (FRONT, WARMUP, HEV, SERVERS):
@@ -248,8 +239,8 @@ class TheCoreIsBuiltFromUpstreamPlusAPatch(unittest.TestCase):
 # ------------------------------------------------------------------ version
 class Version(unittest.TestCase):
     def test_version_is_the_release_version(self):
-        self.assertIn("versionCode = 623", GRADLE)
-        self.assertIn('versionName = "3.5.21"', GRADLE)
+        self.assertIn("versionCode = 624", GRADLE)
+        self.assertIn('versionName = "3.5.22"', GRADLE)
 
 
 if __name__ == "__main__":
