@@ -67,6 +67,32 @@ jobs:
             echo 'Retry mutation rejected'
           done
 
+      - name: Verify the automatic name order and the name proof
+        run: |
+          set -eu
+          rejected() {
+            src="$1"; expect="$2"; shift 2
+            rustc --edition=2021 --test "$src" -o "$RUNNER_TEMP/real"
+            "$RUNNER_TEMP/real" | grep -q "test result: ok"
+            for change in "$@"; do
+              sed "$change" "$src" > "$RUNNER_TEMP/mutant.rs"
+              rustc --edition=2021 --test "$RUNNER_TEMP/mutant.rs" -o "$RUNNER_TEMP/mutant"
+              if "$RUNNER_TEMP/mutant" > "$RUNNER_TEMP/verdict"; then
+                echo "mutation survived in $src: $change"; exit 1
+              fi
+              grep -q 'test result: FAILED' "$RUNNER_TEMP/verdict"
+              echo "$expect rejected a mutation"
+            done
+          }
+          rejected core/aether/src/sni_order.rs 'the scan order' \
+            's/official.iter().copied().chain(KNOWN_GOOD.iter().copied())/official.iter().copied()/' \
+            's/for name in names {/for name in names.iter().take(2) {/' \
+            's/if out.iter().any(|seen| seen == name) {/if false {/'
+          rejected core/aether/src/sni_proof.rs 'the name proof' \
+            's/self.in_use \&\& self.returned \&\& self.answered/self.in_use/' \
+            's/self.returned = true;/self.returned = false;/' \
+            's/let on_trial = self.in_use \&\& !self.proven();/let on_trial = true;/'
+
       - name: Check reported foreign exit policy
         run: python3 tests/check_foreign_exit.py
 

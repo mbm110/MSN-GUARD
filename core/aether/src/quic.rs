@@ -519,6 +519,13 @@ pub async fn run(
 
         let got_data = drain_datagrams(&mut conn, req_stream, &internals.inbound_tx, &mut out_buf);
 
+        if got_data && ready_fired {
+            // HTTP/3 keeps a session alive by acknowledgement, not by a ping and
+            // a pong, so payload back through the tunnel is what answers for the
+            // name here.
+            crate::sni::returned();
+            crate::sni::keepalive_answered();
+        }
         if got_data && !ready_fired {
             validate_successes += 1;
             log::debug!(

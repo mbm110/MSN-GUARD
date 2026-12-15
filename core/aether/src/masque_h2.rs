@@ -554,6 +554,7 @@ pub async fn run(
                     "[h2] no PING response from edge within {:?}; connection is stalled",
                     keepalive_timeout
                 );
+                crate::sni::keepalive_lost();
                 close_sender(&sender_tx, &mut sender_outcome).await;
                 return Err(AetherError::Masque("h2 keepalive timeout".into()));
             }
@@ -579,6 +580,7 @@ pub async fn run(
                         awaiting_pong = false;
                         pong_deadline = None;
                         log::debug!("[h2] keepalive pong received");
+                        crate::sni::keepalive_answered();
                     }
                     Err(e) => {
                         log::warn!("[h2] keepalive ping failed: {e}");
@@ -627,6 +629,9 @@ pub async fn run(
                         let _ = recv_body.flow_control().release_capacity(chunk.len());
                         capsules.push(&chunk);
                         let got_data = drain_capsules(&mut capsules, &inbound_tx, &addr_tx);
+                        if got_data && ready_fired {
+                            crate::sni::returned();
+                        }
                         if got_data && !ready_fired {
                             validate_successes += 1;
                             log::debug!(

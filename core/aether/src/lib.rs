@@ -32,6 +32,8 @@ mod relay;
 pub mod routing;
 pub mod settings;
 pub mod sni;
+mod sni_order;
+mod sni_proof;
 mod sni_retry;
 pub mod sniff;
 pub mod socks;

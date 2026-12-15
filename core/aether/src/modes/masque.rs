@@ -125,7 +125,7 @@ pub(crate) async fn quick_verify_masque_peer(
         if verified {
             log::info!("[+] MASQUE SNI {name} verified at {peer}");
             if over.is_none() {
-                crate::sni::validated(&name);
+                crate::sni::in_use(&name);
             }
             return true;
         }
@@ -406,7 +406,14 @@ pub(crate) async fn run_masque(
                 .await
             }
         };
-        strikes.ended(started.elapsed());
+        if crate::sni::take_stalled() {
+            // The name never answered a keepalive; the gateway it ran on is
+            // healthy, so it keeps its record and the next attempt takes the
+            // next name on the same gateway.
+            strikes.excuse();
+        } else {
+            strikes.ended(started.elapsed());
+        }
         if ended.is_err() && !matches!(ended, Err(AetherError::ExitLocation(_))) {
             crate::sni::defer_failed();
         }
@@ -472,6 +479,12 @@ impl GatewayStrikes {
         self.in_a_row = count_tunnel_end(self.in_a_row, lasted);
     }
 
+    /// The tunnel died for its name, not for its gateway: the run is cleared so
+    /// the gateway is neither rested nor dropped from the next scan.
+    fn excuse(&mut self) {
+        self.in_a_row = 0;
+    }
+
     fn give_up(&mut self, now: Instant, rest: std::time::Duration) -> Option<SocketAddr> {
         if self.in_a_row < MASQUE_GATEWAY_STRIKES {
             return None;
@@ -522,7 +535,7 @@ pub(crate) async fn establish_masque(
         match establish_name(identity, hop.clone(), name.clone()).await {
             Ok(ready) => {
                 log::info!("[+] [{}] MASQUE SNI {name} ready at {}", hop.label, hop.peer);
-                crate::sni::validated(&name);
+                crate::sni::in_use(&name);
                 return Ok(ready);
             }
             Err(e) => {

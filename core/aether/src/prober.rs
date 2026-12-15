@@ -588,7 +588,7 @@ pub struct Guise {
 
 impl Guise {
     pub fn adopt(&self) {
-        crate::sni::validated(&self.sni);
+        crate::sni::in_use(&self.sni);
         if !crate::masque_h2::enabled() {
             crate::opener::adopt(self.opener);
         }

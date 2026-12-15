@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::consts;
@@ -66,6 +67,7 @@ pub fn order(setting: &Setting, adopted: Option<&str>, offset: usize) -> Vec<Str
                 .map(str::to_string)
                 .collect()
         }
+        Setting::Names(names) if names.len() > 1 => crate::sni_order::scan_order(names, POOL),
         Setting::Names(names) => names.clone(),
     };
     if let Some(at) = adopted.and_then(|name| names.iter().position(|known| known == name)) {
@@ -79,6 +81,7 @@ pub fn order(setting: &Setting, adopted: Option<&str>, offset: usize) -> Vec<Str
 struct Adopted {
     profile: Option<PathBuf>,
     name: String,
+    proven: bool,
 }
 
 static ADOPTED: Mutex<Option<Adopted>> = Mutex::new(None);
@@ -100,8 +103,21 @@ fn cache_path(setting: &Setting) -> Option<PathBuf> {
 
 static RETRIES: Mutex<Option<crate::sni_retry::RetryOrder>> = Mutex::new(None);
 
+static PROOF: Mutex<Option<crate::sni_proof::NameProof>> = Mutex::new(None);
+
+/// Set when the tunnel ends with a name that never answered a keepalive, so the
+/// loop above knows the gateway is not to blame.
+static STALLED: AtomicBool = AtomicBool::new(false);
+
+fn with_proof<R>(check: impl FnOnce(&mut crate::sni_proof::NameProof) -> R) -> R {
+    let mut guard = PROOF.lock().unwrap_or_else(PoisonError::into_inner);
+    check(guard.get_or_insert_with(Default::default))
+}
+
 pub(crate) fn reset_retries() {
     *RETRIES.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *PROOF.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    STALLED.store(false, Ordering::Relaxed);
 }
 
 pub(crate) fn defer_failed() {
@@ -144,6 +160,7 @@ pub fn adopt(name: &str) {
         *ADOPTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Adopted {
             profile: None,
             name: name.to_owned(),
+            proven: true,
         });
     }
 }
@@ -158,24 +175,85 @@ fn persist(path: &Path, name: &str) -> io::Result<()> {
     result
 }
 
-pub(crate) fn validated(name: &str) {
+/// The name is carrying the tunnel now.
+///
+/// Nothing is written to the profile here: an accepted handshake says the edge
+/// took the name, not that it will keep answering on it. The save waits for
+/// [`keepalive_answered`] with traffic already back through the tunnel.
+pub(crate) fn in_use(name: &str) {
     let Ok(setting) = setting() else { return };
-    let mut adopted = ADOPTED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Setting::Names(names) = &setting {
         if !names.iter().any(|known| known == name) {
             return;
         }
     }
     let profile = cache_path(&setting);
-    *adopted = Some(Adopted {
-        profile: profile.clone(),
+    with_proof(|proof| proof.begin());
+    *ADOPTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Adopted {
+        profile,
         name: name.to_owned(),
+        proven: false,
     });
-    if let Some(path) = profile {
-        if fs::read_to_string(&path).ok().as_deref() != Some(name) {
-            if let Err(e) = persist(&path, name) {
-                log::warn!("[-] cannot cache MASQUE SNI {name}: {e}");
-            }
+}
+
+/// Bytes came back from the far side through the name in use.
+pub(crate) fn returned() {
+    with_proof(|proof| proof.returned());
+}
+
+/// The edge answered a keepalive. This is where a name is saved, and only when
+/// traffic had already come back through it.
+pub(crate) fn keepalive_answered() {
+    if with_proof(|proof| proof.answered()) {
+        save_proven();
+    }
+}
+
+/// The keepalive went unanswered: the name is put behind the others for this
+/// session, and the gateway it ran on is not blamed for it.
+pub(crate) fn keepalive_lost() {
+    if !with_proof(|proof| proof.stalled()) {
+        return;
+    }
+    STALLED.store(true, Ordering::Relaxed);
+    let Ok(setting) = setting() else { return };
+    let Some(path) = cache_path(&setting) else { return };
+    let adopted = ADOPTED.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(active) = adopted
+        .as_ref()
+        .filter(|active| active.profile.as_ref() == Some(&path))
+    else {
+        return;
+    };
+    RETRIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(Default::default)
+        .defer(&path, active.name.clone());
+    log::warn!(
+        "[*] MASQUE SNI {} never answered a keepalive; trying the next name on this gateway",
+        active.name
+    );
+}
+
+/// Whether the tunnel that just ended died with a name still on trial.
+pub(crate) fn take_stalled() -> bool {
+    STALLED.swap(false, Ordering::Relaxed)
+}
+
+fn save_proven() {
+    let Ok(setting) = setting() else { return };
+    let mut adopted = ADOPTED.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(active) = adopted.as_mut().filter(|active| !active.proven) else {
+        return;
+    };
+    active.proven = true;
+    let name = active.name.clone();
+    log::info!("[+] MASQUE SNI {name} answered a keepalive with traffic back; saving it");
+    let Some(path) = active.profile.clone() else { return };
+    if fs::read_to_string(&path).ok().as_deref() != Some(name.as_str()) {
+        if let Err(e) = persist(&path, &name) {
+            log::warn!("[-] cannot cache MASQUE SNI {name}: {e}");
         }
     }
 }
@@ -189,23 +267,66 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn profile_cache_only_promotes_validated_list_members() {
+    async fn a_name_is_saved_only_after_a_keepalive_with_traffic_back() {
         let _options = crate::tls::hold_options().await;
         let path = std::env::temp_dir().join(format!("sni-{:x}", rand::random::<u64>()));
         crate::settings::set("AETHER_SNI_CACHE", path.to_str().unwrap());
         crate::settings::set("AETHER_MASQUE_SNI", "a.test,b.test,c.test");
         fs::write(&path, "stale.test").unwrap();
+        reset_retries();
         adopt("b.test");
         assert_eq!(current().unwrap(), "a.test");
-        validated("c.test");
+
+        in_use("c.test");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "stale.test");
+        keepalive_answered();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "stale.test");
+
+        returned();
+        keepalive_answered();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "c.test");
         forget();
         assert_eq!(candidates().unwrap(), ["c.test", "a.test", "b.test"]);
-        validated("b.test");
-        crate::settings::set("AETHER_MASQUE_SNI", "a.test");
-        validated("a.test");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "b.test");
+
         fs::remove_file(path).unwrap();
         crate::settings::remove("AETHER_SNI_CACHE");
         forget();
+        reset_retries();
+    }
+
+    #[tokio::test]
+    async fn a_name_that_never_answered_moves_behind_the_others() {
+        let _options = crate::tls::hold_options().await;
+        let path = std::env::temp_dir().join(format!("sni-{:x}", rand::random::<u64>()));
+        crate::settings::set("AETHER_SNI_CACHE", path.to_str().unwrap());
+        crate::settings::set("AETHER_MASQUE_SNI", "a.test,b.test");
+        fs::write(&path, "").unwrap();
+        reset_retries();
+
+        in_use("a.test");
+        keepalive_lost();
+        assert!(take_stalled());
+        assert!(!take_stalled());
+        forget();
+        assert_eq!(candidates().unwrap(), ["b.test", "a.test"]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+
+        fs::remove_file(path).unwrap();
+        crate::settings::remove("AETHER_SNI_CACHE");
+        forget();
+        reset_retries();
+    }
+
+    #[tokio::test]
+    async fn a_single_name_has_no_profile_to_write() {
+        let _options = crate::tls::hold_options().await;
+        crate::settings::set("AETHER_MASQUE_SNI", "grok.com");
+        reset_retries();
+        in_use("grok.com");
+        returned();
+        keepalive_answered();
+        assert_eq!(current().unwrap(), "grok.com");
+        forget();
+        reset_retries();
     }
 }

@@ -18,7 +18,7 @@ class Routes(unittest.TestCase):
         for token in ('names.into_iter().flat_map', 'a.sni == b.sni', 'round.guises =',
                       'candidates.iter().copied()', 'select_best(stream, &st, group).await',
                       'pr.guise += base', 'return Ok(pr)', 'SNI {name} scan failed',
-                      'crate::sni::validated(&self.sni)'):
+                      'crate::sni::in_use(&self.sni)'):
             self.assertTrue(token in p, token)
         self.assertEqual(hunt.count('build_candidates('), 1)
         self.assertEqual(hunt.count('buffer_unordered'), 1)
@@ -30,7 +30,7 @@ class Routes(unittest.TestCase):
             self.assertIn('crate::sni::candidates()', part)
             self.assertIn('for name in names', part)
             self.assertIn(attempt, part)
-            self.assertIn('crate::sni::validated(&name)', part)
+            self.assertIn('crate::sni::in_use(&name)', part)
             self.assertIn('SNI {name}', part)
             self.assertNotIn('buffer_unordered', part)
         self.assertIn('if over.is_none()', quick)
