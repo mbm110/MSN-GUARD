@@ -16,7 +16,7 @@ class Routes(unittest.TestCase):
             self.assertTrue(token in s, token)
         hunt = p.split('pub async fn hunt_best_gateway_avoiding')[1].split('async fn select_best')[0]
         for token in ('names.into_iter().flat_map', 'a.sni == b.sni', 'round.guises =',
-                      'candidates.iter().copied()', 'select_best(stream, &st, group).await',
+                      'candidates.iter().copied()', 'select_best(stream, &st, *group, name, next).await',
                       'pr.guise += base', 'return Ok(pr)', 'SNI {name} scan failed',
                       'crate::sni::in_use(&self.sni)'):
             self.assertTrue(token in p, token)

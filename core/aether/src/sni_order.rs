@@ -88,6 +88,15 @@ mod tests {
     }
 
     #[test]
+    fn a_name_given_twice_is_placed_once() {
+        let names = list(&["grok.com", "site.test", "grok.com"]);
+        assert_eq!(
+            scan_order(&names, &["grok.com"]),
+            list(&["grok.com", "site.test"])
+        );
+    }
+
+    #[test]
     fn the_list_keeps_its_own_spelling() {
         let names = list(&["GROK.COM", "site.test"]);
         assert_eq!(scan_order(&names, OFFICIAL), list(&["GROK.COM", "site.test"]));

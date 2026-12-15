@@ -709,10 +709,15 @@ pub async fn hunt_best_gateway_avoiding(
     // Keep the same gateway sample and opener schedule for each name. Only
     // gateways within one round race; select_best drops the stream on return.
     let mut base = 0;
-    for group in probe.guises.chunk_by(|a, b| a.sni == b.sni) {
+    let names: Vec<&[Guise]> = probe.guises.chunk_by(|a, b| a.sni == b.sni).collect();
+    for (at, group) in names.iter().enumerate() {
         let name = &group[0].sni;
+        // With another name waiting, a name nothing answers for gives up after
+        // the settle window instead of spending the whole budget: the gateway
+        // list is the same for every name, so the pass is not lost.
+        let next = names.get(at + 1).map(|next| next[0].sni.as_str());
         let mut round = probe.clone();
-        round.guises = Arc::from(group);
+        round.guises = Arc::from(*group);
         let stream = futures::stream::iter(candidates.iter().copied().enumerate().map(
             |(index, (ip, port))| {
                 verify_one(
@@ -727,10 +732,10 @@ pub async fn hunt_best_gateway_avoiding(
         ))
         .buffer_unordered(st.concurrency);
 
-        if let Some(mut pr) = select_best(stream, &st, group).await {
+        if let Some(mut pr) = select_best(stream, &st, *group, name, next).await {
             log::info!(
                 "[+] MASQUE SNI {name} scan succeeded; best gateway {}:{} rtt={:?}{}",
-                pr.ip, pr.port, pr.rtt, other_guise(group, &pr)
+                pr.ip, pr.port, pr.rtt, other_guise(*group, &pr)
             );
             pr.guise += base;
             return Ok(pr);
@@ -741,12 +746,25 @@ pub async fn hunt_best_gateway_avoiding(
     Err(AetherError::NoCleanEndpoint)
 }
 
-async fn select_best<S>(stream: S, st: &Strategy, guises: &[Guise]) -> Option<ProbeResult>
+async fn select_best<S>(
+    stream: S,
+    st: &Strategy,
+    guises: &[Guise],
+    name: &str,
+    next: Option<&str>,
+) -> Option<ProbeResult>
 where
     S: futures::Stream<Item = Option<ProbeResult>>,
 {
     tokio::pin!(stream);
-    let deadline = Instant::now() + st.overall_deadline;
+    let start = Instant::now();
+    let deadline = start + st.overall_deadline;
+    let silent_limit = match next {
+        Some(_) if !st.early_exit_first && !st.quiet_after_first.is_zero() => {
+            (start + st.quiet_after_first).min(deadline)
+        }
+        _ => deadline,
+    };
     let mut best: Option<ProbeResult> = None;
     let mut found = 0usize;
     let mut quiet_until: Option<Instant> = None;
@@ -754,11 +772,18 @@ where
     loop {
         let effective = match quiet_until {
             Some(q) => q.min(deadline),
+            None if best.is_none() => silent_limit,
             None => deadline,
         };
         let remaining = effective.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            log_scan_end(best.is_some(), quiet_until.is_some());
+            match (best.is_none(), next) {
+                (true, Some(next_name)) if quiet_until.is_none() => log::warn!(
+                    "[-] no gateway answered {name} within {:?}; trying {next_name} next",
+                    st.quiet_after_first
+                ),
+                _ => log_scan_end(best.is_some(), quiet_until.is_some()),
+            }
             break;
         }
 
