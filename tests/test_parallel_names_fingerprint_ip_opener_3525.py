@@ -226,6 +226,23 @@ class ParallelNamesAndControls(unittest.TestCase):
             'if (opener == "auto" || opener == "stun" || opener == "quic-v2" || opener == "off") {',
             CONFIG)
 
+    def test_the_kotlin_pins_are_the_shipped_list(self):
+        """The unit test in the module keeps its own copy of the list. It drifted
+        once — the name was added here and the pinned size stayed behind — so the
+        pins are checked against the list itself, not against a number."""
+        block = CONFIG.split('val MASQUE_SNI_PRESETS: List<String> = listOf(')[1].split('\n    )')[0]
+        names = re.findall(r'"([^"]+)"', re.sub(r'//[^\n]*', '', block))
+        self.assertEqual(len(names), len(set(names)), 'no name twice')
+        pins = (ROOT / 'app/src/test/java/com/msnguard/vpn/MasqueSniTest.kt').read_text()
+        self.assertIn('assertEquals(%d, CoreConfig.MASQUE_SNI_PRESETS.size)' % len(names), pins)
+        self.assertIn('assertEquals(%d, CoreConfig.MASQUE_SNI_PRESETS.toSet().size)' % len(names), pins)
+        self.assertIn('assertEquals("%s", CoreConfig.MASQUE_SNI_PRESETS.first())' % names[0], pins)
+        self.assertIn('assertEquals("%s", CoreConfig.MASQUE_SNI_PRESETS.last())' % names[-1], pins)
+        for name, index in re.findall(
+                r'assertEquals\("([^"]+)", CoreConfig\.MASQUE_SNI_PRESETS\[(\d+)\]\)', pins):
+            self.assertEqual(names[int(index)], name,
+                             'pin %s at %s, the list has %s' % (name, index, names[int(index)]))
+
     def test_version(self):
         self.assertIn('versionCode = 627', GRADLE)
         self.assertIn('versionName = "3.5.25"', GRADLE)

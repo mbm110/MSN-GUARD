@@ -59,13 +59,16 @@ class MasqueSniValidationTest {
 
     @Test
     fun the_preset_list_is_the_shipped_one_in_order() {
-        assertEquals(37, CoreConfig.MASQUE_SNI_PRESETS.size)
+        assertEquals(38, CoreConfig.MASQUE_SNI_PRESETS.size)
         assertEquals("chatgpt.com", CoreConfig.MASQUE_SNI_PRESETS.first())
         assertEquals(CoreConfig.MASQUE_SNI_DEFAULT, CoreConfig.MASQUE_SNI_PRESETS.first())
+        // The name that connected where the ones above it did not, in its place
+        // right after the name it belongs to.
+        assertEquals("www.chess.com", CoreConfig.MASQUE_SNI_PRESETS[7])
         // Keep the original thirty entries in place.
-        assertEquals("www.cloudflare.com", CoreConfig.MASQUE_SNI_PRESETS[29])
+        assertEquals("www.cloudflare.com", CoreConfig.MASQUE_SNI_PRESETS[30])
         assertEquals("dash.cloudflare.com", CoreConfig.MASQUE_SNI_PRESETS.last())
-        assertEquals(37, CoreConfig.MASQUE_SNI_PRESETS.toSet().size)
+        assertEquals(38, CoreConfig.MASQUE_SNI_PRESETS.toSet().size)
     }
 
     @Test
