@@ -265,8 +265,8 @@ class Version(unittest.TestCase):
     """(ط)"""
 
     def test_version(self):
-        self.assertIn("versionCode = 626", GRADLE)
-        self.assertIn('versionName = "3.5.24"', GRADLE)
+        self.assertIn("versionCode = 627", GRADLE)
+        self.assertIn('versionName = "3.5.25"', GRADLE)
 
 
 if __name__ == "__main__":

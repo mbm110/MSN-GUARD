@@ -251,6 +251,39 @@ object CoreConfig {
     const val WARP_SCANNER_MODE_NORMAL = "normal"
     const val WARP_SCANNER_MODE_PTECH_V4 = "ptech-ipv4"
     const val WARP_SCANNER_MODE_PTECH_V6 = "ptech-ipv6"
+
+    /** Warp Setting → IP version. Empty until the row is used, so an existing
+     *  install keeps sending exactly what it sends today. */
+    const val WARP_IP_VERSION_PREF = "warp_ip_version"
+
+    /** Warp Setting → h3 opener. Empty until the row is used, which is the
+     *  engine's own "auto". */
+    const val WARP_OPENER_PREF = "warp_opener"
+
+    /** The row's pick when it was used; empty otherwise. */
+    fun warpIpVersion(context: Context): String {
+        val raw = context.profiled()
+            .getString(WARP_IP_VERSION_PREF, "")?.trim()?.lowercase().orEmpty()
+        return if (raw == "v4" || raw == "v6" || raw == "both") raw else ""
+    }
+
+    /**
+     * The family `AETHER_IP` carries for this connect.
+     *
+     * Untouched row: the masque carriers keep the v4 pin every build has sent
+     * (their own comment in env() records why), and every other transport keeps
+     * the app-wide scan target. The row's pick overrides both.
+     */
+    fun ipScanFor(context: Context, isMasqueForEnv: Boolean): String =
+        warpIpVersion(context).ifEmpty {
+            if (isMasqueForEnv) {
+                "v4"
+            } else {
+                context.profiled().getString("default_scan", "both")
+                    ?.trim()?.lowercase().orEmpty().ifEmpty { "both" }
+            }
+        }
+
     fun warpScannerMode(context: Context): String {
         val raw = context.profiled().getString(WARP_SCANNER_MODE_PREF, WARP_SCANNER_MODE_DEFAULT)
             ?.trim()?.lowercase().orEmpty()
@@ -305,6 +338,10 @@ object CoreConfig {
         "android.chat.openai.com",
         "tcr9i.chat.openai.com",
         "chess.com",
+        // 3.5.25: the name a Tehran carrier's field report connected on where the
+        // names above it did not. It sits after chatgpt.com in the automatic
+        // scan order in sni_order.rs, which is where a name's priority lives.
+        "www.chess.com",
         "cloudflareinsights.com",
         "grok.com",
         "elsevier.com",
@@ -644,7 +681,7 @@ object CoreConfig {
             put("config_path", java.io.File(context.filesDir, "aether.toml").absolutePath)
             put("listen", if (listenOverride != null) "127.0.0.1:$listenOverride" else "${proxyBindHost(context)}:${sharedSocksPort(context)}")
             put("scan_mode", text("default_scan_mode", "balanced"))
-            put("ip_scan", if (effectiveProtocol == "masque" || effectiveProtocol == MIM_PROTOCOL) "v4" else text("default_scan", "both"))
+            put("ip_scan", ipScanFor(context, effectiveProtocol == "masque" || effectiveProtocol == MIM_PROTOCOL))
             // Warp Setting scanner — mirrored into JSON too so the service log
             // shows which scanner this connect used (no engine read).
             // REVERT: delete this put → JSON no longer mentions it.
@@ -804,7 +841,6 @@ object CoreConfig {
         val foreignExit = effectiveProtocol == "masque" &&
             prefs.getBoolean(FOREIGN_IP_PREF, false) &&
             listenOverride == null && socksProxyForCore.isBlank()
-        out["AETHER_IP"] = if (isMasqueForEnv) "v4" else text("default_scan", "both")
 
         // Obfuscation (aethernoize). off/light/balanced/aggressive/firewall/gfw;
         // the engine defaults wireguard to "firewall" and masque to "balanced".
@@ -922,16 +958,30 @@ object CoreConfig {
             out["AETHER_MASQUE_MTU"] = MtuConfig.get(context, MtuConfig.Method.WOW).toString()
         }
 
-        // TLS fingerprint. The engine applies Chrome's groups/ciphers when this
-        // is "chrome"; a custom list is passed through as-is.
-        text("tls_curve_preset").ifBlank { "chrome" }.let { preset ->
-            when (preset.lowercase()) {
-                "chrome" -> { /* the engine's own default is Chrome */ }
-                else -> {
-                    out["AETHER_TLS_GROUPS"] = preset
-                    out["AETHER_TLS_CIPHERS"] = preset
-                }
-            }
+        // TLS fingerprint. One setting, one source: `tls_curve_preset` is the key
+        // the Warp Setting row writes and the key an older build already stored,
+        // so a saved value keeps its meaning. A mode writes the engine fields its
+        // handshake differs in (tls.rs applies them to every ClientHello: the
+        // MASQUE carrier, the WARP API and the DoH lookups); a custom group list
+        // is passed as groups only, never as a cipher list as well.
+        TlsFingerprint.apply(
+            text(TlsFingerprint.PREF, TlsFingerprint.DEFAULT),
+            out,
+        )
+
+        // The IP family the whole WARP path dials with. The row's pick wins;
+        // untouched, the masque carriers keep their v4 pin and the rest keep the
+        // app-wide scan target, exactly as before.
+        out["AETHER_IP"] = ipScanFor(context, isMasqueForEnv)
+
+        // The h3 opener: what the engine sends before its first QUIC packet, for
+        // networks that cut an unknown UDP flow after a few packets. Only the
+        // QUIC (h3) paths read it — an h2 carrier ignores it, which is why this
+        // row does nothing there. Empty keeps the engine's own choice.
+        val opener = context.profiled()
+            .getString(WARP_OPENER_PREF, "")?.trim()?.lowercase().orEmpty()
+        if (opener == "auto" || opener == "stun" || opener == "quic-v2" || opener == "off") {
+            out["AETHER_OPENER"] = opener
         }
 
         // WireGuard handshake + data-plane verification, the engine's own
@@ -976,8 +1026,12 @@ object CoreConfig {
                 out["AETHER_SCAN_CIDRS_V6"] = PTECH_PREFIXES_V6
                 out["AETHER_WG_PORTS"] = PTECH_WG_PORTS
                 out["AETHER_PTECH_SCAN"] = "1"
-                // WireGuard/WoW only (masque returned above): override Scan Mode.
-                out["AETHER_IP"] = "v6"
+                // WireGuard/WoW only (masque returned above): override Scan Mode
+                // with the ptech v6 pool — unless the Warp Setting row named a
+                // family itself, which outranks the scanner's own choice.
+                if (warpIpVersion(context).isEmpty()) {
+                    out["AETHER_IP"] = "v6"
+                }
             }
         }
 
@@ -1260,7 +1314,12 @@ object CoreConfig {
             // NEXT masque connect dial a closed loopback port before it scanned
             // anything.
             "AETHER_HANDSHAKE_VIA", "AETHER_EXIT_LOC",
-        )
+            // The fingerprint and opener rows: a mode that writes a variable in
+            // one connect must not leave it behind for the next, where a
+            // different mode (or the engine's own default) is what the user
+            // picked. `TlsFingerprint.KEYS` is the same list the modes write.
+            "AETHER_OPENER",
+        ) + TlsFingerprint.KEYS
         for (key in clearIfAbsent) if (key !in map) NativeCore.clearEnv(key)
     }
 

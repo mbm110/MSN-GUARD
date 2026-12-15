@@ -376,7 +376,28 @@ async fn try_connect_ip(cfg: &H2TunnelConfig, fragment: FragmentConfig) -> Resul
     })
 }
 
+/// How long a name's proof can take: the handshake and data check the scan
+/// already allows (`per_probe`), then the keepalive's own due and the window it
+/// has to answer in. Every number is the engine's, none is new.
+pub fn prove_timeout(per_probe: Duration) -> Duration {
+    per_probe + h2_keepalive_interval() + h2_keepalive_timeout()
+}
+
 pub async fn verify_h2(cfg: &H2TunnelConfig, timeout: Duration) -> Result<Duration> {
+    verify_h2_inner(cfg, timeout, false).await
+}
+
+/// The same check, and then the keepalive a name has to survive to be worth
+/// keeping: the tunnel stays up to the keepalive interval's due, the edge answers
+/// that PING inside its own timeout, and a datagram still comes back afterwards.
+///
+/// This is the proof the live tunnel's own keepalive makes (`run`), taken here so
+/// a name can be judged against one gateway without a live tunnel of its own.
+pub async fn prove_h2(cfg: &H2TunnelConfig, timeout: Duration) -> Result<Duration> {
+    verify_h2_inner(cfg, timeout, true).await
+}
+
+async fn verify_h2_inner(cfg: &H2TunnelConfig, timeout: Duration, prove: bool) -> Result<Duration> {
     let start = Instant::now();
     let data_check = masque::data_check_enabled();
 
@@ -384,7 +405,7 @@ pub async fn verify_h2(cfg: &H2TunnelConfig, timeout: Duration) -> Result<Durati
         let ConnectIp {
             response,
             mut send_stream,
-            ping_pong: _,
+            mut ping_pong,
             _driver,
         } = connect_ip(cfg, FragmentConfig::from_env()).await?;
 
@@ -415,7 +436,14 @@ pub async fn verify_h2(cfg: &H2TunnelConfig, timeout: Duration) -> Result<Durati
                                     Ok(Some(Capsule::Datagram(_))) => {
                                         probe_successes += 1;
                                         if probe_successes >= masque::DATA_PROBE_REQUIRED_SUCCESSES {
-                                            return Ok(());
+                                            if !prove {
+                                                return Ok(());
+                                            }
+                                            return survive_a_keepalive(
+                                                cfg, &mut ping_pong, &mut send_stream, &mut recv_body,
+                                                &mut capsules,
+                                            )
+                                            .await;
                                         }
                                         send_capsule(&mut send_stream, data_probe(cfg.local_ipv4)).await?;
                                         resend.reset();
@@ -446,6 +474,61 @@ pub async fn verify_h2(cfg: &H2TunnelConfig, timeout: Duration) -> Result<Durati
         Ok(Ok(())) => Ok(start.elapsed()),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(H2Error::VerifyTimeout.into()),
+    }
+}
+
+/// The keepalive half of a proof: wait out the interval's due, require the PING
+/// to be answered inside the timeout, and then require a datagram to come back.
+async fn survive_a_keepalive(
+    cfg: &H2TunnelConfig,
+    ping_pong: &mut h2::PingPong,
+    send_stream: &mut h2::SendStream<Bytes>,
+    recv_body: &mut h2::RecvStream,
+    capsules: &mut CapsuleParser,
+) -> Result<()> {
+    let period = h2_keepalive_interval();
+    let answer_window = h2_keepalive_timeout();
+    tokio::time::sleep_until(tokio::time::Instant::from_std(Instant::now() + period)).await;
+    ping_pong
+        .send_ping(h2::Ping::opaque())
+        .map_err(|e| AetherError::Masque(format!("h2 keepalive: {e}")))?;
+    let deadline = tokio::time::Instant::from_std(Instant::now() + answer_window);
+    tokio::select! {
+        pong = std::future::poll_fn(|cx| ping_pong.poll_pong(cx)) => {
+            pong.map_err(|e| AetherError::Masque(format!("h2 keepalive: {e}")))?;
+        }
+        _ = tokio::time::sleep_until(deadline) => {
+            return Err(AetherError::Masque("h2 keepalive timeout".into()));
+        }
+    }
+    send_capsule(send_stream, data_probe(cfg.local_ipv4)).await?;
+    loop {
+        tokio::select! {
+            data = futures::future::poll_fn(|cx| recv_body.poll_data(cx)) => {
+                match data {
+                    Some(Ok(chunk)) => {
+                        let _ = recv_body.flow_control().release_capacity(chunk.len());
+                        capsules.push(&chunk);
+                        loop {
+                            match capsules.next_capsule() {
+                                Ok(Some(Capsule::Datagram(_))) => return Ok(()),
+                                Ok(Some(_)) => continue,
+                                Ok(None) => break,
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err(AetherError::Masque(
+                            "h2 stream closed after the keepalive".into(),
+                        ));
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err(AetherError::Masque("no traffic back after the answer".into()));
+            }
+        }
     }
 }
 
@@ -527,8 +610,17 @@ pub async fn run(
     probe_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let keepalive_period = h2_keepalive_interval();
-    let mut keepalive_interval = tokio::time::interval(keepalive_period);
-    keepalive_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // The tick this interval fires on creation is not the keepalive a name has to
+    // answer: a tunnel that answers a PING the instant it comes up can still go
+    // silent a whole period later — the field log's stall landed one keepalive
+    // after ready, not on the first one. The ping that counts is the one due a
+    // full period AFTER the tunnel is up, so the due is stamped when it is, and a
+    // tunnel that was already up before this point is stamped here.
+    let mut keepalive_due: Option<Instant> = if ready_fired {
+        Some(Instant::now() + keepalive_period)
+    } else {
+        None
+    };
     let mut awaiting_pong = false;
     let mut pong_deadline: Option<Instant> = None;
     let keepalive_timeout = h2_keepalive_timeout();
@@ -563,11 +655,12 @@ pub async fn run(
         tokio::select! {
             biased;
 
-            _ = keepalive_interval.tick(), if ready_fired && !awaiting_pong => {
+            _ = sleep_until_deadline(keepalive_due), if ready_fired && !awaiting_pong => {
                 match ping_pong.send_ping(h2::Ping::opaque()) {
                     Ok(()) => {
                         awaiting_pong = true;
                         pong_deadline = Some(Instant::now() + keepalive_timeout);
+                        keepalive_due = Some(Instant::now() + keepalive_period);
                         log::debug!("[h2] keepalive ping sent");
                     }
                     Err(e) => log::debug!("[h2] keepalive ping send failed: {e}"),
@@ -641,6 +734,8 @@ pub async fn run(
                             if validate_successes >= masque::DATA_PROBE_REQUIRED_SUCCESSES {
                                 ready_fired = true;
                                 validate_deadline = None;
+                                // Ready is when the keepalive clock starts.
+                                keepalive_due = Some(Instant::now() + keepalive_period);
                                 if let Some(tx) = ready_tx.take() {
                                     let _ = tx.send(());
                                 }

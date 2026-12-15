@@ -81,7 +81,70 @@ pub fn order(setting: &Setting, adopted: Option<&str>, offset: usize) -> Vec<Str
 struct Adopted {
     profile: Option<PathBuf>,
     name: String,
+    /// The handshake this name proved on (see [`shape`]).
+    shape: String,
     proven: bool,
+}
+
+/// The settings that shape a handshake, in one short value: the family the
+/// tunnel dials, what goes ahead of an HTTP/3 handshake, and every ClientHello
+/// field a fingerprint mode writes. A name is only as good as the handshake it
+/// proved on, so the profile a name is saved in records this value beside it —
+/// change the fingerprint, the family or the opener and the saved name becomes a
+/// name to test again, not a name to trust.
+const SHAPED_BY: &[&str] = &[
+    "AETHER_IP",
+    "AETHER_OPENER",
+    "AETHER_TLS_GROUPS",
+    "AETHER_TLS_KEY_SHARES",
+    "AETHER_DISABLE_GREASE",
+    "AETHER_DISABLE_EXTENSION_PERMUTATION",
+    "AETHER_DISABLE_SESSION_TICKET",
+    "AETHER_TLS_ALPS",
+    "AETHER_TLS_CERT_COMPRESSION",
+];
+
+/// FNV-1a over each setting's name and value: the same settings give the same
+/// value in every process and every build (a `<DefaultHasher>` does not promise
+/// that), and unset and empty are the same handshake.
+fn shape() -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for key in SHAPED_BY {
+        let value = crate::settings::var(key).unwrap_or_default();
+        let bytes = key
+            .as_bytes()
+            .iter()
+            .chain(b"=".iter())
+            .chain(value.as_bytes())
+            .chain(b"\n".iter());
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    format!("{hash:016x}")
+}
+
+/// What a profile file holds: the name on the first line, the handshake it was
+/// proved on the second. An older build wrote the name alone; its second line is
+/// empty, which no [`shape`] ever is, so that name is re-tested rather than
+/// trusted.
+struct Saved {
+    name: String,
+    shape: String,
+}
+
+fn read_saved(path: &Path) -> Option<Saved> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut lines = text.lines();
+    let name = lines.next()?.trim().to_owned();
+    if name.is_empty() {
+        return None;
+    }
+    Some(Saved {
+        name,
+        shape: lines.next().unwrap_or_default().trim().to_owned(),
+    })
 }
 
 static ADOPTED: Mutex<Option<Adopted>> = Mutex::new(None);
@@ -133,13 +196,20 @@ pub(crate) fn defer_failed() {
 pub fn candidates() -> Result<Vec<String>> {
     let setting = setting()?;
     let profile = cache_path(&setting);
+    let now = shape();
     let preferred = ADOPTED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .filter(|known| known.profile == profile)
+        .filter(|known| known.profile == profile && known.shape == now)
         .map(|known| known.name.clone())
-        .or_else(|| profile.as_ref().and_then(|path| fs::read_to_string(path).ok()));
+        .or_else(|| {
+            profile
+                .as_ref()
+                .and_then(|path| read_saved(path))
+                .filter(|saved| saved.shape == now)
+                .map(|saved| saved.name)
+        });
     let mut names = order(&setting, preferred.as_deref().map(str::trim), offset());
     if let Some(path) = profile.as_ref() {
         if let Some(retries) = RETRIES.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
@@ -147,6 +217,30 @@ pub fn candidates() -> Result<Vec<String>> {
         }
     }
     Ok(names)
+}
+
+/// The name this profile saved, while the handshake it proved on is still the
+/// handshake this run sends.
+///
+/// The profile records the name alone only when nothing shaped a handshake; once
+/// a fingerprint mode, an IP family or an opener is in play, the value beside the
+/// name is what decides. A saved name whose handshake no longer matches is still
+/// in [`candidates`] — it is a name to test, not a name to trust.
+pub(crate) fn trusted_cached() -> Option<String> {
+    let setting = setting().ok()?;
+    let path = cache_path(&setting)?;
+    let now = shape();
+    if let Some(known) = ADOPTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|known| known.profile.as_ref() == Some(&path) && known.shape == now)
+    {
+        return Some(known.name.clone());
+    }
+    read_saved(&path)
+        .filter(|saved| saved.shape == now)
+        .map(|saved| saved.name)
 }
 
 pub fn current() -> Result<String> {
@@ -160,15 +254,17 @@ pub fn adopt(name: &str) {
         *ADOPTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Adopted {
             profile: None,
             name: name.to_owned(),
+            shape: shape(),
             proven: true,
         });
     }
 }
 
-fn persist(path: &Path, name: &str) -> io::Result<()> {
+fn persist(path: &Path, name: &str, shape: &str) -> io::Result<()> {
     let tmp = path.with_file_name(format!(".sni-{:x}.tmp", rand::random::<u64>()));
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-    let result = file.write_all(name.as_bytes()).and_then(|_| fs::rename(&tmp, path));
+    let body = format!("{name}\n{shape}\n");
+    let result = file.write_all(body.as_bytes()).and_then(|_| fs::rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(tmp);
     }
@@ -192,6 +288,7 @@ pub(crate) fn in_use(name: &str) {
     *ADOPTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Adopted {
         profile,
         name: name.to_owned(),
+        shape: shape(),
         proven: false,
     });
 }
@@ -241,18 +338,33 @@ pub(crate) fn take_stalled() -> bool {
     STALLED.swap(false, Ordering::Relaxed)
 }
 
+/// A name the engine's own full check on a gateway proved: handshake, traffic
+/// back, and a keepalive that was answered with traffic still coming back. That is
+/// the same evidence the live tunnel's own keepalive would produce, so the name is
+/// saved now instead of waiting for the tunnel to repeat it.
+pub(crate) fn proven_choice(name: &str) {
+    in_use(name);
+    returned();
+    keepalive_answered();
+}
+
 fn save_proven() {
     let Ok(setting) = setting() else { return };
+    let now = shape();
     let mut adopted = ADOPTED.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(active) = adopted.as_mut().filter(|active| !active.proven) else {
+    let Some(active) = adopted
+        .as_mut()
+        .filter(|active| !active.proven && active.shape == now)
+    else {
         return;
     };
     active.proven = true;
     let name = active.name.clone();
     log::info!("[+] MASQUE SNI {name} answered a keepalive with traffic back; saving it");
     let Some(path) = active.profile.clone() else { return };
-    if fs::read_to_string(&path).ok().as_deref() != Some(name.as_str()) {
-        if let Err(e) = persist(&path, &name) {
+    let already = read_saved(&path).is_some_and(|saved| saved.name == name && saved.shape == now);
+    if !already {
+        if let Err(e) = persist(&path, &name, &now) {
             log::warn!("[-] cannot cache MASQUE SNI {name}: {e}");
         }
     }
@@ -284,12 +396,51 @@ mod tests {
 
         returned();
         keepalive_answered();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "c.test");
+        // The name on the first line, the handshake it proved on the second.
+        assert_eq!(
+            fs::read_to_string(&path).unwrap().lines().next(),
+            Some("c.test")
+        );
+        assert_eq!(trusted_cached().as_deref(), Some("c.test"));
         forget();
         assert_eq!(candidates().unwrap(), ["c.test", "a.test", "b.test"]);
 
         fs::remove_file(path).unwrap();
         crate::settings::remove("AETHER_SNI_CACHE");
+        forget();
+        reset_retries();
+    }
+
+    #[tokio::test]
+    async fn a_name_saved_for_one_handshake_is_not_trusted_for_another() {
+        let _options = crate::tls::hold_options().await;
+        let path = std::env::temp_dir().join(format!("sni-{:x}", rand::random::<u64>()));
+        crate::settings::set("AETHER_SNI_CACHE", path.to_str().unwrap());
+        crate::settings::set("AETHER_MASQUE_SNI", "a.test,b.test");
+        crate::settings::remove("AETHER_TLS_GROUPS");
+        reset_retries();
+
+        in_use("b.test");
+        returned();
+        keepalive_answered();
+        assert_eq!(trusted_cached().as_deref(), Some("b.test"));
+
+        // The same name, a handshake it never proved: it has to be tested again.
+        crate::settings::set("AETHER_TLS_GROUPS", "X25519:P-256");
+        forget();
+        assert_eq!(trusted_cached(), None);
+        assert_eq!(candidates().unwrap().len(), 2);
+
+        crate::settings::set("AETHER_TLS_GROUPS", "X25519:P-256");
+        forget();
+        in_use("a.test");
+        returned();
+        keepalive_answered();
+        assert_eq!(trusted_cached().as_deref(), Some("a.test"));
+
+        crate::settings::remove("AETHER_TLS_GROUPS");
+        crate::settings::remove("AETHER_SNI_CACHE");
+        fs::remove_file(path).ok();
         forget();
         reset_retries();
     }

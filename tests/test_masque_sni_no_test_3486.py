@@ -30,6 +30,7 @@ PRESETS = [
     "android.chat.openai.com",
     "tcr9i.chat.openai.com",
     "chess.com",
+    "www.chess.com",
     "cloudflareinsights.com",
     "grok.com",
     "elsevier.com",

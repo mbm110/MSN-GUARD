@@ -13752,6 +13752,247 @@ class MainActivity : Activity() {
         sniBox.addView(masqueSniRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
         sniBox.addView(masqueSniCurrentLine, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         paintMasqueSniRow()
+
+        // ── TLS fingerprint, IP version and h3 opener: the same dropdown the DNS
+        // section uses (a non-focusable field in a weight-1 cell, a chevron in a
+        // 40×46 cell, the whole row opening a picker sheet with OK/Cancel) and the
+        // same rule — nothing is written until OK. Each captions itself and shows
+        // its stored value in the field.
+        fun dropdownRow(
+            caption: String,
+            field: EditText,
+            open: () -> Unit,
+        ): LinearLayout {
+            val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            box.addView(label(Strings.t(caption), 11.5f, MUTED).apply {
+                setPadding(dp(2), 0, 0, dp(4))
+            })
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                addView(field, LinearLayout.LayoutParams(0, dp(46), 1f))
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(R.drawable.ic_chevron_right)
+                    imageTintList = android.content.res.ColorStateList.valueOf(MUTED)
+                    scaleType = ImageView.ScaleType.CENTER
+                }, LinearLayout.LayoutParams(dp(40), dp(46)))
+                setOnClickListener { open() }
+            }
+            field.setOnClickListener { open() }
+            box.addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+            return box
+        }
+
+        /** The picker every DNS-section dropdown opens: radio rows in a scroll
+         *  view, the stored value ticked, and the write on OK only. */
+        fun pickOneOf(
+            title: String,
+            note: String,
+            values: List<String>,
+            current: String,
+            labelOf: (String) -> String,
+            describe: (String) -> String,
+            onOk: (String) -> Unit,
+        ) {
+            var chosen = values.indexOf(current).let { if (it < 0) 0 else it }
+            val radios = ArrayList<android.widget.RadioButton>()
+            val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            fun paint() { radios.forEachIndexed { i, radio -> radio.isChecked = i == chosen } }
+            values.forEachIndexed { index, value ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    setPadding(dp(2), dp(7), dp(2), dp(7))
+                }
+                rippleRow(row)
+                row.addView(android.widget.RadioButton(this).apply {
+                    isClickable = false
+                    isFocusable = false
+                }.also { radios.add(it) })
+                val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                column.addView(label(labelOf(value), 14f, INK, TypefaceStyle.REGULAR))
+                val detail = describe(value)
+                if (detail.isNotBlank()) column.addView(label(detail, 11.5f, MUTED).apply { setPadding(0, dp(2), 0, 0) })
+                row.addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.setOnClickListener {
+                    chosen = index
+                    paint()
+                }
+                rows.addView(row)
+            }
+            paint()
+            val sheet = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(2), dp(20), 0)
+            }
+            if (note.isNotBlank()) {
+                sheet.addView(label(note, 12f, MUTED, TypefaceStyle.REGULAR).apply {
+                    setPadding(0, 0, 0, dp(6))
+                })
+            }
+            sheet.addView(ScrollView(this).apply { addView(rows) }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(320),
+            ))
+            val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(Strings.t(title))
+                .setView(sheet)
+                .setNegativeButton(Strings.t("Cancel"), null)
+                .setPositiveButton(Strings.t("OK"), null)
+                .create()
+            dialog.setOnShowListener {
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    onOk(values[chosen])
+                    dialog.dismiss()
+                }
+                // Nothing was written before OK, so Cancel is only a close.
+                dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                    dialog.dismiss()
+                }
+            }
+            dialog.show()
+            mirrorDialog(dialog)
+        }
+
+        // The labels and notes are the enum's own, so this row and the settings
+        // row that has always edited this preference read the same words from the
+        // same place — one setting, one table.
+        fun fingerprintLabel(value: String): String =
+            TlsCurvePreset.entries.firstOrNull { it.coreName == value }?.label ?: value
+        fun fingerprintNote(value: String): String =
+            TlsCurvePreset.entries.firstOrNull { it.coreName == value }?.description
+                ?: Strings.t("A custom group list, passed as groups only")
+        var fingerprintStored = preferences().getString(
+            TlsFingerprint.PREF, TlsFingerprint.DEFAULT,
+        )?.trim().orEmpty().ifEmpty { TlsFingerprint.DEFAULT }
+        val fingerprintField = settingsField(value = fingerprintLabel(fingerprintStored), hintText = "")
+            .apply {
+                isFocusable = false
+                isFocusableInTouchMode = false
+                isCursorVisible = false
+                isLongClickable = false
+            }
+        sniBox.addView(dropdownRow("TLS fingerprint", fingerprintField) {
+            pickOneOf(
+                title = "TLS fingerprint",
+                note = Strings.t("The shape of every TLS handshake this transport makes. A changed shape re-tests the saved name."),
+                values = if (fingerprintStored in TlsFingerprint.MODES) {
+                    TlsFingerprint.MODES
+                } else {
+                    // A custom group list an older build stored stays on the list
+                    // and stays selected: it is the user's value, not ours to drop.
+                    TlsFingerprint.MODES + fingerprintStored
+                },
+                current = fingerprintStored,
+                labelOf = { fingerprintLabel(it) },
+                describe = { fingerprintNote(it) },
+            ) { picked ->
+                val before = fingerprintStored
+                preferences().edit().putString(TlsFingerprint.PREF, picked).commit()
+                fingerprintStored = picked
+                fingerprintField.setText(fingerprintLabel(picked))
+                ConnectionLog.record("Warp Setting: TLS fingerprint \u2192 $picked")
+                if (before != picked) {
+                    // A name proved under one handshake is not proof under another
+                    // (the user's rule): drop the saved name so the next connect
+                    // tests names again instead of trusting it.
+                    val cache = java.io.File(
+                        noBackupFilesDir, "sni-" + Profiles.active(this@MainActivity),
+                    )
+                    if (cache.exists() && cache.delete()) {
+                        ConnectionLog.record("Warp Setting: saved name cleared for the new fingerprint")
+                    }
+                }
+            }
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(12) })
+
+        fun ipLabel(value: String): String = when (value) {
+            "v6" -> Strings.t("IPv6")
+            "both" -> Strings.t("Both")
+            else -> Strings.t("IPv4")
+        }
+        var ipStored = CoreConfig.warpIpVersion(this)
+        // Untouched row: the field shows what THIS rail sends today, so the first
+        // look is the truth and picking that same value changes nothing.
+        fun ipShown(): String = ipStored.ifEmpty {
+            CoreConfig.ipScanFor(this@MainActivity, railSelected == "masque" || railSelected == "mim")
+        }
+        val ipField = settingsField(value = ipLabel(ipShown()), hintText = "").apply {
+            isFocusable = false
+            isFocusableInTouchMode = false
+            isCursorVisible = false
+            isLongClickable = false
+        }
+        sniBox.addView(dropdownRow("IP version", ipField) {
+            pickOneOf(
+                title = "IP version",
+                note = Strings.t("Which family the gateway scan and every dial use. Both falls back to IPv4 on a network without IPv6."),
+                values = listOf("v4", "v6", "both"),
+                current = ipShown(),
+                labelOf = { ipLabel(it) },
+                describe = {
+                    when (it) {
+                        "v4" -> Strings.t("IPv4 endpoints only")
+                        "v6" -> Strings.t("IPv6 endpoints only")
+                        else -> Strings.t("IPv4 and IPv6 endpoints")
+                    }
+                },
+            ) { picked ->
+                preferences().edit().putString(CoreConfig.WARP_IP_VERSION_PREF, picked).commit()
+                ipStored = picked
+                ipField.setText(ipLabel(picked))
+                ConnectionLog.record("Warp Setting: IP version \u2192 $picked")
+            }
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(12) })
+
+        fun openerLabel(value: String): String = when (value) {
+            "stun" -> Strings.t("STUN")
+            "quic-v2" -> Strings.t("QUIC v2")
+            "off" -> Strings.t("Off")
+            else -> Strings.t("Auto")
+        }
+        var openerStored = preferences().getString(CoreConfig.WARP_OPENER_PREF, "")
+            ?.trim()?.lowercase().orEmpty()
+        val openerField = settingsField(value = openerLabel(openerStored), hintText = "").apply {
+            isFocusable = false
+            isFocusableInTouchMode = false
+            isCursorVisible = false
+            isLongClickable = false
+        }
+        sniBox.addView(dropdownRow("Opener (h3)", openerField) {
+            pickOneOf(
+                title = "Opener (h3)",
+                note = Strings.t("What is sent before the first h3 packet. Only the QUIC path reads it; HTTP/2 carriers ignore it."),
+                values = listOf("auto", "stun", "quic-v2", "off"),
+                current = openerStored.ifEmpty { "auto" },
+                labelOf = { openerLabel(it) },
+                describe = {
+                    when (it) {
+                        "auto" -> Strings.t("The engine's own choice")
+                        "stun" -> Strings.t("A STUN connectivity check first")
+                        "quic-v2" -> Strings.t("A QUIC v2 packet first")
+                        else -> Strings.t("Nothing first")
+                    }
+                },
+            ) { picked ->
+                preferences().edit().putString(CoreConfig.WARP_OPENER_PREF, picked).commit()
+                openerStored = picked
+                openerField.setText(openerLabel(picked))
+                ConnectionLog.record("Warp Setting: h3 opener \u2192 $picked")
+            }
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(12) })
+
         content.addView(sniBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
         masqueSniBox = sniBox
         sniBox.visibility = View.VISIBLE
@@ -17154,7 +17395,12 @@ class MainActivity : Activity() {
     }
 
     private enum class TlsCurvePreset(val enLabel: String, val coreName: String, val enDescription: String) {
+        DEFAULT("Default", "default", "The engine's own handshake, unchanged"),
         CHROME("Chrome", "chrome", "Chrome TLS curve ordering"),
+        FIREFOX("Firefox", "firefox", "X25519 first, no GREASE, one extension order, zlib certificates"),
+        SAFARI("Safari", "safari", "X25519 first, no GREASE, no session ticket, brotli certificates"),
+        ANDROID("Android", "android", "P-256 first, ALPS on the older codepoint"),
+        RANDOM("Random", "random", "One of the three above, drawn once per connect"),
         COMPATIBILITY("Compatibility", "compatibility", "P-256 and X25519 only");
 
         val label: String get() = Strings.t(enLabel)

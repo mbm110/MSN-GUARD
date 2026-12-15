@@ -5,8 +5,10 @@
 //! decides how long a first connect takes, so it has to be provable.
 
 /// Names that have carried a tunnel on today's carriers go before the rest of
-/// a longer list, in this order.
-pub(crate) const KNOWN_GOOD: &[&str] = &["grok.com", "chatgpt.com"];
+/// a longer list, in this order. `www.chess.com` closes it: a field report from a
+/// Tehran carrier had it carry the tunnel where the names above it did not, so it
+/// is tried after them and before the list's own order.
+pub(crate) const KNOWN_GOOD: &[&str] = &["grok.com", "chatgpt.com", "www.chess.com"];
 
 /// `names` reordered for scanning: the engine's own pool first, then
 /// [`KNOWN_GOOD`], then everything else in the order it was given.
@@ -54,11 +56,11 @@ mod tests {
     }
 
     #[test]
-    fn the_known_good_pair_keeps_its_own_order() {
-        let names = list(&["chatgpt.com", "site.test", "grok.com"]);
+    fn the_known_good_names_keep_their_own_order() {
+        let names = list(&["www.chess.com", "chatgpt.com", "site.test", "grok.com"]);
         assert_eq!(
             scan_order(&names, OFFICIAL),
-            list(&["grok.com", "chatgpt.com", "site.test"])
+            list(&["grok.com", "chatgpt.com", "www.chess.com", "site.test"])
         );
     }
 

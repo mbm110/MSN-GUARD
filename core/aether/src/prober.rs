@@ -738,6 +738,57 @@ pub async fn hunt_best_gateway_avoiding(
                 pr.ip, pr.port, pr.rtt, other_guise(*group, &pr)
             );
             pr.guise += base;
+            // The gateway is found once, and it stays: the names then race on it,
+            // so a name that handshakes but stops answering a keepalive cannot hold
+            // the tunnel while the search starts over from scratch. The winner is
+            // the highest-priority name that proved itself, and it is saved here —
+            // the proof is the full check, not a handshake.
+            if crate::masque_h2::enabled() && crate::masque::data_check_enabled() {
+                // The name the profile saved comes first, alone: it proved this
+                // same handshake on a gateway already, so asking it once is one
+                // tunnel instead of a race. Nothing above it is left untested, so
+                // the priority rule still holds; only a name that fails hands the
+                // round to the rest of the list, in parallel.
+                if let Some(name) = crate::sni::trusted_cached() {
+                    if let Some(at) = name_index(probe, &name) {
+                        let cfg = h2_config(probe, pr.ip, pr.port, at);
+                        let budget = crate::masque_h2::prove_timeout(st.per_probe_timeout);
+                        if let Ok(rtt) = crate::masque_h2::prove_h2(&cfg, budget).await {
+                            pr.guise = at;
+                            pr.rtt = rtt;
+                            log::info!(
+                                "[+] saved MASQUE SNI {name} proved again on {}:{} and stays",
+                                pr.ip,
+                                pr.port
+                            );
+                            return Ok(pr);
+                        }
+                        log::warn!(
+                            "[-] saved MASQUE SNI {name} did not prove on {}:{}; testing the rest",
+                            pr.ip,
+                            pr.port
+                        );
+                    }
+                }
+                match race_names(probe, pr.ip, pr.port, &st).await {
+                    Some((guise, rtt)) => {
+                        let proved = probe.guises[guise].sni.clone();
+                        pr.guise = guise;
+                        pr.rtt = rtt;
+                        crate::sni::proven_choice(&proved);
+                        log::info!(
+                            "[+] MASQUE SNI {proved} proved on {}:{} (keepalive answered, traffic back) and is saved",
+                            pr.ip,
+                            pr.port
+                        );
+                    }
+                    None => log::warn!(
+                        "[-] no name proved a keepalive on {}:{}; keeping the one that answered",
+                        pr.ip,
+                        pr.port
+                    ),
+                }
+            }
             return Ok(pr);
         }
         log::warn!("[-] MASQUE SNI {name} scan failed");
@@ -868,6 +919,97 @@ fn leave_out(candidates: Vec<(IpAddr, u16)>, avoid: &HashSet<IpAddr>) -> Vec<(Ip
         .collect()
 }
 
+/// The H2 tunnel config for one name on one gateway, shared by the scan probe and
+/// the name race so both dial exactly the same way.
+fn h2_config(
+    probe: &MasqueProbe,
+    ip: IpAddr,
+    port: u16,
+    guise: usize,
+) -> crate::masque_h2::H2TunnelConfig {
+    crate::masque_h2::H2TunnelConfig {
+        peer: SocketAddr::new(ip, port),
+        sni: probe.guises[guise].sni.clone(),
+        authority: probe.authority.clone(),
+        path: probe.path.clone(),
+        cert_pem: probe.cert_pem.to_vec(),
+        key_pem: probe.key_pem.to_vec(),
+        local_ipv4: probe.local_ipv4,
+        quiet: true,
+        pin_endpoint: true,
+        expected_pins: crate::consts::MASQUE_PINS,
+        ech_config_list: probe.ech_config_list.as_ref().map(|a| a.to_vec()),
+    }
+}
+
+/// The index of `name`'s first guise, the one its group starts at.
+fn name_index(probe: &MasqueProbe, name: &str) -> Option<usize> {
+    probe.guises.iter().position(|guise| guise.sni == name)
+}
+
+/// The names raced against one gateway, in the order they are owed.
+///
+/// Each name is a full tunnel of its own in the scan's own prober — handshake,
+/// connect-ip, traffic back, and then the keepalive a name has to survive — all at
+/// once on the SAME gateway, so a name failing never restarts the gateway search.
+/// The batch size is the scan's own concurrency (`st.concurrency`, 16 in balanced):
+/// the same number of full handshakes the gateway scan already keeps in flight, so
+/// nothing here asks the engine for more than it does today.
+///
+/// A batch is judged whole before the next one opens, so the winner is the highest
+/// name in priority order that passed — never the fastest one — and a lower name is
+/// never announced while a higher one is still untested.
+async fn race_names(
+    probe: &MasqueProbe,
+    ip: IpAddr,
+    port: u16,
+    st: &Strategy,
+) -> Option<(usize, Duration)> {
+    let groups: Vec<&[Guise]> = probe.guises.chunk_by(|a, b| a.sni == b.sni).collect();
+    if groups.len() < 2 {
+        return None;
+    }
+    let batch = st.concurrency.max(1);
+    let budget = crate::masque_h2::prove_timeout(st.per_probe_timeout);
+    log::info!(
+        "[*] testing {} names on {}:{} in batches of {}, {:?} each (keepalive included)",
+        groups.len(),
+        ip,
+        port,
+        batch,
+        budget
+    );
+    let mut base = 0usize;
+    for chunk in groups.chunks(batch) {
+        let runs = chunk.iter().enumerate().map(|(at, group)| {
+            let mut round = probe.clone();
+            round.guises = Arc::from(*group);
+            let index = base + at;
+            let sni = group[0].sni.clone();
+            async move {
+                let cfg = h2_config(&round, ip, port, 0);
+                match crate::masque_h2::prove_h2(&cfg, budget).await {
+                    Ok(rtt) => {
+                        log::info!("[+] name {sni} proved on {ip}:{port} rtt={rtt:?}");
+                        Some((index, rtt))
+                    }
+                    Err(e) => {
+                        log::info!("[-] name {sni} did not prove on {ip}:{port}: {e}");
+                        None
+                    }
+                }
+            }
+        });
+        // In order, so the first passer of the batch is the highest-priority one.
+        let results = futures::future::join_all(runs).await;
+        if let Some(found) = results.into_iter().flatten().next() {
+            return Some(found);
+        }
+        base += chunk.len();
+    }
+    None
+}
+
 async fn verify_one(
     probe: &MasqueProbe,
     ip: IpAddr,
@@ -914,19 +1056,7 @@ async fn verify_one(
     }
 
     if crate::masque_h2::enabled() {
-        let cfg = crate::masque_h2::H2TunnelConfig {
-            peer: SocketAddr::new(ip, port),
-            sni,
-            authority: probe.authority.clone(),
-            path: probe.path.clone(),
-            cert_pem: probe.cert_pem.to_vec(),
-            key_pem: probe.key_pem.to_vec(),
-            local_ipv4: probe.local_ipv4,
-            quiet: true,
-            pin_endpoint: true,
-            expected_pins: crate::consts::MASQUE_PINS,
-            ech_config_list: probe.ech_config_list.as_ref().map(|a| a.to_vec()),
-        };
+        let cfg = h2_config(probe, ip, port, guise);
         return match crate::masque_h2::verify_h2(&cfg, timeout).await {
             Ok(rtt) => Some(answered(rtt)),
             Err(e) => {

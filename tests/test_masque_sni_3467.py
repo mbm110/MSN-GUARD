@@ -62,6 +62,7 @@ PRESETS = [
     "android.chat.openai.com",
     "tcr9i.chat.openai.com",
     "chess.com",
+    "www.chess.com",
     "cloudflareinsights.com",
     "grok.com",
     "elsevier.com",
@@ -154,17 +155,18 @@ class Item1StoredName(unittest.TestCase):
         self.assertTrue('const val MASQUE_SNI_PREF = "masque_sni"' in CORE, "")
         self.assertTrue('const val MASQUE_SNI_DEFAULT = "chatgpt.com"' in CORE, "")
 
-    def test_the_preset_list_is_exactly_his_37_in_his_order(self):
+    def test_the_preset_list_is_exactly_his_38_in_his_order(self):
         listed = re.findall(r'^\s+"([^"]+)",\s*$', PRESET_BLOCK, re.M)
         self.assertEqual(PRESETS, listed)
-        self.assertEqual(37, len(listed))
+        self.assertEqual(38, len(listed))
         self.assertEqual(len(listed), len(set(listed)), "a duplicate crept back in")
 
     def test_the_blocked_name_is_still_thirtieth(self):
-        # 3.4.68: a block is a property of the moment, not of the name. It is the
-        # thirtieth entry, after yahoo.com, and the default stays chatgpt.com.
+        # 3.4.68: a block is a property of the moment, not of the name. www.chess.com
+        # (3.5.25) sits inside the chatgpt family above it, so the blocked name moved
+        # one place down but is still the same entry, and the default is unchanged.
         listed = re.findall(r'^\s+"([^"]+)",\s*$', PRESET_BLOCK, re.M)
-        self.assertEqual("www.cloudflare.com", listed[29])
+        self.assertEqual("www.cloudflare.com", listed[30])
         self.assertEqual("chatgpt.com", listed[0])
         self.assertEqual("chatgpt.com", CoreConfig_default(CORE))
 
@@ -440,8 +442,8 @@ class Strings(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 626" in GRADLE, "")
-        self.assertTrue('versionName = "3.5.24"' in GRADLE, "")
+        self.assertTrue("versionCode = 627" in GRADLE, "")
+        self.assertTrue('versionName = "3.5.25"' in GRADLE, "")
 
 
 if __name__ == "__main__":

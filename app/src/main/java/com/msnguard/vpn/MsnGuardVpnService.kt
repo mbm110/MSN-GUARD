@@ -6186,6 +6186,11 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
      * there is no longer a `vpnMode` parameter to branch on.
      */
     private fun startTunnel(config: String) {
+        // One fingerprint per connect round: a random mode is drawn here and every
+        // handshake of this round — the gateway scan, the name tests and the live
+        // tunnel — uses that one shape, so a name is never proven under one
+        // ClientHello and then carried by another.
+        TlsFingerprint.beginRound()
         // Satisfy the startForeground contract BEFORE any early return: a tile
         // tap on an already-live (Foxy-invisible) session used to reach this
         // guard and bounce without ever calling startForeground for the

@@ -32,7 +32,9 @@ class RussianStringsContract(unittest.TestCase):
         # line and the four preset subtitles had never been in the catalog, so
         # the picker was English-only in every language.
         # 1170 since 3.5.13: the MASQUE card's third state and its two captions.
-        self.assertEqual(len(keys), 1170)
+        # 1191 since 3.5.25: the TLS fingerprint, IP version and opener rows, the
+        # notes under them, and the mode names those rows choose between.
+        self.assertEqual(len(keys), 1191)
 
     def test_placeholders_and_russian_copy(self):
         for key, value in RUSSIAN_ROWS:

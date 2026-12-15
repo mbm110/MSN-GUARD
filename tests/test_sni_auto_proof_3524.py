@@ -60,7 +60,7 @@ class AutoProof(unittest.TestCase):
         self.assertIn('pub(crate) fn scan_order(names: &[String], official: &[&str]) -> Vec<String>', order_mod)
         self.assertIn('official.iter().copied().chain(KNOWN_GOOD.iter().copied())', order_mod)
         self.assertEqual(order_mod.count('for name in names {'), 2, 'both passes walk every name')
-        self.assertEqual(known_good(), ['grok.com', 'chatgpt.com'])
+        self.assertEqual(known_good(), ['grok.com', 'chatgpt.com', 'www.chess.com'])
         self.assertIn('Setting::Names(names) if names.len() > 1 => '
                       'crate::sni_order::scan_order(names, POOL),', sni)
 
@@ -74,7 +74,7 @@ class AutoProof(unittest.TestCase):
         self.assertIn('proof.answered()', answered)
         self.assertIn('save_proven();', answered)
         save = sni.split('fn save_proven()')[1].split('pub(crate) fn forget')[0]
-        self.assertIn('persist(&path, &name)', save)
+        self.assertIn('persist(&path, &name, &now)', save)
         lost = sni.split('pub(crate) fn keepalive_lost')[1].split('/// Whether the tunnel')[0]
         for token in ('proof.stalled()', 'STALLED.store(true', '.defer(&path, active.name.clone())'):
             self.assertIn(token, lost)
@@ -108,18 +108,20 @@ class AutoProof(unittest.TestCase):
     def test_contract(self):
         self.contract(FILES)
 
-    def test_the_thirty_seven_keep_every_name_and_lead_with_the_pool(self):
+    def test_the_thirty_eight_keep_every_name_and_lead_with_the_pool(self):
         names = presets()
         official = pool()
-        self.assertEqual(len(names), 37, names)
+        good = known_good()
+        self.assertEqual(len(names), 38, names)
         self.assertEqual(len(official), 8, official)
-        ordered = scan_order(names, official, known_good())
+        self.assertEqual(good, ['grok.com', 'chatgpt.com', 'www.chess.com'])
+        ordered = scan_order(names, official, good)
         self.assertEqual(len(ordered), len(names))
         self.assertEqual(sorted(ordered), sorted(names))
         self.assertEqual(ordered[:8], official)
-        self.assertEqual(ordered[8:10], ['grok.com', 'chatgpt.com'])
-        rest = [name for name in names if name not in official and name not in ('grok.com', 'chatgpt.com')]
-        self.assertEqual(ordered[10:], rest)
+        self.assertEqual(ordered[8:8 + len(good)], good)
+        rest = [name for name in names if name not in official and name not in good]
+        self.assertEqual(ordered[8 + len(good):], rest)
         self.assertEqual(len(set(ordered)), len(ordered))
 
     def test_a_name_already_ahead_is_not_repeated(self):

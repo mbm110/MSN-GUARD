@@ -316,7 +316,12 @@ class MsnGuardTileService : TileService() {
         }
 
         enum class TlsCurvePreset(val enLabel: String, val coreName: String, val enDescription: String) {
+            DEFAULT("Default", "default", "The engine's own handshake, unchanged"),
             CHROME("Chrome", "chrome", "Chrome TLS curve ordering"),
+            FIREFOX("Firefox", "firefox", "X25519 first, no GREASE, one extension order, zlib certificates"),
+            SAFARI("Safari", "safari", "X25519 first, no GREASE, no session ticket, brotli certificates"),
+            ANDROID("Android", "android", "P-256 first, ALPS on the older codepoint"),
+            RANDOM("Random", "random", "One of the three above, drawn once per connect"),
             COMPATIBILITY("Compatibility", "compatibility", "P-256 and X25519 only");
 
             val label: String get() = Strings.t(enLabel)

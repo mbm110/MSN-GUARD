@@ -101,9 +101,11 @@ class ThreeStates(unittest.TestCase):
 
 class EngineEnv(unittest.TestCase):
     def test_h3_is_forced_only_for_foreign_ip(self):
-        block = CONFIG[CONFIG.index("if (isMasqueForEnv) {"):]
-        block = block[:block.index("\n        }", block.index("if (isMasqueForEnv) {"))]
-        self.assertIn('out["AETHER_MASQUE_HTTP2"] = if (foreignExit) "0" else "1"', block)
+        # One line decides the switch, and it is the only one: `ipScanFor` and the
+        # SNI block branch on the same flag, so a second copy here would be silent.
+        line = 'out["AETHER_MASQUE_HTTP2"] = if (foreignExit) "0" else "1"'
+        self.assertEqual(CONFIG.count(line), 1, "one place decides the h2 switch")
+        self.assertIn('val foreignExit', CONFIG)
 
     def test_foreign_ip_is_plain_masque_only(self):
         self.assertIn(
@@ -294,8 +296,8 @@ class NothingElseMoved(unittest.TestCase):
         )
 
     def test_the_version_is_3_5_11(self):
-        self.assertIn("versionCode = 626", GRADLE)
-        self.assertIn('versionName = "3.5.24"', GRADLE)
+        self.assertIn("versionCode = 627", GRADLE)
+        self.assertIn('versionName = "3.5.25"', GRADLE)
 
 
 if __name__ == "__main__":
