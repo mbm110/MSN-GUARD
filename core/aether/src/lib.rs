@@ -32,6 +32,7 @@ mod relay;
 pub mod routing;
 pub mod settings;
 pub mod sni;
+mod sni_retry;
 pub mod sniff;
 pub mod socks;
 pub mod stats;
@@ -75,6 +76,7 @@ pub async fn run() -> Result<()> {
 pub async fn run_with(args: Vec<String>) -> Result<()> {
     let _settings = crate::settings::fresh();
     sni::forget();
+    sni::reset_retries();
     opener::forget();
     handoff::forget();
     if cli::parse_args(args)? == cli::Parsed::Done {

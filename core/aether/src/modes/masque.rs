@@ -407,6 +407,9 @@ pub(crate) async fn run_masque(
             }
         };
         strikes.ended(started.elapsed());
+        if ended.is_err() && !matches!(ended, Err(AetherError::ExitLocation(_))) {
+            crate::sni::defer_failed();
+        }
         if forced.is_some() {
             reconsider_opener(&ended, started.elapsed());
         }

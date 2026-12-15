@@ -98,6 +98,22 @@ fn cache_path(setting: &Setting) -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
+static RETRIES: Mutex<Option<crate::sni_retry::RetryOrder>> = Mutex::new(None);
+
+pub(crate) fn reset_retries() {
+    *RETRIES.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+pub(crate) fn defer_failed() {
+    let Some(path) = setting().ok().as_ref().and_then(cache_path) else { return };
+    let adopted = ADOPTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(active) = adopted.as_ref().filter(|a| a.profile.as_ref() == Some(&path)) {
+        RETRIES.lock().unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(Default::default).defer(&path, active.name.clone());
+        log::info!("[*] MASQUE SNI {} deferred after tunnel failure", active.name);
+    }
+}
+
 pub fn candidates() -> Result<Vec<String>> {
     let setting = setting()?;
     let profile = cache_path(&setting);
@@ -108,7 +124,13 @@ pub fn candidates() -> Result<Vec<String>> {
         .filter(|known| known.profile == profile)
         .map(|known| known.name.clone())
         .or_else(|| profile.as_ref().and_then(|path| fs::read_to_string(path).ok()));
-    Ok(order(&setting, preferred.as_deref().map(str::trim), offset()))
+    let mut names = order(&setting, preferred.as_deref().map(str::trim), offset());
+    if let Some(path) = profile.as_ref() {
+        if let Some(retries) = RETRIES.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            retries.prioritize(path, &mut names);
+        }
+    }
+    Ok(names)
 }
 
 pub fn current() -> Result<String> {

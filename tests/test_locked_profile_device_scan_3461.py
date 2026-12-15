@@ -279,8 +279,8 @@ class Item5FastBoot(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 624", GRADLE)
-        self.assertIn('versionName = "3.5.22"', GRADLE)
+        self.assertIn("versionCode = 625", GRADLE)
+        self.assertIn('versionName = "3.5.23"', GRADLE)
 
 
 if __name__ == "__main__":

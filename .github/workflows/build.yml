@@ -53,6 +53,20 @@ jobs:
           cargo install cargo-ndk
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
+      - name: Verify automatic retry order
+        run: |
+          set -eu
+          src=core/aether/src/sni_retry.rs
+          rustc --edition=2021 --test "$src" -o "$RUNNER_TEMP/retry"
+          "$RUNNER_TEMP/retry"
+          for change in 's/self.profile == path/true/' 's/self.failed.retain.*;//' 's/names.sort_by_key.*;/names.reverse();/'; do
+            sed "$change" "$src" > "$RUNNER_TEMP/mutant.rs"
+            rustc --edition=2021 --test "$RUNNER_TEMP/mutant.rs" -o "$RUNNER_TEMP/mutant"
+            if "$RUNNER_TEMP/mutant" > "$RUNNER_TEMP/verdict"; then exit 1; fi
+            grep -q 'test result: FAILED' "$RUNNER_TEMP/verdict"
+            echo 'Retry mutation rejected'
+          done
+
       - name: Check reported foreign exit policy
         run: python3 tests/check_foreign_exit.py
 
