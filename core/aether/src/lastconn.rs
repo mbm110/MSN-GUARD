@@ -22,6 +22,25 @@ pub struct LastConnection {
     pub sni: String,
     #[serde(default)]
     pub opener: String,
+    /// The address family the gateway above was PROVED on: "ipv4" or "ipv6".
+    ///
+    /// Written together with the peer, so a gateway that was found and proved on
+    /// one family can never answer a scan that asked for the other one. An older
+    /// file has no such line; its ring is then taken at face value, exactly as it
+    /// was before this field existed.
+    #[serde(default)]
+    pub ip: String,
+}
+
+/// The family label of `addr`, in the same words `IpScan::label` uses, so the
+/// saved family and the requested family are compared without a translation
+/// table: "ipv4" or "ipv6".
+pub fn family_label(addr: &SocketAddr) -> &'static str {
+    if addr.is_ipv6() {
+        "ipv6"
+    } else {
+        "ipv4"
+    }
 }
 
 pub fn load(path: &str) -> Option<LastConnection> {
@@ -63,6 +82,13 @@ pub fn save_masque(path: &str, peer: &str, profile: &str, carrier: &str, sni: &s
         recent,
         sni: sni.to_string(),
         opener: opener.to_string(),
+        // The family is read off the address itself, never from a setting: this
+        // is the family the gateway was actually proved on, and the only thing a
+        // later run may trust.
+        ip: peer
+            .parse::<SocketAddr>()
+            .map(|addr| family_label(&addr).to_string())
+            .unwrap_or_default(),
     };
 
     match toml::to_string_pretty(&conn) {
@@ -75,7 +101,14 @@ pub fn save_masque(path: &str, peer: &str, profile: &str, carrier: &str, sni: &s
     }
 }
 
-pub fn usable_peers(cached: &LastConnection, carrier: &str) -> Vec<SocketAddr> {
+/// The gateways of `cached` a run that asks for `want` may try, newest first.
+///
+/// `want` is the family label the engine was told to scan with — the words of
+/// `IpScan::label` ("ipv4", "ipv6", "dual-stack"). A gateway proved on the other
+/// family is not a candidate: the saved gateway has to follow the same choice the
+/// scan and the live connection follow, or picking IPv6 would still connect to
+/// the IPv4 edge the previous run remembered.
+pub fn usable_peers(cached: &LastConnection, carrier: &str, want: &str) -> Vec<SocketAddr> {
     if !cached.carrier.is_empty() && cached.carrier != carrier {
         log::debug!(
             "[lastconn] ignoring gateways saved for {} while running {carrier}",
@@ -84,10 +117,36 @@ pub fn usable_peers(cached: &LastConnection, carrier: &str) -> Vec<SocketAddr> {
         return Vec::new();
     }
 
+    let wanted: Option<bool> = match want {
+        "ipv4" => Some(false),
+        "ipv6" => Some(true),
+        _ => None,
+    };
+
+    // The saved gateway's own family, checked before the ring is walked: one
+    // line in the log that says why the remembered edge is being left alone.
+    if let (Some(v6), false) = (wanted, cached.ip.is_empty()) {
+        let saved_is_v6 = cached.ip.eq_ignore_ascii_case("ipv6");
+        if saved_is_v6 != v6 {
+            log::info!(
+                "[lastconn] the saved gateway {} was proved on {} while this run asks for {}; not reusing it",
+                cached.peer,
+                cached.ip,
+                want
+            );
+            return Vec::new();
+        }
+    }
+
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for raw in std::iter::once(&cached.peer).chain(cached.recent.iter()) {
         if let Ok(addr) = raw.parse::<SocketAddr>() {
+            // A ring carried over from an older build can hold both families:
+            // the per-peer check keeps the choice true even then.
+            if wanted.is_some_and(|v6| addr.is_ipv6() != v6) {
+                continue;
+            }
             if seen.insert(addr) {
                 out.push(addr);
             }
@@ -144,10 +203,60 @@ mod tests {
         assert_eq!(loaded.peer, "1.1.1.1:443");
         assert!(loaded.recent.is_empty());
         assert!(loaded.carrier.is_empty());
+        // An older file has no family line: its ring is taken at face value, so
+        // a build that upgrades over it does not lose its remembered gateway.
+        assert!(loaded.ip.is_empty());
         assert_eq!(
-            usable_peers(&loaded, CARRIER_MASQUE_H2),
+            usable_peers(&loaded, CARRIER_MASQUE_H2, "dual-stack"),
             vec!["1.1.1.1:443".parse::<SocketAddr>().expect("an address")]
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_gateway_is_saved_with_the_family_it_was_proved_on() {
+        let path = scratch("family");
+        save_masque(
+            &path,
+            "1.1.1.1:443",
+            "gfw",
+            CARRIER_MASQUE_H2,
+            "chatgpt.com",
+            "auto",
+        );
+        assert_eq!(load(&path).expect("written").ip, "ipv4");
+        save_masque(
+            &path,
+            "[2606:4700:103::1]:443",
+            "gfw",
+            CARRIER_MASQUE_H2,
+            "chatgpt.com",
+            "auto",
+        );
+        assert_eq!(load(&path).expect("written").ip, "ipv6");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_v6_run_never_reuses_a_gateway_proved_on_v4() {
+        let path = scratch("cross-family");
+        save_masque(
+            &path,
+            "1.1.1.1:443",
+            "gfw",
+            CARRIER_MASQUE_H2,
+            "chatgpt.com",
+            "auto",
+        );
+        let cached = load(&path).expect("written");
+        assert!(
+            usable_peers(&cached, CARRIER_MASQUE_H2, "ipv6").is_empty(),
+            "an IPv4 gateway may never answer an IPv6 run"
+        );
+        assert_eq!(usable_peers(&cached, CARRIER_MASQUE_H2, "ipv4").len(), 1);
+        // Both keeps the ring: the winner's own family is recorded when it is
+        // saved, so the next run can fall back on it honestly.
+        assert_eq!(usable_peers(&cached, CARRIER_MASQUE_H2, "dual-stack").len(), 1);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -160,9 +269,10 @@ mod tests {
             recent: vec!["1.1.1.1:1701".to_string()],
             sni: String::new(),
             opener: String::new(),
+            ip: "ipv4".to_string(),
         };
-        assert!(usable_peers(&cached, CARRIER_MASQUE_H2).is_empty());
-        assert_eq!(usable_peers(&cached, CARRIER_MASQUE_H3).len(), 1);
+        assert!(usable_peers(&cached, CARRIER_MASQUE_H2, "dual-stack").is_empty());
+        assert_eq!(usable_peers(&cached, CARRIER_MASQUE_H3, "dual-stack").len(), 1);
     }
 
     #[test]
@@ -174,10 +284,34 @@ mod tests {
             recent: vec!["1.1.1.1:443".to_string(), "1.1.1.1:443".to_string()],
             sni: String::new(),
             opener: String::new(),
+            ip: String::new(),
         };
         assert_eq!(
-            usable_peers(&cached, CARRIER_MASQUE_H3),
+            usable_peers(&cached, CARRIER_MASQUE_H3, "dual-stack"),
             vec!["1.1.1.1:443".parse::<SocketAddr>().expect("an address")]
         );
+    }
+
+    #[test]
+    fn an_older_ring_carrying_both_families_is_filtered_per_peer() {
+        let cached = LastConnection {
+            peer: "1.1.1.1:443".to_string(),
+            profile: String::new(),
+            carrier: CARRIER_MASQUE_H2.to_string(),
+            recent: vec![
+                "[2606:4700:103::1]:443".to_string(),
+                "1.0.0.1:443".to_string(),
+            ],
+            sni: String::new(),
+            opener: String::new(),
+            // No saved family: the ring was written before the field existed.
+            ip: String::new(),
+        };
+        let v6 = usable_peers(&cached, CARRIER_MASQUE_H2, "ipv6");
+        assert_eq!(v6.len(), 1);
+        assert!(v6[0].is_ipv6());
+        let v4 = usable_peers(&cached, CARRIER_MASQUE_H2, "ipv4");
+        assert_eq!(v4.len(), 2);
+        assert!(v4.iter().all(|addr| addr.is_ipv4()));
     }
 }

@@ -197,8 +197,8 @@ class Change3ArmedByDefault(unittest.TestCase):
 class Version(unittest.TestCase):
 
     def test_version(self):
-        self.assertTrue("versionCode = 627" in GRADLE, "")
-        self.assertTrue('versionName = "3.5.25"' in GRADLE, "")
+        self.assertTrue("versionCode = 628" in GRADLE, "")
+        self.assertTrue('versionName = "3.5.26"' in GRADLE, "")
 
 
 if __name__ == "__main__":

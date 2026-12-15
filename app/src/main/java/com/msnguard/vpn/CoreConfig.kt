@@ -1038,6 +1038,10 @@ object CoreConfig {
         // Keep the preference separate from the last validated name.
         if (isMasqueForEnv) {
             val selected = masqueSni(context)
+            // Register the name before any line about it can be logged: a custom
+            // name is not in the presets, and the log has to print the real one
+            // on the setting, scan, proof, ready and saved lines.
+            LogRedactor.rememberName(selected)
             if (selected == MASQUE_SNI_AUTO) {
                 out["AETHER_MASQUE_SNI"] = MASQUE_SNI_PRESETS.joinToString(",")
                 out["AETHER_SNI_CACHE"] = java.io.File(

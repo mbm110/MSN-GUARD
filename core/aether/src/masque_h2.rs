@@ -624,6 +624,14 @@ pub async fn run(
     let mut awaiting_pong = false;
     let mut pong_deadline: Option<Instant> = None;
     let keepalive_timeout = h2_keepalive_timeout();
+    // The keepalive's own record, so the log answers "did it go, and did the edge
+    // answer?" instead of only saying "stalled" twenty seconds later.
+    let mut ping_sent_at: Option<Instant> = None;
+    // Capsules that came back through the tunnel while the PING was waiting for
+    // its ACK. An HTTP/2 PING ACK is the edge's courtesy; payload coming back is
+    // the tunnel itself working. Silence on the PING with data still flowing is
+    // not a dead tunnel, and must not be treated as one.
+    let mut capsules_since_ping: u64 = 0;
 
     loop {
         if data_check && !ready_fired {
@@ -642,13 +650,34 @@ pub async fn run(
 
         if let Some(dl) = pong_deadline {
             if Instant::now() >= dl {
-                log::warn!(
-                    "[h2] no PING response from edge within {:?}; connection is stalled",
-                    keepalive_timeout
-                );
-                crate::sni::keepalive_lost();
-                close_sender(&sender_tx, &mut sender_outcome).await;
-                return Err(AetherError::Masque("h2 keepalive timeout".into()));
+                let waited = ping_sent_at
+                    .map(|at| at.elapsed())
+                    .unwrap_or(keepalive_timeout);
+                if capsules_since_ping > 0 {
+                    // The PING went out, no ACK came back, and payload still
+                    // crossed the tunnel in that window: the session is alive.
+                    // A missing ACK on a carrying tunnel is not a stall, and the
+                    // next due asks again.
+                    log::warn!(
+                        "[h2] keepalive PING to {} went out {:?} ago, no PONG came back, but {} capsule(s) crossed the tunnel in that window; session is alive, asking again on the next due",
+                        cfg.peer,
+                        waited,
+                        capsules_since_ping
+                    );
+                    awaiting_pong = false;
+                    pong_deadline = None;
+                    ping_sent_at = None;
+                    capsules_since_ping = 0;
+                } else {
+                    log::warn!(
+                        "[h2] keepalive PING to {} went out {:?} ago and nothing came back — no PONG, no payload; the edge is silent, closing",
+                        cfg.peer,
+                        waited
+                    );
+                    crate::sni::keepalive_lost();
+                    close_sender(&sender_tx, &mut sender_outcome).await;
+                    return Err(AetherError::Masque("h2 keepalive timeout".into()));
+                }
             }
         }
 
@@ -659,11 +688,24 @@ pub async fn run(
                 match ping_pong.send_ping(h2::Ping::opaque()) {
                     Ok(()) => {
                         awaiting_pong = true;
-                        pong_deadline = Some(Instant::now() + keepalive_timeout);
-                        keepalive_due = Some(Instant::now() + keepalive_period);
-                        log::debug!("[h2] keepalive ping sent");
+                        let sent = Instant::now();
+                        pong_deadline = Some(sent + keepalive_timeout);
+                        keepalive_due = Some(sent + keepalive_period);
+                        ping_sent_at = Some(sent);
+                        capsules_since_ping = 0;
+                        // The frame is queued on the live h2 connection here,
+                        // and the connection's own driver task (spawned with the
+                        // handshake) is what writes it to the TLS stream. Saying
+                        // "sent" and the window makes the round trip readable in
+                        // the log: this line, then the PONG line, or the timeout
+                        // line below.
+                        log::info!(
+                            "[h2] keepalive PING sent to {} — waiting {:?} for the edge's ACK",
+                            cfg.peer,
+                            keepalive_timeout
+                        );
                     }
-                    Err(e) => log::debug!("[h2] keepalive ping send failed: {e}"),
+                    Err(e) => log::warn!("[h2] keepalive PING could not be queued: {e}"),
                 }
             }
 
@@ -672,7 +714,13 @@ pub async fn run(
                     Ok(_) => {
                         awaiting_pong = false;
                         pong_deadline = None;
-                        log::debug!("[h2] keepalive pong received");
+                        let answered_after = ping_sent_at.take().map(|at| at.elapsed());
+                        capsules_since_ping = 0;
+                        log::info!(
+                            "[h2] keepalive PONG from {} after {:?} — the edge read the PING",
+                            cfg.peer,
+                            answered_after.unwrap_or_default()
+                        );
                         crate::sni::keepalive_answered();
                     }
                     Err(e) => {
@@ -722,6 +770,12 @@ pub async fn run(
                         let _ = recv_body.flow_control().release_capacity(chunk.len());
                         capsules.push(&chunk);
                         let got_data = drain_capsules(&mut capsules, &inbound_tx, &addr_tx);
+                        if got_data && awaiting_pong {
+                            // Payload while the PING waits for its ACK: the
+                            // evidence the timeout branch reads before it calls
+                            // the session stalled.
+                            capsules_since_ping += 1;
+                        }
                         if got_data && ready_fired {
                             crate::sni::returned();
                         }

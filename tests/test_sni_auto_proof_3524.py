@@ -91,8 +91,13 @@ class AutoProof(unittest.TestCase):
             self.assertNotIn('persist(', block)
 
         # The carrier reports the three facts.
-        self.assertIn('crate::sni::keepalive_answered();', h2.split('keepalive pong received')[1])
-        self.assertIn('crate::sni::keepalive_lost();', h2.split('connection is stalled')[1])
+        # 3.5.26 renamed the line so the log dates the answer instead of hiding it
+        # at debug level; the record call still sits right behind it.
+        self.assertIn('crate::sni::keepalive_answered();', h2.split('[h2] keepalive PONG from')[1])
+        # 3.5.26: the stall branch is now the one that had NO payload either — a
+        # missing ACK on a carrying tunnel is logged and does not close it.
+        self.assertIn('crate::sni::keepalive_lost();',
+                      h2.split('no PONG, no payload; the edge is silent, closing')[1])
         self.assertIn('crate::sni::returned();', h2.split('let got_data = drain_capsules')[1])
         self.assertIn('crate::sni::returned();', h3.split('if got_data && ready_fired')[1])
 

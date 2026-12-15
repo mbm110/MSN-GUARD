@@ -252,11 +252,23 @@ pub(crate) async fn run_wireguard(
 
     if forced.is_none() && quick.is_none() {
         if let Some(cached) = lastconn::load(&lastconn_path) {
-            let ring = lastconn::usable_peers(&cached, lastconn::CARRIER_WIREGUARD);
+            // The family this run was told to use, so the remembered endpoint
+            // follows the same choice the scan does; a v4 endpoint from the last
+            // run may not answer a v6 run.
+            let requested_ip = scan_settings_from_env().1;
+            let ring = lastconn::usable_peers(
+                &cached,
+                lastconn::CARRIER_WIREGUARD,
+                requested_ip.label(),
+            );
             if !ring.is_empty() && want_quick_reconnect(&cached).await {
                 let profile = aethernoize::from_profile(&cached.profile);
                 for peer in ring {
-                    log::info!("[*] verifying cached WireGuard endpoint {peer} before reuse");
+                    log::info!(
+                        "[*] verifying cached WireGuard endpoint {peer} ({}; this run asks for {}) before reuse",
+                        lastconn::family_label(&peer),
+                        requested_ip.label()
+                    );
                     match wireguard::verify_endpoint(
                         &wireguard::Probe {
                             peer,

@@ -53,11 +53,12 @@ object TlsFingerprint {
     val MODES = listOf(DEFAULT, CHROME, FIREFOX, SAFARI, ANDROID, RANDOM)
 
     /**
-     * What [RANDOM] draws from: the modes that differ from the engine's own
-     * fingerprint. Chrome and default are the same handshake, so drawing them
-     * would only pretend to vary.
+     * What [RANDOM] draws from: every mode that sends a shape of its own. The
+     * default mode is the engine's own fingerprint, so drawing it would only
+     * pretend to vary; Chrome is in because it now offers ALPS and a compressed
+     * certificate the engine's default does not.
      */
-    val RANDOM_CHOICES = listOf(FIREFOX, SAFARI, ANDROID)
+    val RANDOM_CHOICES = listOf(CHROME, FIREFOX, SAFARI, ANDROID)
 
     const val GROUPS = "AETHER_TLS_GROUPS"
     const val KEY_SHARES = "AETHER_TLS_KEY_SHARES"
@@ -97,7 +98,16 @@ object TlsFingerprint {
      */
     fun apply(stored: String, out: MutableMap<String, String>) {
         when (val mode = modeOf(stored)) {
-            DEFAULT, CHROME -> Unit
+            DEFAULT -> Unit
+            CHROME -> {
+                // Chrome's own handshake, written out. The engine's default
+                // leaves ALPS and certificate compression out, so a mode named
+                // Chrome that wrote nothing would put the default shape on the
+                // wire under Chrome's name — a label, not a fingerprint. These
+                // two are what Chrome actually offers and the default does not.
+                out[ALPS] = "new"
+                out[CERT_COMPRESSION] = "brotli"
+            }
             FIREFOX -> {
                 out[GROUPS] = "X25519:P-256:P-384"
                 out[KEY_SHARES] = "X25519"

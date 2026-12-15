@@ -214,6 +214,29 @@ object LogRedactor {
      */
     private val KEEP_NAME = Regex("""^(?:android|androidx|java|javax|kotlin|kotlinx)\.""")
 
+    /**
+     * The TLS names this app offers and the one in force, kept legible.
+     *
+     * A MASQUE name is the whole point of the name list: "chatgpt.com proved,
+     * www.chess.com did not" is a diagnosis, while "h3f9a1 did not" is a dead
+     * end. Every preset is known here from the start, and a name the user typed
+     * is added by [rememberName] the moment the engine is handed it, so the scan,
+     * proof, ready and saved lines all carry the real name.
+     *
+     * This is the ONLY exception in this file: hostnames that are not names of
+     * this list (endpoints, DoH hosts, upstreams, asset file names) are still
+     * digested exactly as before, and so is every other kind of value.
+     */
+    private val KEEP_NAMES = java.util.concurrent.CopyOnWriteArraySet(
+        CoreConfig.MASQUE_SNI_PRESETS
+    )
+
+    /** Adds a name (a custom one) to the legible set; ignored when blank. */
+    fun rememberName(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isNotEmpty() && trimmed != CoreConfig.MASQUE_SNI_AUTO) KEEP_NAMES.add(trimmed)
+    }
+
     /** Pool size and shape. Renamed rather than dropped: an empty pool is a real signal. */
     private val POOL_COUNTS = Regex("""(\d+) nodes, (\d+) paths""")
     private val ATTEMPT = Regex("""attempt (\d+) of (\d+)""")
@@ -346,7 +369,13 @@ object LogRedactor {
         // After IPV4, so a dotted quad is never mistaken for a version string.
         out = ENGINE_BANNER.replace(out) { "e" + digest(it.value, 4) }
         out = HOST.replace(out) { m ->
-            if (KEEP_NAME.containsMatchIn(m.value)) m.value else "h" + digest(m.value, 4)
+            when {
+                // A name this app raced is legible: the log has to say which name
+                // proved and which fell. Everything else keeps its digest.
+                KEEP_NAMES.contains(m.value) -> m.value
+                KEEP_NAME.containsMatchIn(m.value) -> m.value
+                else -> "h" + digest(m.value, 4)
+            }
         }
         out = POOL_COUNTS.replace(out) { "c1=${it.groupValues[1]} c2=${it.groupValues[2]}" }
         out = ATTEMPT.replace(out) { "a${it.groupValues[1]}/${it.groupValues[2]}" }

@@ -197,6 +197,16 @@ pub(crate) async fn run_masque(
     let _handoff = crate::handoff::session();
     let forced = pinned_peer();
 
+    // ==== the family this run was told to use, read once, before anything is
+    // remembered or reused ====
+    //
+    // The row writes AETHER_IP and the engine has to honour it in all three
+    // places the choice can leak away: the scan, the SAVED gateway, and the live
+    // dial. Reading it here (rather than only inside the scan branch below) is
+    // what makes the saved-gateway check able to see it — a v4 gateway from the
+    // previous run must not satisfy a v6 run just because it still answers.
+    let requested_ip = scan_settings_from_env().1;
+
     let mut quick_peer: Option<SocketAddr> = None;
 
     if forced.is_none() {
@@ -221,11 +231,15 @@ pub(crate) async fn run_masque(
 
     if forced.is_none() && quick_peer.is_none() {
         if let Some(cached) = lastconn::load(&lastconn_path) {
-            let mut ring = lastconn::usable_peers(&cached, masque_carrier());
+            let mut ring = lastconn::usable_peers(&cached, masque_carrier(), requested_ip.label());
             ring.retain(crate::handoff::takes);
             if !ring.is_empty() && want_quick_reconnect(&cached).await {
                 for peer in ring {
-                    log::info!("[*] verifying cached gateway {peer} before reuse");
+                    log::info!(
+                        "[*] verifying cached gateway {peer} ({}; this run asks for {}) before reuse",
+                        lastconn::family_label(&peer),
+                        requested_ip.label()
+                    );
                     if quick_verify_masque_peer(&identity, peer, tls::session_ech(), noize_config(), None)
                         .await
                     {
@@ -373,7 +387,22 @@ pub(crate) async fn run_masque(
             }
         };
 
-        log::info!("[+] using cloudflare edge {peer}");
+        // The live dial's own family, read off the address that is about to be
+        // dialled — not off the setting. A second line right before the tunnel
+        // says which family the traffic really leaves on, so the log answers
+        // "was this v6?" from the connection itself rather than from the menu.
+        log::info!(
+            "[+] using cloudflare edge {peer} — live family {} (run asked for {})",
+            lastconn::family_label(&peer),
+            requested_ip.label()
+        );
+        if requested_ip.want_v6() && !peer.is_ipv6() {
+            log::warn!(
+                "[-] the run asked for {} but the peer being dialled is {}; a network without that family fell back",
+                requested_ip.label(),
+                lastconn::family_label(&peer)
+            );
+        }
 
         if forced.is_none() {
             let profile = noize_profile();

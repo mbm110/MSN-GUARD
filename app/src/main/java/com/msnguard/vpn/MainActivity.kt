@@ -1059,23 +1059,44 @@ class MainActivity : Activity() {
         // visibly passing traffic. Field report, and the exact reason this call is
         // here and not only in onCreate.
         adoptRunningTunnel()
-        // 3.4.23: the field report's sharper case — the user tapped Connect and
+        // 3.5.26: the field report's sharper case — the user tapped Connect and
         // the screen went dark WHILE the dial still read CONNECTING. The service
         // then connected with the receiver unregistered, so the CONNECTED
         // broadcast reached nobody and the gate never started; adoptRunningTunnel
-        // above refuses to touch a CONNECTING paint ("the gate owns the paint"),
-        // which left the dial stuck on Connecting over a working tunnel for as
-        // long as the session lived. Replay the missed edge: the service wrote
-        // its last status at the exact moment it broadcast, so this is the same
-        // fact the UI missed — routed through the SAME verification gate the
-        // broadcast would have fed (beginVerification proves a real probe/bytes
-        // before it ever paints connected), never a blind paint.
-        if (visualState == OrbitDialView.State.CONNECTING && !verifyInFlight &&
+        // above refuses to touch a CONNECTING paint ("the gate owns the paint").
+        //
+        // The old fix replayed that missed edge by RE-RUNNING the whole
+        // verification gate. That gate is a fresh probe race — seconds of work
+        // during which the screen still says Connecting over a session that is
+        // already up — so the display fell behind reality exactly when the user
+        // came back to look, and the log carried a "replaying the CONNECTED edge"
+        // line on every single return.
+        //
+        // The state of this moment is not a broadcast to be replayed: the service
+        // records it (lastServiceStatus is written where the broadcast is sent)
+        // and its data path answers for itself (TunnelStatus.isActive). When both
+        // say connected and no gate is mid-flight, the dial shows connected now
+        // and the health poller takes over — it re-probes the latency and the exit
+        // IP, and paints DEGRADED on its own if the tunnel is not really passing
+        // traffic. Nothing is restarted: a connect in flight and a connect already
+        // up are both left exactly as the service has them.
+        //
+        // A gate that IS mid-flight keeps the paint: it will paint within seconds
+        // anyway, and letting a fresh adoption paint over it would be the blind
+        // paint the gate exists to prevent.
+        if (!verifyInFlight &&
+            visualState == OrbitDialView.State.CONNECTING &&
             TunnelStatus.lastServiceStatus == MsnGuardVpnService.STATUS_CONNECTED &&
             TunnelStatus.isActive()
         ) {
-            ConnectionLog.record("UI resume: replaying the CONNECTED edge missed while the screen was off")
-            beginVerification()
+            ConnectionLog.record(
+                "UI resume: the service is CONNECTED and its data path is up; " +
+                    "showing that live state instead of re-running verification"
+            )
+            showConnected(restored = true)
+            startAutoPing()
+            pingConnection()
+            refreshPublicIp()
         }
         // The LAN-sharing subtitle carries a live network address, and the usual way
         // to get one is to leave for the system Wi-Fi/hotspot screen and come back.
@@ -13508,6 +13529,9 @@ class MainActivity : Activity() {
         }
         fun storeMasqueSni(name: String) {
             preferences().edit().putString(CoreConfig.MASQUE_SNI_PREF, name).commit()
+            // A name picked here is printed in the log from now on, so register it
+            // before the line that announces the pick.
+            LogRedactor.rememberName(name)
             masqueSniSelected = name
             ConnectionLog.record("Warp Setting: MASQUE SNI \u2192 $name")
             paintMasqueSniRow()
@@ -13867,35 +13891,74 @@ class MainActivity : Activity() {
         fun fingerprintNote(value: String): String =
             TlsCurvePreset.entries.firstOrNull { it.coreName == value }?.description
                 ?: Strings.t("A custom group list, passed as groups only")
+
+        // ==== the three Warp Setting menus ARE the DNS section's dropdowns ====
+        //
+        // The field report: on these three rows the caption sat above the box and
+        // the chevron sat in a cell of its own OUTSIDE it, while the DNS section's
+        // dropdowns keep the chevron INSIDE the outline at its end. These rows are
+        // now built by the same two pieces that section uses — its caption
+        // (12sp, its lifted muted colour) over `masterDnsDropdown`, the one
+        // control here that puts the chevron inside the box and opens its menu on
+        // the field itself, with no separate OK sheet. The DNS section itself is
+        // untouched: only its pattern is used.
+        //
+        // The one addition is the line under the box: the section's own hint
+        // caption (the shape `number()` uses) carrying the description of the
+        // value that is selected right now, so choosing a shape still says what
+        // it does without a second picker surface.
+        val warpCaptionColor = Sculpt.lighten(MUTED, 0.22f)
+        fun warpChoice(
+            title: String,
+            labels: List<String>,
+            selected: Int,
+            noteOf: (Int) -> String,
+            onPick: (Int) -> Unit,
+        ): LinearLayout {
+            var noteView: TextView? = null
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(12), 0, 0)
+                addView(label(title, 12f, warpCaptionColor, TypefaceStyle.REGULAR))
+            }
+            val box = masterDnsDropdown(labels, selected) { pos ->
+                onPick(pos)
+                noteView?.text = noteOf(pos)
+            }
+            row.addView(
+                box,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(4) },
+            )
+            val hint = label(noteOf(selected), 12f, warpCaptionColor, TypefaceStyle.REGULAR)
+                .apply { setPadding(0, dp(2), 0, 0) }
+            noteView = hint
+            row.addView(hint)
+            return row
+        }
         var fingerprintStored = preferences().getString(
             TlsFingerprint.PREF, TlsFingerprint.DEFAULT,
         )?.trim().orEmpty().ifEmpty { TlsFingerprint.DEFAULT }
-        val fingerprintField = settingsField(value = fingerprintLabel(fingerprintStored), hintText = "")
-            .apply {
-                isFocusable = false
-                isFocusableInTouchMode = false
-                isCursorVisible = false
-                isLongClickable = false
-            }
-        sniBox.addView(dropdownRow("TLS fingerprint", fingerprintField) {
-            pickOneOf(
-                title = "TLS fingerprint",
-                note = Strings.t("The shape of every TLS handshake this transport makes. A changed shape re-tests the saved name."),
-                values = if (fingerprintStored in TlsFingerprint.MODES) {
-                    TlsFingerprint.MODES
-                } else {
-                    // A custom group list an older build stored stays on the list
-                    // and stays selected: it is the user's value, not ours to drop.
-                    TlsFingerprint.MODES + fingerprintStored
-                },
-                current = fingerprintStored,
-                labelOf = { fingerprintLabel(it) },
-                describe = { fingerprintNote(it) },
-            ) { picked ->
+        val fpValues = if (fingerprintStored in TlsFingerprint.MODES) {
+            TlsFingerprint.MODES
+        } else {
+            // A custom group list an older build stored stays on the list and
+            // stays selected: it is the user's value, not ours to drop.
+            TlsFingerprint.MODES + fingerprintStored
+        }
+        val fpLabels = fpValues.map { fingerprintLabel(it) }
+        sniBox.addView(
+            warpChoice(
+                "TLS fingerprint",
+                fpLabels,
+                fpValues.indexOf(fingerprintStored).coerceAtLeast(0),
+                noteOf = { pos -> fingerprintNote(fpValues.getOrElse(pos) { fingerprintStored }) },
+            ) { pos ->
+                val picked = fpValues.getOrElse(pos) { fingerprintStored }
                 val before = fingerprintStored
                 preferences().edit().putString(TlsFingerprint.PREF, picked).commit()
                 fingerprintStored = picked
-                fingerprintField.setText(fingerprintLabel(picked))
                 ConnectionLog.record("Warp Setting: TLS fingerprint \u2192 $picked")
                 if (before != picked) {
                     // A name proved under one handshake is not proof under another
@@ -13908,10 +13971,11 @@ class MainActivity : Activity() {
                         ConnectionLog.record("Warp Setting: saved name cleared for the new fingerprint")
                     }
                 }
-            }
-        }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(12) })
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
 
         fun ipLabel(value: String): String = when (value) {
             "v6" -> Strings.t("IPv6")
@@ -13924,35 +13988,31 @@ class MainActivity : Activity() {
         fun ipShown(): String = ipStored.ifEmpty {
             CoreConfig.ipScanFor(this@MainActivity, railSelected == "masque" || railSelected == "mim")
         }
-        val ipField = settingsField(value = ipLabel(ipShown()), hintText = "").apply {
-            isFocusable = false
-            isFocusableInTouchMode = false
-            isCursorVisible = false
-            isLongClickable = false
-        }
-        sniBox.addView(dropdownRow("IP version", ipField) {
-            pickOneOf(
-                title = "IP version",
-                note = Strings.t("Which family the gateway scan and every dial use. Both falls back to IPv4 on a network without IPv6."),
-                values = listOf("v4", "v6", "both"),
-                current = ipShown(),
-                labelOf = { ipLabel(it) },
-                describe = {
-                    when (it) {
+        val ipValues = listOf("v4", "v6", "both")
+        sniBox.addView(
+            warpChoice(
+                "IP version",
+                ipValues.map { ipLabel(it) },
+                ipValues.indexOf(ipShown()).coerceAtLeast(0),
+                noteOf = { pos ->
+                    when (ipValues.getOrElse(pos) { "v4" }) {
                         "v4" -> Strings.t("IPv4 endpoints only")
                         "v6" -> Strings.t("IPv6 endpoints only")
                         else -> Strings.t("IPv4 and IPv6 endpoints")
                     }
                 },
-            ) { picked ->
+            ) { pos ->
+                val picked = ipValues.getOrElse(pos) { "v4" }
                 preferences().edit().putString(CoreConfig.WARP_IP_VERSION_PREF, picked).commit()
                 ipStored = picked
-                ipField.setText(ipLabel(picked))
-                ConnectionLog.record("Warp Setting: IP version \u2192 $picked")
-            }
-        }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(12) })
+                // The engine variable is named here so the app log and the
+                // engine's own scan line can be read against each other.
+                ConnectionLog.record("Warp Setting: IP version \u2192 $picked (AETHER_IP=$picked)")
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
 
         fun openerLabel(value: String): String = when (value) {
             "stun" -> Strings.t("STUN")
@@ -13962,36 +14022,30 @@ class MainActivity : Activity() {
         }
         var openerStored = preferences().getString(CoreConfig.WARP_OPENER_PREF, "")
             ?.trim()?.lowercase().orEmpty()
-        val openerField = settingsField(value = openerLabel(openerStored), hintText = "").apply {
-            isFocusable = false
-            isFocusableInTouchMode = false
-            isCursorVisible = false
-            isLongClickable = false
-        }
-        sniBox.addView(dropdownRow("Opener (h3)", openerField) {
-            pickOneOf(
-                title = "Opener (h3)",
-                note = Strings.t("What is sent before the first h3 packet. Only the QUIC path reads it; HTTP/2 carriers ignore it."),
-                values = listOf("auto", "stun", "quic-v2", "off"),
-                current = openerStored.ifEmpty { "auto" },
-                labelOf = { openerLabel(it) },
-                describe = {
-                    when (it) {
+        val openerValues = listOf("auto", "stun", "quic-v2", "off")
+        sniBox.addView(
+            warpChoice(
+                "Opener (h3)",
+                openerValues.map { openerLabel(it) },
+                openerValues.indexOf(openerStored.ifEmpty { "auto" }).coerceAtLeast(0),
+                noteOf = { pos ->
+                    when (openerValues.getOrElse(pos) { "auto" }) {
                         "auto" -> Strings.t("The engine's own choice")
                         "stun" -> Strings.t("A STUN connectivity check first")
                         "quic-v2" -> Strings.t("A QUIC v2 packet first")
                         else -> Strings.t("Nothing first")
                     }
                 },
-            ) { picked ->
+            ) { pos ->
+                val picked = openerValues.getOrElse(pos) { "auto" }
                 preferences().edit().putString(CoreConfig.WARP_OPENER_PREF, picked).commit()
                 openerStored = picked
-                openerField.setText(openerLabel(picked))
-                ConnectionLog.record("Warp Setting: h3 opener \u2192 $picked")
-            }
-        }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(12) })
+                ConnectionLog.record("Warp Setting: h3 opener \u2192 $picked (AETHER_OPENER=$picked)")
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
 
         content.addView(sniBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
         masqueSniBox = sniBox

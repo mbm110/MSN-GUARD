@@ -514,7 +514,7 @@ impl Fingerprint {
     /// --disable-extension-permutation (AETHER_DISABLE_EXTENSION_PERMUTATION).
     pub fn configured() -> Self {
         let on = |variable: &str| crate::settings::flag(variable);
-        Fingerprint {
+        let fingerprint = Fingerprint {
             ciphers: TLS_CIPHERS.configured(),
             tls13_ciphers: listed("AETHER_TLS13_CIPHERS"),
             groups: listed("AETHER_TLS_GROUPS").unwrap_or_else(|| CHROME_GROUPS.to_string()),
@@ -531,6 +531,47 @@ impl Fingerprint {
             sct: !on("AETHER_DISABLE_SCT"),
             session_ticket: !on("AETHER_DISABLE_SESSION_TICKET"),
             permute_extensions: !on("AETHER_DISABLE_EXTENSION_PERMUTATION"),
+        };
+        fingerprint.note_shape();
+        fingerprint
+    }
+
+    /// Writes the shape this handshake will actually send to the log, once per
+    /// change.
+    ///
+    /// The values printed are the ones `apply` and `prepare` put on the wire, not
+    /// the option that was typed: the log then shows the fingerprint reached the
+    /// ClientHello instead of only showing that a menu was set. A tunnel that
+    /// keeps the same shape says nothing new, so only a change is written.
+    fn note_shape(&self) {
+        let shape = format!(
+            "groups={} key_shares={} grease={} extensions={} session_ticket={} alps={} cert_compression={} sigalgs={} ech_grease={}",
+            self.groups,
+            self.key_shares.as_deref().unwrap_or("boring's choice"),
+            if self.grease { "on" } else { "off" },
+            if self.permute_extensions {
+                "a new order each handshake"
+            } else {
+                "one fixed order"
+            },
+            if self.session_ticket {
+                "sent"
+            } else {
+                "left out"
+            },
+            self.alps.as_deref().unwrap_or("none"),
+            self.cert_compression.as_deref().unwrap_or("none"),
+            self.sigalgs.as_deref().unwrap_or("boring's"),
+            if self.ech_grease { "on" } else { "off" },
+        );
+        static LAST_SHAPE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let mut last = match LAST_SHAPE.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if last.as_deref() != Some(shape.as_str()) {
+            log::info!("[*] TLS handshake shape on the wire: {shape}");
+            *last = Some(shape);
         }
     }
 

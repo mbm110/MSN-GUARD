@@ -178,29 +178,51 @@ class ParallelNamesAndControls(unittest.TestCase):
 
     def test_default_writes_nothing_and_random_draws_once_per_connect(self):
         apply = PRINT.split('fun apply(')[1].split('\n    }')[0]
-        self.assertIn('DEFAULT, CHROME -> Unit', apply)
+        self.assertIn('DEFAULT -> Unit', apply)
+        # 3.5.26: Chrome is a shape of its own, not a second name for the default:
+        # the engine's default sends neither ALPS nor certificate compression.
+        self.assertIn('CHROME -> {', apply)
+        self.assertIn('out[ALPS] = "new"', apply)
+        self.assertIn('out[CERT_COMPRESSION] = "brotli"', apply)
         self.assertIn('val pick = drawn ?: RANDOM_CHOICES.random().also { drawn = it }', apply)
-        self.assertIn('val RANDOM_CHOICES = listOf(FIREFOX, SAFARI, ANDROID)', PRINT)
+        self.assertIn('val RANDOM_CHOICES = listOf(CHROME, FIREFOX, SAFARI, ANDROID)', PRINT)
         self.assertIn('drawn = null', PRINT, 'a new round drops the draw')
         self.assertIn('TlsFingerprint.beginRound()', SERVICE)
         self.assertEqual(SERVICE.count('TlsFingerprint.beginRound()'), 1,
                          'one round per connect, not per engine')
 
-    def test_three_controls_write_after_confirm_only(self):
-        for caption, pref in (('TLS fingerprint', 'TlsFingerprint.PREF'),
-                              ('IP version', 'CoreConfig.WARP_IP_VERSION_PREF'),
-                              ('Opener (h3)', 'CoreConfig.WARP_OPENER_PREF')):
-            block = MAIN.split('dropdownRow("%s",' % caption)[1]
-            block = block.split('dropdownRow("')[0]
-            self.assertIn(') { picked ->', block, caption)
-            self.assertIn('putString(%s, picked)' % pref, block, caption)
-            self.assertLess(block.index(') { picked ->'),
-                            block.index('putString('), caption)
-            self.assertIn('pickOneOf(', block, caption)
-        picker = MAIN.split('fun pickOneOf(')[1].split('\n        }\n')[0]
-        self.assertIn('ScrollView', picker, 'a long list has to stay reachable')
-        self.assertIn('Cancel', picker)
-        self.assertIn('OK', picker)
+    def test_three_controls_are_the_dns_dropdown_pattern(self):
+        # 3.5.26, the field report: these three rows had the caption above the box
+        # and the chevron in a cell of its own OUTSIDE it, while the DNS section's
+        # dropdowns keep the chevron inside the outline. They are now built by the
+        # section's own two pieces, and the picker is the dropdown itself — no
+        # separate OK sheet, so nothing is written before the user picks.
+        self.assertIn('fun warpChoice(', MAIN)
+        helper = MAIN.split('fun warpChoice(')[1].split('var fingerprintStored')[0]
+        self.assertIn('masterDnsDropdown(labels, selected) { pos ->', helper)
+        self.assertIn('label(title, 12f, warpCaptionColor, TypefaceStyle.REGULAR)', helper)
+        self.assertIn('topMargin = dp(4)', helper)
+        # The section's own lifted muted colour and its caption size.
+        self.assertIn('val warpCaptionColor = Sculpt.lighten(MUTED, 0.22f)', MAIN)
+        # The one control that puts the chevron inside the box, used unchanged.
+        dropdown = MAIN.split('private fun masterDnsDropdown(')[1].split('\n    }')[0]
+        self.assertIn('END_ICON_DROPDOWN_MENU', dropdown)
+        self.assertIn('setEndIconTintList', dropdown)
+        self.assertIn('BOX_BACKGROUND_OUTLINE', dropdown)
+        for caption, writer in (
+            ('TLS fingerprint', 'putString(TlsFingerprint.PREF, picked)'),
+            ('IP version', 'putString(CoreConfig.WARP_IP_VERSION_PREF, picked)'),
+            ('Opener (h3)', 'putString(CoreConfig.WARP_OPENER_PREF, picked)'),
+        ):
+            self.assertIn('warpChoice(\n                "%s",' % caption, MAIN, caption)
+            self.assertIn(writer, MAIN, caption)
+        # The old pair is gone from all three rows: no cell-outside chevron and no
+        # OK sheet behind them.
+        self.assertNotIn('dropdownRow("TLS fingerprint"', MAIN)
+        self.assertNotIn('dropdownRow("IP version"', MAIN)
+        self.assertNotIn('dropdownRow("Opener (h3)"', MAIN)
+        self.assertEqual(MAIN.count('settingsField(value = ipLabel('), 0)
+        self.assertEqual(MAIN.count('settingsField(value = openerLabel('), 0)
 
     def test_the_three_controls_reach_the_engine(self):
         self.assertIn('TlsFingerprint.apply(', CONFIG)
@@ -219,8 +241,8 @@ class ParallelNamesAndControls(unittest.TestCase):
         # Only the three values reach the engine: anything else is the old
         # behaviour, not a fourth family invented by a stored typo.
         self.assertIn('return if (raw == "v4" || raw == "v6" || raw == "both") raw else ""', CONFIG)
-        self.assertIn('values = listOf("v4", "v6", "both")', MAIN)
-        self.assertIn('values = listOf("auto", "stun", "quic-v2", "off")', MAIN)
+        self.assertIn('val ipValues = listOf("v4", "v6", "both")', MAIN)
+        self.assertIn('val openerValues = listOf("auto", "stun", "quic-v2", "off")', MAIN)
         # And the opener is whitelisted on the way out, for the same reason.
         self.assertIn(
             'if (opener == "auto" || opener == "stun" || opener == "quic-v2" || opener == "off") {',
@@ -244,8 +266,8 @@ class ParallelNamesAndControls(unittest.TestCase):
                              'pin %s at %s, the list has %s' % (name, index, names[int(index)]))
 
     def test_version(self):
-        self.assertIn('versionCode = 627', GRADLE)
-        self.assertIn('versionName = "3.5.25"', GRADLE)
+        self.assertIn('versionCode = 628', GRADLE)
+        self.assertIn('versionName = "3.5.26"', GRADLE)
 
     def test_mutations(self):
         for key, before, after in [

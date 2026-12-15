@@ -373,6 +373,10 @@ pub async fn run(
     let mut out_buf = vec![0u8; 65535];
     let mut keepalive_interval = tokio::time::interval(Duration::from_secs(20));
     keepalive_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // The keepalive's own record: when the last ack-eliciting packet was queued,
+    // so the log can say when the PING went and when the edge answered it,
+    // instead of leaving the keepalive invisible until something breaks.
+    let mut keepalive_sent_at: Option<Instant> = None;
 
     let mut probe_interval = tokio::time::interval(Duration::from_millis(700));
     probe_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -402,8 +406,18 @@ pub async fn run(
 
             _ = keepalive_interval.tick() => {
                 if conn.is_established() {
-                    if let Err(e) = conn.send_ack_eliciting() {
-                        log::debug!("keepalive ping failed: {e}");
+                    match conn.send_ack_eliciting() {
+                        Ok(()) => {
+                            keepalive_sent_at = Some(Instant::now());
+                            // The packet is queued on the connection here and the
+                            // flush at the end of this same tick writes it to the
+                            // socket, so this line and the answer line below date
+                            // the round trip.
+                            log::info!(
+                                "[h3] keepalive PING (ack-eliciting) queued to {peer}; this tick's flush writes it"
+                            );
+                        }
+                        Err(e) => log::warn!("[h3] keepalive PING could not be queued: {e}"),
                     }
                 }
             }
@@ -525,6 +539,12 @@ pub async fn run(
             // name here.
             crate::sni::returned();
             crate::sni::keepalive_answered();
+            if let Some(at) = keepalive_sent_at.take() {
+                log::info!(
+                    "[h3] keepalive answered by payload from {peer} after {:?} — the edge is reading this connection",
+                    at.elapsed()
+                );
+            }
         }
         if got_data && !ready_fired {
             validate_successes += 1;

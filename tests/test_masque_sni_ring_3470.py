@@ -86,7 +86,9 @@ class Item1TheRing(unittest.TestCase):
 
     def test_the_ring_is_the_engines_own_walk(self):
         # usable_peers: peer, then recent in the order written, deduplicated.
-        self.assertTrue("pub fn usable_peers(cached: &LastConnection, carrier: &str) -> Vec<SocketAddr>" in LASTCONN, "")
+        # 3.5.26: the walk takes the family the run asked for, so a gateway proved
+        # on the other family is never handed back to the caller.
+        self.assertTrue("pub fn usable_peers(cached: &LastConnection, carrier: &str, want: &str) -> Vec<SocketAddr>" in LASTCONN, "")
         self.assertTrue("std::iter::once(&cached.peer).chain(cached.recent.iter())" in LASTCONN, "")
         self.assertTrue("peerRaw(toml)?.let { entries.add(it) }" in RING, "the record's own peer leads")
         self.assertTrue("entries.addAll(recentOf(toml))" in RING, "then recent, in order")
@@ -235,8 +237,8 @@ class Item4PinnedByUnitTests(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 627" in GRADLE, "")
-        self.assertTrue('versionName = "3.5.25"' in GRADLE, "")
+        self.assertTrue("versionCode = 628" in GRADLE, "")
+        self.assertTrue('versionName = "3.5.26"' in GRADLE, "")
 
 
 if __name__ == "__main__":
