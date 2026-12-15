@@ -206,6 +206,25 @@ fn set_groups(builder: &mut SslContextBuilder, groups: &str) -> Result<()> {
     })
 }
 
+/// The shape this process last wrote to the log, so a handshake that keeps it says
+/// nothing new; see `Fingerprint::note_shape` and [`forget_logged_shape`].
+static LAST_LOGGED_SHAPE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Forgets the shape this process last logged, so the FIRST handshake of the next
+/// session prints its own.
+///
+/// Without this the log would carry one shape line for the whole life of the app:
+/// a later connect that kept the same mode would say nothing, and a user reading
+/// the log of the connect in front of them could be looking at a line printed by
+/// the previous one.
+pub fn forget_logged_shape() {
+    let mut last = match LAST_LOGGED_SHAPE.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *last = None;
+}
+
 /// The TLS fingerprint of the handshakes of the tunnel and its setup: MASQUE over HTTP/2 and
 /// over HTTP/3, the calls to the WARP API and the DoH lookup of the ECH key, each with its
 /// own ALPN.
@@ -564,8 +583,7 @@ impl Fingerprint {
             self.sigalgs.as_deref().unwrap_or("boring's"),
             if self.ech_grease { "on" } else { "off" },
         );
-        static LAST_SHAPE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-        let mut last = match LAST_SHAPE.lock() {
+        let mut last = match LAST_LOGGED_SHAPE.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };

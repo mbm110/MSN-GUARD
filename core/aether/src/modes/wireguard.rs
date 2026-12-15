@@ -200,6 +200,9 @@ pub(crate) async fn run_wireguard(
     listeners: Listeners,
     lastconn_path: String,
 ) -> Result<()> {
+    // A new session: the first handshake of THIS connect prints its own shape
+    // instead of inheriting the line the previous connect left in the log.
+    crate::tls::forget_logged_shape();
     let candidates = wg_profile_candidates();
 
     let forced = pinned_peer();

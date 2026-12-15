@@ -128,8 +128,15 @@ class FamilyNamesResumeKeepalive(unittest.TestCase):
                       'self.permute_extensions', 'self.session_ticket',
                       'self.alps', 'self.cert_compression'):
             self.assertIn(field, shape, field)
-        # One line per change, not per handshake.
+        # One line per change, not per handshake...
         self.assertIn('if last.as_deref() != Some(shape.as_str()) {', shape)
+        # ...and every new session forgets the last one, so the first handshake of
+        # a connect prints that connect's shape instead of a line from the previous.
+        self.assertIn('static LAST_LOGGED_SHAPE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);',
+                      TLS)
+        self.assertIn('pub fn forget_logged_shape() {', TLS)
+        self.assertIn('tls::forget_logged_shape();', MASQUE)
+        self.assertIn('crate::tls::forget_logged_shape();', WIREGUARD)
 
     # ---- 3. names are legible, everything else is not ---------------------
 

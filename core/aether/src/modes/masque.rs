@@ -195,6 +195,9 @@ pub(crate) async fn run_masque(
     gool_inner: Option<String>,
 ) -> Result<()> {
     let _handoff = crate::handoff::session();
+    // A new session: the first handshake of THIS connect prints its own shape
+    // instead of inheriting the line the previous connect left in the log.
+    tls::forget_logged_shape();
     let forced = pinned_peer();
 
     // ==== the family this run was told to use, read once, before anything is
