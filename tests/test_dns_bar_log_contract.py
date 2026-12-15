@@ -389,8 +389,8 @@ class Strings(unittest.TestCase):
 class VersionPins(unittest.TestCase):
     def test_gradle(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 622", gradle)
-        self.assertIn('versionName = "3.5.20"', gradle)
+        self.assertIn("versionCode = 623", gradle)
+        self.assertIn('versionName = "3.5.21"', gradle)
 
     def test_every_contract_file_agrees(self):
         for rel in (
@@ -401,8 +401,8 @@ class VersionPins(unittest.TestCase):
             "tests/test_link_import_contract.py",
         ):
             text = read(rel)
-            self.assertIn("versionCode = 622", text, rel)
-            self.assertIn('versionName = "3.5.20"', text, rel)
+            self.assertIn("versionCode = 623", text, rel)
+            self.assertIn('versionName = "3.5.21"', text, rel)
             self.assertNotIn("versionCode = 556", text, rel)
 
 
