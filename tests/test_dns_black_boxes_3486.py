@@ -105,6 +105,7 @@ class EveryDnsBoxIsBlack(unittest.TestCase):
         self.assertEqual(
             sorted(owners),
             sorted([
+                "editSettingsLink",          # saved-settings editor — separate from DNS boxes
                 "showExportProfileDialog",   # export dialog — frame
                 "askPasswordDialog",         # password prompt — no outline
                 "editMasterDnsConfig",       # Basic tab

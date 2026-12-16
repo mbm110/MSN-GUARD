@@ -154,7 +154,8 @@ class TheSavedList(unittest.TestCase):
 
     def test_share_sends_the_stored_text(self):
         body = block('private fun shareSettingsLink(')
-        self.assertIn('putExtra(Intent.EXTRA_TEXT, AetherLinkStore.share(entry))', body)
+        self.assertIn('putExtra(Intent.EXTRA_TEXT, AetherLinkStore.share(fresh))', body)
+        self.assertIn('firstOrNull { it.id == entry.id }', body)
         self.assertIn('fun share(entry: Entry): String = entry.link', STORE)
 
 

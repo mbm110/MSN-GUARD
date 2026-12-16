@@ -587,6 +587,20 @@ class MainActivity : Activity() {
                     } else {
                         showDisconnected()
                     }
+                    val pendingSettings = settingsLinkSwitchId
+                    val pendingGeneration = settingsLinkSwitchGeneration
+                    pendingSettingsSession = null
+                    if (pendingSettings != null) {
+                        window.decorView.post {
+                            if (!isFinishing && !isDestroyed &&
+                                settingsLinkSwitchId == pendingSettings &&
+                                settingsLinkSwitchGeneration == pendingGeneration &&
+                                selectedSettingsLink()?.id == pendingSettings) {
+                                settingsLinkSwitchId = null
+                                onSettingsLinkDialTapped()
+                            }
+                        }
+                    }
                     // Second half of a transport swap started on the DNS bar.
                     // The service tears the old transport down before it
                     // broadcasts, so the ordinary connect path is clear here.
@@ -811,7 +825,12 @@ class MainActivity : Activity() {
         // is forbidden to make. It is selected from the DNS page instead.
         railProtocols = Protocol.entries.filter { it != Protocol.MASTERDNS }
         transportRail = TransportRail(this, palette, railProtocols.map { railLabel(it) }, perRow = 4) { index ->
+            preferences().edit().remove(SETTINGS_LINK_SELECTED).apply()
+            settingsLinkSwitchId = null
+            settingsLinkSwitchGeneration++
+            rebuildMasterDnsCards()
             updateConnectionMode(railProtocols[index])
+            renderMasterDnsBar()
         }
         // Height follows the grid rather than being a constant: the rail decides how
         // many rows six transports need, and a hardcoded dp(46) would squash them.
@@ -2497,7 +2516,7 @@ class MainActivity : Activity() {
         }
 
         for (config in configs) {
-            body.addView(masterDnsCard(config, isActive = config.id == activeId), LinearLayout.LayoutParams(
+            body.addView(masterDnsCard(config, isActive = config.id == activeId && selectedSettingsLink() == null), LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(8) })
         }
@@ -3058,7 +3077,105 @@ class MainActivity : Activity() {
         rebuildMasterDnsCards()
     }
 
+    private val SETTINGS_LINK_SELECTED = "settings_link_selected"
+    private var pendingSettingsSession: String? = null
+    private fun settingsSessionKey(entry: AetherLinkStore.Entry): String = entry.id + ":" + entry.link
+    private fun ownsSettingsSession(entry: AetherLinkStore.Entry): Boolean =
+        MsnGuardVpnService.savedSettingsSession == settingsSessionKey(entry)
+    private var settingsLinkSwitchGeneration = 0L
+    private var settingsLinkSwitchId: String? = null
+
+    private fun selectedSettingsLink(): AetherLinkStore.Entry? {
+        val id = preferences().getString(SETTINGS_LINK_SELECTED, "").orEmpty()
+        return AetherLinkStore.all(this).firstOrNull { it.id == id }
+    }
+
+    private fun selectSettingsLink(id: String) {
+        settingsLinkSwitchId = null
+        settingsLinkSwitchGeneration++
+        val entry = AetherLinkStore.all(this).firstOrNull { it.id == id } ?: return
+        val settings = (AetherLink.parse(entry.link) as? AetherLink.Outcome.Ok)?.settings ?: return
+        // Selecting is not applying: keep a running tunnel's configuration intact.
+        preferences().edit().putString(SETTINGS_LINK_SELECTED, id).apply()
+        if (!TunnelStatus.isActive() && visualState != OrbitDialView.State.CONNECTING) {
+            val plan = AetherLinkSettings.plan(settings)
+            plan.method?.let { core ->
+                Protocol.entries.firstOrNull { it.coreName == core }?.let { updateConnectionMode(it) }
+            }
+        }
+        rebuildMasterDnsCards()
+        renderMasterDnsBar()
+    }
+
+    private fun onSettingsLinkDialTapped() {
+        val entry = selectedSettingsLink() ?: return
+        if (settingsLinkSwitchId != null) {
+            settingsLinkSwitchId = null
+            settingsLinkSwitchGeneration++
+            renderMasterDnsBar()
+            return
+        }
+        if (TunnelStatus.isActive() || MasterDnsEngine.isRunning || SlipNetEngine.isRunning ||
+            visualState == OrbitDialView.State.CONNECTING) {
+            if (!ownsSettingsSession(entry)) {
+                settingsLinkSwitchId = entry.id
+                val generation = ++settingsLinkSwitchGeneration
+                window.decorView.postDelayed({
+                    if (settingsLinkSwitchGeneration == generation) {
+                        settingsLinkSwitchId = null
+                        renderMasterDnsBar()
+                    }
+                }, 10_000)
+            } else settingsLinkSwitchId = null
+            disconnectTunnelFromUi()
+            return
+        }
+        val settings = (AetherLink.parse(entry.link) as? AetherLink.Outcome.Ok)?.settings ?: return
+        val plan = AetherLinkSettings.plan(settings)
+        AetherLinkSettings.write(this, plan)
+        plan.method?.let { core ->
+            Protocol.entries.firstOrNull { it.coreName == core }?.let { updateConnectionMode(it) }
+        }
+        pendingSettingsSession = settingsSessionKey(entry)
+        toggleTunnel()
+    }
+
+    /** Uses the DNS bar's existing views, rows, icons and animator; no second dial. */
+    private fun renderSettingsLinkBar(entry: AetherLinkStore.Entry) {
+        val status = masterDnsBarStatus ?: return
+        val dot = masterDnsBarDot ?: return
+        val button = masterDnsBarButton ?: return
+        val info = masterDnsBarInfo ?: return
+        val owned = (ownsSettingsSession(entry) || pendingSettingsSession == settingsSessionKey(entry)) &&
+            selectedProtocol != Protocol.MASTERDNS
+        val up = owned && TunnelStatus.isActive() &&
+            (visualState == OrbitDialView.State.CONNECTED || visualState == OrbitDialView.State.DEGRADED)
+        val starting = (owned && visualState == OrbitDialView.State.CONNECTING) ||
+            settingsLinkSwitchId == entry.id
+        val row = when {
+            up -> BarRow(Strings.t("Connected"), connected, R.drawable.ic_stop_24dp, false)
+            starting && verifyInFlight -> BarRow(Strings.t("Verifying…"), palette.danger, R.drawable.ic_stop_24dp, true)
+            starting -> BarRow(Strings.t("Connecting…"), palette.danger, R.drawable.ic_stop_24dp, true)
+            else -> BarRow(Strings.t("Not connected"), palette.danger, R.drawable.ic_play_24dp, false)
+        }
+        status.text = entry.label + " · " + row.label
+        dot.background = statusDot(row.dotColor)
+        button.setImageResource(row.icon)
+        button.background = roundedBackground(if (up || row.spinning) palette.danger else palette.primary,
+            999, android.graphics.Color.TRANSPARENT)
+        setMasterDnsBarSpinning(row.spinning, button)
+        val ip = MsnGuardVpnService.lastMeasuredExitIp().ifBlank { coreExitIp }
+        if (up && ip.isNotBlank() && ip != Strings.t("IP unavailable") && IpFormatter.isRealCountry(coreExitCountry)) {
+            info.text = "${IpFormatter.flag(coreExitCountry)} ${IpFormatter.fit(ip).text}"
+            info.visibility = View.VISIBLE
+        } else info.visibility = View.GONE
+    }
+
     private fun selectMasterDnsConfig(id: String) {
+        settingsLinkSwitchId = null
+        settingsLinkSwitchGeneration++
+        preferences().edit().remove(SETTINGS_LINK_SELECTED).apply()
+        pendingSettingsSession = null
         // Selecting a card IS selecting the transport: the play button on this
         // page and the dial on MAIN both connect with whatever protocol the
         // rail says, so the card must set it — exactly like tapping a rail cell.
@@ -3221,6 +3338,10 @@ class MainActivity : Activity() {
      * logic, and the service's currentProtocol still decides what stops.
      */
     private fun onMasterDnsDialTapped() {
+        if (selectedSettingsLink() != null) {
+            onSettingsLinkDialTapped()
+            return
+        }
         // Gate on the config id, before any branch. selectedProtocol alone is not
         // enough: updateConnectionMode persists it in DEFAULT_PROTOCOL, so it can
         // still say MASTERDNS after the config is gone. With no config the else
@@ -3314,6 +3435,10 @@ class MainActivity : Activity() {
      * from the MAIN dial.
      */
     private fun renderMasterDnsBar() {
+        selectedSettingsLink()?.let {
+            renderSettingsLinkBar(it)
+            return
+        }
         val status = masterDnsBarStatus ?: return
         val dot = masterDnsBarDot ?: return
         val button = masterDnsBarButton ?: return
@@ -6759,12 +6884,118 @@ class MainActivity : Activity() {
      * delete. The row is built the same way the DNS cards are, so the list reads as
      * one list.
      */
+    /** Local draft only; dismissing this form never writes settings or storage. */
+    private fun editSettingsLink(entry: AetherLinkStore.Entry) {
+        val current = AetherLinkStore.all(this).firstOrNull { it.id == entry.id } ?: return
+        val original = (AetherLink.parse(current.link) as? AetherLink.Outcome.Ok)?.settings ?: return
+        var draft = original
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(12))
+        }
+        fun field(title: String, value: String?): com.google.android.material.textfield.TextInputEditText {
+            body.addView(label(Strings.t(title), 12f, palette.muted))
+            val box = com.google.android.material.textfield.TextInputLayout(this).apply {
+                isHintEnabled = false
+            }
+            val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                setText(value.orEmpty())
+                setTextColor(palette.ink)
+                setSingleLine(true)
+            }
+            box.addView(edit)
+            body.addView(box)
+            return edit
+        }
+        fun pick(title: String, choices: List<String>, selected: Int, change: (Int) -> Unit) {
+            body.addView(label(Strings.t(title), 12f, palette.muted))
+            body.addView(masterDnsDropdown(choices, selected.coerceAtLeast(0), change))
+        }
+        val name = field("Name", current.label)
+        val gateway = field("Gateway", original.gateway)
+        pick("Method", AetherLink.Method.entries.map { it.token }, original.method.ordinal) {
+            draft = draft.copy(method = AetherLink.Method.entries[it])
+        }
+        pick("Transport", AetherLink.Transport.entries.map { it.token }, original.transport.ordinal) {
+            draft = draft.copy(transport = AetherLink.Transport.entries[it])
+        }
+        pick("IP version", AetherLink.IpMode.entries.map { it.token }, original.ip.ordinal) {
+            draft = draft.copy(ip = AetherLink.IpMode.entries[it])
+        }
+        pick("Scan mode", AetherLink.Scan.entries.map { it.token }, original.scan.ordinal) {
+            draft = draft.copy(scan = AetherLink.Scan.entries[it])
+        }
+        pick("TLS fingerprint", AetherLink.Print.entries.map { it.token }, original.print.ordinal) {
+            draft = draft.copy(print = AetherLink.Print.entries[it])
+        }
+        pick("Opener", AetherLink.Opener.entries.map { it.token }, original.opener.ordinal) {
+            draft = draft.copy(opener = AetherLink.Opener.entries[it])
+        }
+        val sni = field("Server name", original.sni)
+        val outer = field("Outer gateway", original.outer)
+        val inner = field("Inner gateway", original.inner)
+        val dns = field("DNS", original.dns)
+        val nat64 = field("NAT64", original.nat64)
+        val exit = field("exit_loc", original.exitLoc)
+        val noize = field("noize", original.noize)
+        val echDns = field("ech_dns", original.echDns)
+        val echDomain = field("ech_domain", original.echDomain)
+        val fragmentSize = field("fragment_size", original.fragmentSize)
+        val fragmentDelay = field("fragment_delay", original.fragmentDelay)
+        pick("Fragmentation", listOf(Strings.t("Off"), Strings.t("On")), if (original.fragment) 1 else 0) {
+            draft = draft.copy(fragment = it == 1)
+        }
+        pick("ECH", listOf(Strings.t("Off"), Strings.t("On")), if (original.ech) 1 else 0) {
+            draft = draft.copy(ech = it == 1)
+        }
+        val extraFields = original.extras.mapValues { (key, value) -> field(key, value) }
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(Strings.t("Edit"))
+            .setView(android.widget.ScrollView(this).apply { addView(body) })
+            .setNegativeButton(Strings.t("Cancel"), null)
+            .setPositiveButton(Strings.t("Save"), null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                fun value(edit: com.google.android.material.textfield.TextInputEditText): String? =
+                    edit.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                val candidate = draft.copy(
+                    label = value(name) ?: AetherLink.DEFAULT_LABEL,
+                    gateway = value(gateway), sni = value(sni), outer = value(outer), inner = value(inner),
+                    dns = value(dns), nat64 = value(nat64), exitLoc = value(exit), noize = value(noize),
+                    echDns = value(echDns), echDomain = value(echDomain),
+                    fragmentSize = value(fragmentSize), fragmentDelay = value(fragmentDelay),
+                    extras = extraFields.mapNotNull { (key, edit) -> value(edit)?.let { key to it } }.toMap(),
+                )
+                val link = AetherLink.build(candidate)
+                val checked = AetherLink.parse(link) as? AetherLink.Outcome.Ok
+                if (checked == null || checked.notes.any {
+                        it == AetherLink.Note.VALUE_DROPPED || it == AetherLink.Note.GATEWAY_DROPPED ||
+                            it == AetherLink.Note.HOP_DROPPED
+                    } || (candidate.method.hops == 1 && candidate.gateway != null && checked.settings.gateway == null)
+                ) {
+                    toastShort(Strings.t("This settings link could not be read"))
+                    return@setOnClickListener
+                }
+                if (!AetherLinkStore.update(this, current.id, link, candidate.label)) {
+                    toastShort(Strings.t("Another saved setting already holds these values"))
+                    return@setOnClickListener
+                }
+                rebuildMasterDnsCards()
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
     private fun settingsLinkRow(entry: AetherLinkStore.Entry): View {
+        val selected = selectedSettingsLink()?.id == entry.id
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setOnClickListener { selectSettingsLink(entry.id) }
             setPadding(dp(14), dp(12), dp(14), dp(10))
             background = roundedBackground(
-                palette.surface, 12, Sculpt.withAlpha(palette.divider, 0.9f),
+                palette.surface, 12, if (selected) palette.primary else Sculpt.withAlpha(palette.divider, 0.9f),
             )
         }
         val parsed = AetherLink.parse(entry.link)
@@ -6785,7 +7016,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), 0, 0)
         }
         actions.addView(linkAction(Strings.t("Share")) { shareSettingsLink(entry) })
-        actions.addView(linkAction(Strings.t("Edit")) { showSettingsLinkCard(entry.link, editing = entry) })
+        actions.addView(linkAction(Strings.t("Edit")) { editSettingsLink(entry) })
         actions.addView(linkAction(Strings.t("Delete")) { confirmDeleteSettingsLink(entry) })
         card.addView(actions)
         return card
@@ -6800,15 +7031,16 @@ class MainActivity : Activity() {
 
     /** Shares the link as it was saved — the stored text, never a rebuild. */
     private fun shareSettingsLink(entry: AetherLinkStore.Entry) {
+        val fresh = AetherLinkStore.all(this).firstOrNull { it.id == entry.id } ?: return
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, AetherLinkStore.share(entry))
+            putExtra(Intent.EXTRA_TEXT, AetherLinkStore.share(fresh))
         }
         try {
             startActivity(Intent.createChooser(send, Strings.t("Share settings link")))
         } catch (_: Exception) {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("settings link", entry.link))
+            clipboard.setPrimaryClip(ClipData.newPlainText("settings link", fresh.link))
             toastShort(Strings.t("Settings link copied"))
         }
     }
@@ -8986,7 +9218,12 @@ class MainActivity : Activity() {
             alpha = if (protocol.androidAvailable) 1f else DISABLED_ALPHA
             setOnClickListener {
                 if (!protocol.androidAvailable) return@setOnClickListener
+                preferences().edit().remove(SETTINGS_LINK_SELECTED).apply()
+                settingsLinkSwitchId = null
+                settingsLinkSwitchGeneration++
+                rebuildMasterDnsCards()
                 if (protocol != selectedProtocol) updateConnectionMode(protocol)
+                renderMasterDnsBar()
                 closeModeScreen()
             }
 
@@ -15603,6 +15840,13 @@ class MainActivity : Activity() {
      * there nothing honest to dial, and then it says so instead of guessing.
      */
     private fun onMainDialTapped() {
+        if (settingsLinkSwitchId != null) {
+            settingsLinkSwitchId = null
+            settingsLinkSwitchGeneration++
+            pendingSettingsSession = null
+            renderMasterDnsBar()
+            return
+        }
         // A live session of either kind goes down the old path untouched: the
         // stop half must behave exactly as it did before this guard existed, and
         // a DNS session does not set TunnelStatus, so it is named here — otherwise
@@ -15613,6 +15857,10 @@ class MainActivity : Activity() {
             visualState == OrbitDialView.State.CONNECTING
         ) {
             toggleTunnel()
+            return
+        }
+        if (selectedSettingsLink() != null) {
+            onSettingsLinkDialTapped()
             return
         }
         if (selectedProtocol == Protocol.MASTERDNS) {
@@ -15684,7 +15932,9 @@ class MainActivity : Activity() {
         showConnecting()
         startForegroundService(Intent(this, MsnGuardVpnService::class.java)
             .setAction(MsnGuardVpnService.ACTION_CONNECT)
-            .putExtra(MsnGuardVpnService.EXTRA_CONFIG, config))
+            .putExtra(MsnGuardVpnService.EXTRA_CONFIG, config)
+            .putExtra(MsnGuardVpnService.EXTRA_SAVED_SETTINGS_SESSION, pendingSettingsSession))
+        pendingSettingsSession = null
     }
 
     /** The dedicated Foxy settings page, swapped in over the main content. */

@@ -942,6 +942,9 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
          */
         private const val SHARD_THROUGHPUT_WRITE_INTERVAL_MS = 60_000L
 
+        @Volatile var savedSettingsSession: String? = null
+            private set
+        const val EXTRA_SAVED_SETTINGS_SESSION = "saved_settings_session"
         const val ACTION_CONNECT = "com.msnguard.vpn.CONNECT"
         const val ACTION_DISCONNECT = "com.msnguard.vpn.DISCONNECT"
         const val ACTION_CANCEL_CONNECT = "com.msnguard.vpn.CANCEL_CONNECT"
@@ -2920,6 +2923,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         }
         when (intent?.action) {
             ACTION_CONNECT -> intent.getStringExtra(EXTRA_CONFIG)?.let { config ->
+                savedSettingsSession = intent.getStringExtra(EXTRA_SAVED_SETTINGS_SESSION)
                 // A fresh user-initiated connect clears both the "user switched it
                 // off" latch and the backoff counter, so a manual retry always
                 // starts from the first, shortest delay.
@@ -7245,6 +7249,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
 
 
     private fun stopTunnel(notify: Boolean = true, teardownService: Boolean = true) {
+        savedSettingsSession = null
         stopRequested.set(true)
         // Work 6: one line per chained session with the facts a speed report needs
         // — what carried it, which country it exited from, how long the warm-up
