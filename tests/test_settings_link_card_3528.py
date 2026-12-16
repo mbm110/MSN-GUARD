@@ -51,6 +51,10 @@ class TheConfirmCard(unittest.TestCase):
         self.assertIn('dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)', card)
         self.assertLess(card.index('setOnShowListener'), apply_at)
         self.assertNotIn('AetherLinkSettings.write(', card)
+        # And nothing in the store is touched either: the card only reads.
+        self.assertNotIn('AetherLinkStore.add(', card)
+        self.assertNotIn('AetherLinkStore.update(', card)
+        self.assertNotIn('AetherLinkStore.remove(', card)
         # Cancel is bound to nothing: no listener, no write.
         self.assertIn('setNegativeButton(Strings.t("Cancel"), null)', card)
 

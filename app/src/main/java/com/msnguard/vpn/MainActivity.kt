@@ -6643,9 +6643,16 @@ class MainActivity : Activity() {
                 return
             }
         }
-        if (editing != null && !AetherLinkStore.update(this, editing.id, link, settings.label)) {
-            toastShort(Strings.t("Another saved setting already holds these values"))
-            return
+        if (editing != null) {
+            // Checked, never written: an edit whose settings another entry already
+            // holds is refused here, and the entry is only touched after Apply.
+            val wanted = AetherLinkStore.same(link)
+            val clash = AetherLinkStore.all(this)
+                .firstOrNull { it.id != editing.id && AetherLinkStore.same(it.link) == wanted }
+            if (clash != null) {
+                toastShort(Strings.t("Another saved setting already holds these values"))
+                return
+            }
         }
 
         val body = LinearLayout(this).apply {
@@ -6785,7 +6792,7 @@ class MainActivity : Activity() {
     }
 
     private fun linkAction(text: String, onClick: () -> Unit): TextView =
-        label(text, 13f, palette.accent).apply {
+        label(text, 13f, palette.primary).apply {
             setPadding(0, dp(6), dp(20), dp(6))
             isClickable = true
             setOnClickListener { onClick() }
