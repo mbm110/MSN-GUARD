@@ -204,7 +204,7 @@ object AetherLink {
             notes += Note.VALUE_DROPPED
         }
         // java.net.URI, not the platform Uri: this file stays off Android, and
-        // `host` (not the platform-only `idnHost`) is what it offers.
+        // `host` is what it offers (the platform Uri's own host field is Android-only).
         val bare = (uri.host ?: "").replace("[", "").replace("]", "")
         val gateway = endpoint(bare, uri.port)
         if (gateway == null && bare.isNotEmpty()) notes += Note.GATEWAY_DROPPED
