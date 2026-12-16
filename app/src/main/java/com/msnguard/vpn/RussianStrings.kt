@@ -947,6 +947,7 @@ internal object RussianStrings {
         // 3.4.82 (work 2): the two live pool cards on the DNS page.
         "Active Resolvers" to "Активные резолверы",
         "Valid Resolvers" to "Проверенные резолверы",
+        "Clipboard contains neither a DNS config link nor a Warp settings link" to "В буфере обмена нет ни ссылки конфигурации DNS, ни ссылки настроек Warp",
         "No share link found" to "Ссылка не найдена",
         "Device ID" to "ID устройства",
         "Copied to clipboard" to "Скопировано в буфер обмена",

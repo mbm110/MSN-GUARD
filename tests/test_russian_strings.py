@@ -36,7 +36,8 @@ class RussianStringsContract(unittest.TestCase):
         # notes under them, and the mode names those rows choose between.
         # 1216 since 3.5.28: the settings-link card, its refusals, the three saved
         # buttons and the nine field labels those rows read.
-        self.assertEqual(len(keys), 1216)
+        # 1217 since 3.5.30: the shared clipboard-paste refusal.
+        self.assertEqual(len(keys), 1217)
 
     def test_placeholders_and_russian_copy(self):
         for key, value in RUSSIAN_ROWS:

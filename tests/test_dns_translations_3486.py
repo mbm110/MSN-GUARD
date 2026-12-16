@@ -95,6 +95,7 @@ DNS_FUNCTIONS = [
     "private fun dnsScanLabelLine(",
     "private fun openDnsScreen(",
     "private fun showMasterDnsAddSheet(",
+    "private fun pasteMasterDnsLink(",
     "private fun buildMasterDnsAddPopup(",
     "private fun showDnsIntroPopup(",
     "private fun addDnsField(",
@@ -178,7 +179,9 @@ class TheCatalogsAreWellFormed(unittest.TestCase):
     def test_the_dns_surface_was_found(self):
         # If a function is renamed or moved, this drops and the coverage test
         # below would pass on a smaller surface. Pin the size.
-        self.assertEqual(len(DNS), 221)
+        # 3.5.30: pasteMasterDnsLink joins the scan — shared clipboard paste
+        # carries its own "neither format" refusal string.
+        self.assertEqual(len(DNS), 222)
 
 
 class Item1DnsSurface(unittest.TestCase):

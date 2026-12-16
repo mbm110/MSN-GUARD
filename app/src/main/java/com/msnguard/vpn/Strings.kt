@@ -1101,6 +1101,7 @@ object Strings {
         // 3.4.82 (work 2): the two live pool cards on the DNS page.
         "Active Resolvers" to Triple("Active Resolvers", "ریزالورهای فعال", "活动解析器"),
         "Valid Resolvers" to Triple("Valid Resolvers", "ریزالورهای معتبر", "有效解析器"),
+        "Clipboard contains neither a DNS config link nor a Warp settings link" to Triple("Clipboard contains neither a DNS config link nor a Warp settings link", "متن حافظه نه لینک کانفیگ DNS دارد نه لینک تنظیمات وارپ", "剪贴板中既没有 DNS 配置链接，也没有 Warp 设置链接"),
         "No share link found" to Triple("No share link found", "لینک اشتراکی پیدا نشد", "未找到分享链接"),
         "Import settings link" to Triple("Import settings link", "ورود لینک تنظیمات", "导入设置链接"),
         "No settings link found" to Triple("No settings link found", "لینک تنظیماتی پیدا نشد", "未找到设置链接"),

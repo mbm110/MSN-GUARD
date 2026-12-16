@@ -98,8 +98,9 @@ class TheEntryPoints(unittest.TestCase):
 
     def test_the_dns_sheet_carries_the_entry_and_warp_settings_does_not(self):
         sheet = block('private fun showMasterDnsAddSheet(')
-        self.assertIn('{ importSettingsLink() }', sheet)
-        self.assertIn('Strings.t("Import settings link")', sheet)
+        # Shared clipboard import replaces the separate menu entry.
+        self.assertNotIn('{ importSettingsLink() }', sheet)
+        self.assertIn('{ pasteMasterDnsLink() }', sheet)
         # The instruction was explicit: no new button on the Warp Setting screen.
         warp = block('private fun openWarpSettingScreen(')
         self.assertNotIn('importSettingsLink', warp)

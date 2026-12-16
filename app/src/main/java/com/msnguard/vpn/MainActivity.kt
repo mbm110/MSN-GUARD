@@ -6584,14 +6584,11 @@ class MainActivity : Activity() {
             { editMasterDnsConfig(null) },
             { pasteMasterDnsLink() },
             { importMasterDnsConfigsFromInternet() },
-            // 3.5.28: the settings link, beside the DNS links it sits with.
-            { importSettingsLink() },
         )
         val labels = listOf(
             Strings.t("Add manually"),
             Strings.t("Paste a share link"),
             Strings.t("Import Configs From Internet"),
-            Strings.t("Import settings link"),
         )
         // Built once, reused after that. The first tap paid for the adapter, the
         // first row inflation, the popup window and its measure/layout; every
@@ -6649,7 +6646,12 @@ class MainActivity : Activity() {
             toastShort(Strings.t("Clipboard is empty"))
             return
         }
-        importMasterDnsLinks(text, openPage = false)
+        when (val target = DnsClipboardImport.detect(text)) {
+            DnsClipboardImport.Target.Dns -> importMasterDnsLinks(text, openPage = false)
+            is DnsClipboardImport.Target.Settings -> showSettingsLinkCard(target.link, editing = null)
+            DnsClipboardImport.Target.Unrecognized -> toastShort(Strings.t(
+                "Clipboard contains neither a DNS config link nor a Warp settings link"))
+        }
     }
 
     /**
