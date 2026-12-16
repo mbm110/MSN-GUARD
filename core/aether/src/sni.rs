@@ -172,6 +172,31 @@ static PROOF: Mutex<Option<crate::sni_proof::NameProof>> = Mutex::new(None);
 /// loop above knows the gateway is not to blame.
 static STALLED: AtomicBool = AtomicBool::new(false);
 
+/// The names the scan's own proof accepted on the gateway it found, in priority
+/// order.
+///
+/// In memory, for one session and one gateway: it is the list the live tunnel
+/// falls back through when the name it is running goes silent, so the next name
+/// it tries was proved on this same gateway minutes ago instead of being a guess
+/// or a reason to rescan.
+static RING: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// Records the accepted names of this run's proof: every name that answered, in
+/// the order the scan owes them, the winner first.
+pub(crate) fn proven_ring(names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    *RING.lock().unwrap_or_else(PoisonError::into_inner) = Some(names.to_vec());
+}
+
+fn ring() -> Option<Vec<String>> {
+    RING.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .filter(|names| !names.is_empty())
+}
+
 fn with_proof<R>(check: impl FnOnce(&mut crate::sni_proof::NameProof) -> R) -> R {
     let mut guard = PROOF.lock().unwrap_or_else(PoisonError::into_inner);
     check(guard.get_or_insert_with(Default::default))
@@ -180,6 +205,7 @@ fn with_proof<R>(check: impl FnOnce(&mut crate::sni_proof::NameProof) -> R) -> R
 pub(crate) fn reset_retries() {
     *RETRIES.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *PROOF.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *RING.lock().unwrap_or_else(PoisonError::into_inner) = None;
     STALLED.store(false, Ordering::Relaxed);
 }
 
@@ -211,6 +237,21 @@ pub fn candidates() -> Result<Vec<String>> {
                 .map(|saved| saved.name)
         });
     let mut names = order(&setting, preferred.as_deref().map(str::trim), offset());
+    // The names this run's proof accepted lead the list, in the order it accepted
+    // them: the highest-priority name that answered is the one the tunnel starts
+    // on, and each name behind it is a fallback that already proved itself on the
+    // gateway the tunnel is dialling. A name the list does not hold keeps its
+    // place after them.
+    if let Some(ring) = ring() {
+        let mut front: Vec<String> = Vec::new();
+        for name in &ring {
+            if let Some(at) = names.iter().position(|known| known == name) {
+                front.push(names.remove(at));
+            }
+        }
+        front.extend(names);
+        names = front;
+    }
     if let Some(path) = profile.as_ref() {
         if let Some(retries) = RETRIES.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
             retries.prioritize(path, &mut names);

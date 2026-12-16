@@ -624,6 +624,8 @@ async fn open_bootstrap_h2(cfg: &TunnelConfig, via: &Via) -> Result<BootstrapH2>
             pin_endpoint: true,
             expected_pins: consts::MASQUE_PINS,
             ech_config_list: cfg.ech_config_list.clone(),
+            // The assisted handshake does not prove a keepalive here.
+            wire: None,
         };
         let task = tokio::spawn(crate::upstream::through(
             upstream.clone(),

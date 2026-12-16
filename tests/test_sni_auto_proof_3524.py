@@ -97,13 +97,15 @@ class AutoProof(unittest.TestCase):
         # 3.5.26: the stall branch is now the one that had NO payload either — a
         # missing ACK on a carrying tunnel is logged and does not close it.
         self.assertIn('crate::sni::keepalive_lost();',
-                      h2.split('no PONG, no payload; the edge is silent, closing')[1])
+                      h2.split('no PONG, no payload; {} since it was queued; the edge is silent, closing')[1])
         self.assertIn('crate::sni::returned();', h2.split('let got_data = drain_capsules')[1])
         self.assertIn('crate::sni::returned();', h3.split('if got_data && ready_fired')[1])
 
         # A name that stalls is the name's fault, not the gateway's.
         loop = masque.split('let ended = match &gool_inner')[1].split('match ended {')[0]
-        self.assertIn('if crate::sni::take_stalled() {', loop)
+        # 3.5.27 keeps the verdict in a value, so the handover can say which name
+        # goes up next on the same gateway.
+        self.assertIn('let stalled = crate::sni::take_stalled();', loop)
         self.assertIn('strikes.excuse();', loop)
         self.assertLess(loop.index('take_stalled()'), loop.index('strikes.excuse();'))
         self.assertLess(loop.index('strikes.excuse();'), loop.index('strikes.ended(started.elapsed());'))
@@ -143,7 +145,7 @@ class AutoProof(unittest.TestCase):
             ('sni_proof', 'self.in_use && self.returned && self.answered', 'self.in_use'),
             ('masque_h2', 'crate::sni::keepalive_lost();', ''),
             ('masque_h2', 'crate::sni::keepalive_answered();', ''),
-            ('modes/masque', 'if crate::sni::take_stalled() {', 'if false {'),
+            ('modes/masque', 'let stalled = crate::sni::take_stalled();', 'let stalled = false;'),
             ('modes/masque', 'strikes.excuse();', 'strikes.forgive();'),
         ]:
             with self.subTest(mutation=before):

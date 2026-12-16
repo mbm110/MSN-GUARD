@@ -683,6 +683,25 @@ pub async fn hunt_best_gateway_avoiding(
         st.target_successes = st.target_successes.min(MASQUE_H3_ENOUGH);
         st.quiet_after_first = st.quiet_after_first.min(MASQUE_H3_LAST_LOOK);
     }
+    // Both families are asked for in "both", so both have to be ASKED: the scan
+    // stops once it has enough answers, and a list that ran all its IPv4
+    // candidates first would satisfy that target before an IPv6 one was ever
+    // tried — the field log that said "dual-stack" while only IPv4 had been
+    // probed. Interleaved, the first probes hold one of each, the winner's family
+    // is whichever actually answered, and it is recorded from the address itself.
+    let candidates = if effective_ip == IpScan::Both {
+        interleave_families(candidates)
+    } else {
+        candidates
+    };
+    if effective_ip == IpScan::Both {
+        let six = candidates.iter().filter(|(ip, _)| ip.is_ipv6()).count();
+        log::info!(
+            "[*] both families are being scanned: {} IPv6 candidate(s) and {} IPv4 candidate(s), interleaved",
+            six,
+            candidates.len().saturating_sub(six)
+        );
+    }
     let candidates = leave_out(candidates, avoid);
     if !avoid.is_empty() {
         log::info!(
@@ -744,31 +763,18 @@ pub async fn hunt_best_gateway_avoiding(
             // the highest-priority name that proved itself, and it is saved here —
             // the proof is the full check, not a handshake.
             if crate::masque_h2::enabled() && crate::masque::data_check_enabled() {
-                // The name the profile saved comes first, alone: it proved this
-                // same handshake on a gateway already, so asking it once is one
-                // tunnel instead of a race. Nothing above it is left untested, so
-                // the priority rule still holds; only a name that fails hands the
-                // round to the rest of the list, in parallel.
+                // The name the profile saved leads the list it is tested in
+                // (`sni::candidates` puts it first), but it no longer ends the
+                // scan on its own: a saved name that answered here and then went
+                // silent on the live tunnel is the failure this pass is for, so
+                // every other name is still tested and the winner is the highest
+                // name in priority order that answered.
                 if let Some(name) = crate::sni::trusted_cached() {
-                    if let Some(at) = name_index(probe, &name) {
-                        let cfg = h2_config(probe, pr.ip, pr.port, at);
-                        let budget = crate::masque_h2::prove_timeout(st.per_probe_timeout);
-                        if let Ok(rtt) = crate::masque_h2::prove_h2(&cfg, budget).await {
-                            pr.guise = at;
-                            pr.rtt = rtt;
-                            log::info!(
-                                "[+] saved MASQUE SNI {name} proved again on {}:{} and stays",
-                                pr.ip,
-                                pr.port
-                            );
-                            return Ok(pr);
-                        }
-                        log::warn!(
-                            "[-] saved MASQUE SNI {name} did not prove on {}:{}; testing the rest",
-                            pr.ip,
-                            pr.port
-                        );
-                    }
+                    log::info!(
+                        "[*] the saved name {name} leads; all names still get tested on {}:{}",
+                        pr.ip,
+                        pr.port
+                    );
                 }
                 match race_names(probe, pr.ip, pr.port, &st).await {
                     Some((guise, rtt)) => {
@@ -880,6 +886,33 @@ where
     best
 }
 
+/// The candidate list with the two families woven together, IPv6 first in each
+/// pair: every window of the scan then holds one of each, so "both" cannot answer
+/// itself with IPv4 alone.
+fn interleave_families(list: Vec<(IpAddr, u16)>) -> Vec<(IpAddr, u16)> {
+    let mut six: Vec<(IpAddr, u16)> = Vec::new();
+    let mut four: Vec<(IpAddr, u16)> = Vec::new();
+    for candidate in list {
+        if candidate.0.is_ipv6() {
+            six.push(candidate);
+        } else {
+            four.push(candidate);
+        }
+    }
+    let mut out = Vec::with_capacity(six.len() + four.len());
+    let mut six = six.into_iter();
+    let mut four = four.into_iter();
+    loop {
+        let next_six = six.next();
+        let next_four = four.next();
+        if next_six.is_none() && next_four.is_none() {
+            return out;
+        }
+        out.extend(next_six);
+        out.extend(next_four);
+    }
+}
+
 fn log_scan_end(found: bool, quiet: bool) {
     if !found {
         log::warn!("[-] scan deadline reached with no gateway");
@@ -939,13 +972,13 @@ fn h2_config(
         pin_endpoint: true,
         expected_pins: crate::consts::MASQUE_PINS,
         ech_config_list: probe.ech_config_list.as_ref().map(|a| a.to_vec()),
+        // Every probe and every tunnel of this connection counts its own bytes on
+        // the socket: the keepalive then dates the frame itself instead of
+        // assuming it left.
+        wire: Some(std::sync::Arc::new(crate::fragment::WireStats::default())),
     }
 }
 
-/// The index of `name`'s first guise, the one its group starts at.
-fn name_index(probe: &MasqueProbe, name: &str) -> Option<usize> {
-    probe.guises.iter().position(|guise| guise.sni == name)
-}
 
 /// The names raced against one gateway, in the order they are owed.
 ///
@@ -956,9 +989,12 @@ fn name_index(probe: &MasqueProbe, name: &str) -> Option<usize> {
 /// the same number of full handshakes the gateway scan already keeps in flight, so
 /// nothing here asks the engine for more than it does today.
 ///
-/// A batch is judged whole before the next one opens, so the winner is the highest
-/// name in priority order that passed — never the fastest one — and a lower name is
-/// never announced while a higher one is still untested.
+/// EVERY name is tested, however early one of them passes: a pass in the first
+/// batch says nothing about the names behind it, and a name that only fails on a
+/// live tunnel is exactly the one this pass exists to catch. A batch is judged
+/// whole before the next one opens, and the names inside a batch are read in
+/// order, so the winner is the highest name in priority order that passed — never
+/// the fastest one, and never merely the first name of the first batch.
 async fn race_names(
     probe: &MasqueProbe,
     ip: IpAddr,
@@ -969,16 +1005,24 @@ async fn race_names(
     if groups.len() < 2 {
         return None;
     }
+    let total = groups.len();
     let batch = st.concurrency.max(1);
     let budget = crate::masque_h2::prove_timeout(st.per_probe_timeout);
     log::info!(
-        "[*] testing {} names on {}:{} in batches of {}, {:?} each (keepalive included)",
-        groups.len(),
+        "[*] testing all {} names on {}:{} in batches of {}, {:?} each (keepalive included)",
+        total,
         ip,
         port,
         batch,
         budget
     );
+    let mut winner: Option<(usize, Duration)> = None;
+    let mut answered = 0usize;
+    // Every name that answered, in priority order: the live tunnel falls back
+    // through this list on the gateway found here, so a name that passes the
+    // proof and then goes silent costs a name, not the gateway and not the
+    // connection.
+    let mut accepted: Vec<usize> = Vec::new();
     let mut base = 0usize;
     for chunk in groups.chunks(batch) {
         let runs = chunk.iter().enumerate().map(|(at, group)| {
@@ -988,26 +1032,66 @@ async fn race_names(
             let sni = group[0].sni.clone();
             async move {
                 let cfg = h2_config(&round, ip, port, 0);
-                match crate::masque_h2::prove_h2(&cfg, budget).await {
-                    Ok(rtt) => {
-                        log::info!("[+] name {sni} proved on {ip}:{port} rtt={rtt:?}");
-                        Some((index, rtt))
-                    }
-                    Err(e) => {
-                        log::info!("[-] name {sni} did not prove on {ip}:{port}: {e}");
-                        None
-                    }
-                }
+                let outcome = crate::masque_h2::prove_h2(&cfg, budget).await;
+                (index, sni, outcome)
             }
         });
-        // In order, so the first passer of the batch is the highest-priority one.
         let results = futures::future::join_all(runs).await;
-        if let Some(found) = results.into_iter().flatten().next() {
-            return Some(found);
+        for (index, sni, outcome) in results {
+            match outcome {
+                Ok(rtt) => {
+                    answered += 1;
+                    accepted.push(index);
+                    log::info!(
+                        "[+] name {}/{} {sni} proved on {ip}:{port} rtt={rtt:?}",
+                        index + 1,
+                        total
+                    );
+                    if winner.is_none() {
+                        winner = Some((index, rtt));
+                    }
+                }
+                Err(e) => log::info!(
+                    "[-] name {}/{} {sni} did not prove on {ip}:{port}: {e}",
+                    index + 1,
+                    total
+                ),
+            }
         }
         base += chunk.len();
     }
-    None
+    // The ring the live tunnel keeps: every name this pass accepted, in the same
+    // priority order, so the highest one is used first and each next one is a
+    // fallback that was proved here — on this gateway — rather than a guess.
+    let ring: Vec<String> = accepted.iter().map(|at| groups[*at][0].sni.clone()).collect();
+    if !ring.is_empty() {
+        crate::sni::proven_ring(&ring);
+        log::info!(
+            "[+] accepted on {ip}:{port}, in priority order ({}): {}",
+            ring.len(),
+            ring.join(", ")
+        );
+    }
+    match winner {
+        Some((index, rtt)) => {
+            log::info!(
+                "[+] {} of {} names answered on {ip}:{port}; the winner is {} (priority {}/{})",
+                answered,
+                total,
+                groups[index][0].sni,
+                index + 1,
+                total
+            );
+            Some((index, rtt))
+        }
+        None => {
+            log::warn!(
+                "[-] none of the {} names answered on {ip}:{port}",
+                total
+            );
+            None
+        }
+    }
 }
 
 async fn verify_one(

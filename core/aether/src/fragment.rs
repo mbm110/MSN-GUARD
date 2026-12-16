@@ -142,12 +142,47 @@ pub fn sni_host_range(buf: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
+/// What actually crossed the socket, counted under TLS so the numbers are the
+/// bytes the network carried — a keepalive's frame included, which no capsule
+/// counter can see.
+///
+/// One of these is handed to the stream of a tunnel whose keepalive has to be
+/// proved: the last resort when a log has to answer "did the PING leave, and did
+/// anything come back?" instead of "the connection is stalled".
+#[derive(Debug, Default)]
+pub struct WireStats {
+    out: std::sync::atomic::AtomicU64,
+    down: std::sync::atomic::AtomicU64,
+}
+
+impl WireStats {
+    /// Bytes written and read so far: (out, in).
+    pub fn totals(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.out.load(Relaxed), self.down.load(Relaxed))
+    }
+
+    fn add_out(&self, n: usize) {
+        if n > 0 {
+            self.out.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn add_down(&self, n: usize) {
+        if n > 0 {
+            self.down.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 pub struct FragmentingStream<S> {
     inner: S,
     cfg: FragmentConfig,
     fragmenting: bool,
     first_write: bool,
     pending_delay: Option<Pin<Box<tokio::time::Sleep>>>,
+    /// Set only where the caller wants the socket's own byte counts.
+    stats: Option<std::sync::Arc<WireStats>>,
 }
 
 impl<S> FragmentingStream<S> {
@@ -158,6 +193,16 @@ impl<S> FragmentingStream<S> {
             cfg,
             first_write: true,
             pending_delay: None,
+            stats: None,
+        }
+    }
+
+    /// The same stream, counting every byte that reaches the socket and every byte
+    /// it brings back, for a caller that has to prove a keepalive on the wire.
+    pub fn counting(inner: S, cfg: FragmentConfig, stats: std::sync::Arc<WireStats>) -> Self {
+        Self {
+            stats: Some(stats),
+            ..Self::new(inner, cfg)
         }
     }
 }
@@ -173,7 +218,14 @@ where
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         this.fragmenting = false;
-        Pin::new(&mut this.inner).poll_read(cx, buf)
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut this.inner).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = &polled {
+            if let Some(stats) = &this.stats {
+                stats.add_down(buf.filled().len().saturating_sub(before));
+            }
+        }
+        polled
     }
 }
 
@@ -189,7 +241,11 @@ where
         let this = self.get_mut();
 
         if buf.is_empty() || !this.fragmenting {
-            return Pin::new(&mut this.inner).poll_write(cx, buf);
+            let polled = Pin::new(&mut this.inner).poll_write(cx, buf);
+            if let (Poll::Ready(Ok(n)), Some(stats)) = (&polled, &this.stats) {
+                stats.add_out(*n);
+            }
+            return polled;
         }
 
         if let Some(sleep) = this.pending_delay.as_mut() {
@@ -210,6 +266,9 @@ where
         };
         match Pin::new(&mut this.inner).poll_write(cx, &buf[..chunk_len]) {
             Poll::Ready(Ok(n)) => {
+                if let Some(stats) = &this.stats {
+                    stats.add_out(n);
+                }
                 if n > 0 {
                     this.first_write = false;
                     let delay = this.cfg.pick_delay();

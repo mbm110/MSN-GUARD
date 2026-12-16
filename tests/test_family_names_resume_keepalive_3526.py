@@ -195,7 +195,9 @@ class FamilyNamesResumeKeepalive(unittest.TestCase):
 
     def test_the_h2_keepalive_says_when_and_whether(self):
         self.assertIn('"[h2] keepalive PING sent to {} — waiting {:?} for the edge\'s ACK"', H2)
-        self.assertIn('"[h2] keepalive PONG from {} after {:?} — the edge read the PING"', H2)
+        # 3.5.27 put the socket's own counts on both lines, so "the edge read the
+        # PING" is a measurement and not an inference.
+        self.assertIn('"[h2] keepalive PONG from {} after {:?}: {} since the PING was queued — the edge read the PING"', H2)
         self.assertIn('let mut ping_sent_at: Option<Instant> = None;', H2)
         sent = H2.split('match ping_pong.send_ping(h2::Ping::opaque()) {')[1].split('Err(e)')[0]
         self.assertIn('ping_sent_at = Some(sent);', sent)
@@ -216,7 +218,7 @@ class FamilyNamesResumeKeepalive(unittest.TestCase):
         self.assertIn('no PONG came back, but {} capsule(s) crossed the tunnel', carrying)
         self.assertNotIn('return Err(', carrying)
         dead = timeout.split('} else {')[1]
-        self.assertIn('no PONG, no payload; the edge is silent, closing', dead)
+        self.assertIn('no PONG, no payload; {} since it was queued; the edge is silent, closing', dead)
         self.assertIn('return Err(AetherError::Masque("h2 keepalive timeout".into()))', dead)
         # The counter is fed by payload that really came back while the PING waited.
         data = H2.split('if got_data && awaiting_pong {')[1].split('}')[0]
@@ -236,8 +238,8 @@ class FamilyNamesResumeKeepalive(unittest.TestCase):
     # ---- the version the whole build is locked to ------------------------
 
     def test_version(self):
-        self.assertIn('versionCode = 628', GRADLE)
-        self.assertIn('versionName = "3.5.26"', GRADLE)
+        self.assertIn('versionCode = 629', GRADLE)
+        self.assertIn('versionName = "3.5.27"', GRADLE)
         # Every pin in the suite moved with it.
         stale = [p.name for p in (ROOT / 'tests').glob('*.py')
                  if p.name != Path(__file__).name and

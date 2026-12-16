@@ -175,6 +175,9 @@ async fn verify_name(
             pin_endpoint: true,
             expected_pins: consts::MASQUE_PINS,
             ech_config_list: ech,
+            // A verify dial counts its bytes too, so the scan's verdict and the
+            // live tunnel's keepalive are measured the same way.
+            wire: Some(std::sync::Arc::new(crate::fragment::WireStats::default())),
         };
         return masque_h2::verify_h2(&cfg, std::time::Duration::from_secs(5))
             .await
@@ -438,7 +441,8 @@ pub(crate) async fn run_masque(
                 .await
             }
         };
-        if crate::sni::take_stalled() {
+        let stalled = crate::sni::take_stalled();
+        if stalled {
             // The name never answered a keepalive; the gateway it ran on is
             // healthy, so it keeps its record and the next attempt takes the
             // next name on the same gateway.
@@ -448,6 +452,20 @@ pub(crate) async fn run_masque(
         }
         if ended.is_err() && !matches!(ended, Err(AetherError::ExitLocation(_))) {
             crate::sni::defer_failed();
+        }
+        if stalled {
+            // Said out loud, with the name that comes next: the tunnel is not
+            // being given up on, the name is. The list is the one this run's
+            // proof accepted on this gateway, so the next name is a proved one —
+            // and while the list still holds a name the connection keeps going.
+            match crate::sni::current() {
+                Ok(next) => log::warn!(
+                    "[-] the name that was running went silent on {peer}; the next accepted name {next} goes up on the same gateway"
+                ),
+                Err(_) => log::warn!(
+                    "[-] every accepted name has now failed on {peer}; nothing is left to try on this gateway"
+                ),
+            }
         }
         if forced.is_some() {
             reconsider_opener(&ended, started.elapsed());
@@ -636,6 +654,9 @@ async fn establish_name(
             pin_endpoint: true,
             expected_pins: consts::MASQUE_PINS,
             ech_config_list: ech,
+            // The live tunnel counts its own socket bytes, so its keepalive log
+            // says what left and what came back instead of asserting it.
+            wire: Some(std::sync::Arc::new(crate::fragment::WireStats::default())),
         };
         log::info!("[+] [{label}] MASQUE transport: HTTP/2 (TCP) to {peer} (inner mtu {mtu})");
         tokio::spawn(masque_h2::run(

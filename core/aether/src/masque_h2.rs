@@ -99,6 +99,10 @@ pub struct H2TunnelConfig {
     /// The ECHConfigList the handshake offers: the session's, see `tls::session_ech`, or
     /// none, as on the inner hop of masque-in-masque, which rides inside the outer one.
     pub ech_config_list: Option<Vec<u8>>,
+    /// The socket's own byte counts for this connection, when the caller wants
+    /// them: the keepalive's proof is then a line in the log that says how many
+    /// bytes left and how many came back around the PING, instead of a claim.
+    pub wire: Option<std::sync::Arc<crate::fragment::WireStats>>,
 }
 
 fn log_or_debug(quiet: bool, msg: String) {
@@ -231,7 +235,12 @@ async fn connect_tls(
         }
         let tcp = dial(cfg.peer).await?;
         let _ = tcp.set_nodelay(true);
-        let stream = FragmentingStream::new(tcp, fragment);
+        // A counted stream where the caller asked for the socket's own numbers,
+        // so a keepalive can be dated on the wire and not only in the state machine.
+        let stream = match cfg.wire.clone() {
+            Some(stats) => FragmentingStream::counting(tcp, fragment, stats),
+            None => FragmentingStream::new(tcp, fragment),
+        };
         match tokio_boring::connect(tls_config, &cfg.sni, stream).await {
             Ok(tls) => {
                 if ech.is_some() {
@@ -477,8 +486,31 @@ async fn verify_h2_inner(cfg: &H2TunnelConfig, timeout: Duration, prove: bool) -
     }
 }
 
+/// What crossed the socket since `before`, as a phrase the log can carry.
+///
+/// A connection whose stream was never asked to count says exactly that, rather
+/// than reporting two zeroes as if the wire had been watched and stayed empty.
+fn wire_since(
+    wire: &Option<std::sync::Arc<crate::fragment::WireStats>>,
+    before: Option<(u64, u64)>,
+) -> String {
+    match (wire.as_ref(), before) {
+        (Some(stats), Some(before)) => {
+            let (out, down) = stats.totals();
+            format!(
+                "{} byte(s) left the socket and {} came back",
+                out.saturating_sub(before.0),
+                down.saturating_sub(before.1)
+            )
+        }
+        _ => "socket byte counts were not taken on this connection".to_string(),
+    }
+}
+
 /// The keepalive half of a proof: wait out the interval's due, require the PING
-/// to be answered inside the timeout, and then require a datagram to come back.
+/// to be answered inside the timeout, and then require a datagram to come back —
+/// the same evidence the live tunnel's own keepalive accepts, taken on the same
+/// frames, from the same clocks.
 async fn survive_a_keepalive(
     cfg: &H2TunnelConfig,
     ping_pong: &mut h2::PingPong,
@@ -489,15 +521,62 @@ async fn survive_a_keepalive(
     let period = h2_keepalive_interval();
     let answer_window = h2_keepalive_timeout();
     tokio::time::sleep_until(tokio::time::Instant::from_std(Instant::now() + period)).await;
+    // The socket's own counts, taken before the frame is queued, so the line after
+    // this one can say what left and what came back instead of guessing.
+    let wire = cfg.wire.clone();
+    let before = wire.as_ref().map(|w| w.totals());
     ping_pong
         .send_ping(h2::Ping::opaque())
         .map_err(|e| AetherError::Masque(format!("h2 keepalive: {e}")))?;
+    let sent_at = Instant::now();
+    log::info!(
+        "[h2] proof keepalive PING queued to {} — waiting {:?} for the edge's ACK",
+        cfg.peer,
+        answer_window
+    );
     let deadline = tokio::time::Instant::from_std(Instant::now() + answer_window);
     tokio::select! {
         pong = std::future::poll_fn(|cx| ping_pong.poll_pong(cx)) => {
             pong.map_err(|e| AetherError::Masque(format!("h2 keepalive: {e}")))?;
+            log::info!(
+                "[h2] proof keepalive PONG from {} after {:?}: {} since the PING was queued",
+                cfg.peer,
+                sent_at.elapsed(),
+                wire_since(&wire, before)
+            );
+        }
+        data = std::future::poll_fn(|cx| recv_body.poll_data(cx)) => {
+            // The live tunnel does not treat a missing ACK as a dead session when
+            // payload still crosses (`run`, the `capsules_since_ping` arm); the
+            // proof reads the same evidence from the same stream, so a name it
+            // passes and a name the tunnel keeps are the same name.
+            match data {
+                Some(Ok(chunk)) => {
+                    let _ = recv_body.flow_control().release_capacity(chunk.len());
+                    capsules.push(&chunk);
+                    log::warn!(
+                        "[h2] proof keepalive PING to {} was not answered, but {} byte(s) came back through the tunnel — the session is carrying, not silent",
+                        cfg.peer,
+                        chunk.len()
+                    );
+                }
+                Some(Err(e)) => {
+                    return Err(AetherError::Masque(format!("h2 keepalive: {e}")));
+                }
+                None => {
+                    return Err(AetherError::Masque(
+                        "h2 keepalive: the stream closed while the ACK was owed".into(),
+                    ));
+                }
+            }
         }
         _ = tokio::time::sleep_until(deadline) => {
+            log::warn!(
+                "[h2] proof keepalive PING to {} went unanswered for {:?}: {} in that window",
+                cfg.peer,
+                sent_at.elapsed(),
+                wire_since(&wire, before)
+            );
             return Err(AetherError::Masque("h2 keepalive timeout".into()));
         }
     }
@@ -627,6 +706,10 @@ pub async fn run(
     // The keepalive's own record, so the log answers "did it go, and did the edge
     // answer?" instead of only saying "stalled" twenty seconds later.
     let mut ping_sent_at: Option<Instant> = None;
+    // The socket's own counts when the PING was queued, so the answer and the
+    // silence both come with the bytes that left and came back around it.
+    let mut ping_wire_before: Option<(u64, u64)> = None;
+    let wire = cfg.wire.clone();
     // Capsules that came back through the tunnel while the PING was waiting for
     // its ACK. An HTTP/2 PING ACK is the edge's courtesy; payload coming back is
     // the tunnel itself working. Silence on the PING with data still flowing is
@@ -670,9 +753,10 @@ pub async fn run(
                     capsules_since_ping = 0;
                 } else {
                     log::warn!(
-                        "[h2] keepalive PING to {} went out {:?} ago and nothing came back — no PONG, no payload; the edge is silent, closing",
+                        "[h2] keepalive PING to {} went out {:?} ago and nothing came back — no PONG, no payload; {} since it was queued; the edge is silent, closing",
                         cfg.peer,
-                        waited
+                        waited,
+                        wire_since(&wire, ping_wire_before)
                     );
                     crate::sni::keepalive_lost();
                     close_sender(&sender_tx, &mut sender_outcome).await;
@@ -689,6 +773,7 @@ pub async fn run(
                     Ok(()) => {
                         awaiting_pong = true;
                         let sent = Instant::now();
+                        ping_wire_before = wire.as_ref().map(|w| w.totals());
                         pong_deadline = Some(sent + keepalive_timeout);
                         keepalive_due = Some(sent + keepalive_period);
                         ping_sent_at = Some(sent);
@@ -717,9 +802,10 @@ pub async fn run(
                         let answered_after = ping_sent_at.take().map(|at| at.elapsed());
                         capsules_since_ping = 0;
                         log::info!(
-                            "[h2] keepalive PONG from {} after {:?} — the edge read the PING",
+                            "[h2] keepalive PONG from {} after {:?}: {} since the PING was queued — the edge read the PING",
                             cfg.peer,
-                            answered_after.unwrap_or_default()
+                            answered_after.unwrap_or_default(),
+                            wire_since(&wire, ping_wire_before)
                         );
                         crate::sni::keepalive_answered();
                     }

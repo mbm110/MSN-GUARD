@@ -63,7 +63,12 @@ class ParallelNamesAndControls(unittest.TestCase):
         self.assertIn('let groups: Vec<&[Guise]> = probe.guises.chunk_by(', names)
         self.assertIn('crate::masque_h2::prove_h2(&cfg, budget).await', names)
         self.assertIn('let budget = crate::masque_h2::prove_timeout(st.per_probe_timeout);', names)
-        self.assertIn('if let Some(found) = results.into_iter().flatten().next() {', names)
+        # 3.5.27: the pass stopped at the first batch that had an answer, which is
+        # why names 17..38 were never tried. It now runs every batch and keeps the
+        # highest name that answered.
+        self.assertNotIn('if let Some(found) = results.into_iter().flatten().next() {', names)
+        self.assertIn('testing all {} names', names)
+        self.assertIn('if winner.is_none() {', names)
         # Highest priority, not the fastest: the batch is joined in the order the
         # names are owed, and the first passer is taken.
         self.assertNotIn('min_by', names)
@@ -74,15 +79,20 @@ class ParallelNamesAndControls(unittest.TestCase):
         self.assertIn('for chunk in groups.chunks(batch) {', names)
         self.assertIn('let results = futures::future::join_all(runs).await;', names)
 
-        # The saved name is asked first and alone; only its failure hands the round
-        # to the rest. Nothing above it is left untested, so priority still holds.
+        # 3.5.27: the saved name no longer ends the round by itself. It leads the
+        # list it is tested in, and every other name is still proven, because a
+        # saved name that answers here and then goes silent on the live tunnel is
+        # exactly the failure the field report describes.
         first = trusted(files)
         self.assertIn('if let Some(name) = crate::sni::trusted_cached() {', first)
-        self.assertIn('if let Some(at) = name_index(probe, &name) {', first)
-        self.assertIn('crate::masque_h2::prove_h2(&cfg, budget).await', first)
-        self.assertIn('return Ok(pr);', first)
-        self.assertNotIn('race_names', first.split('log::warn!')[0])
-        self.assertIn('fn name_index(probe: &MasqueProbe, name: &str) -> Option<usize> {', prober)
+        self.assertIn('all names still get tested', first)
+        self.assertIn('match race_names(probe, pr.ip, pr.port, &st).await {', prober)
+        self.assertIn('crate::masque_h2::prove_h2(&cfg, budget).await', prober)
+        self.assertIn('return Ok(pr);', prober)
+        # The old shortcut is gone: no early return on the saved name, and no
+        # helper left behind for it.
+        self.assertNotIn('name_index', prober)
+        self.assertNotIn('proved again on {}:{} and stays', prober)
 
         # A keepalive is the proof, and the probe waits for it.
         self.assertIn('pub fn prove_timeout(per_probe: Duration) -> Duration {', h2)
@@ -266,14 +276,14 @@ class ParallelNamesAndControls(unittest.TestCase):
                              'pin %s at %s, the list has %s' % (name, index, names[int(index)]))
 
     def test_version(self):
-        self.assertIn('versionCode = 628', GRADLE)
-        self.assertIn('versionName = "3.5.26"', GRADLE)
+        self.assertIn('versionCode = 629', GRADLE)
+        self.assertIn('versionName = "3.5.27"', GRADLE)
 
     def test_mutations(self):
         for key, before, after in [
             ('prober', 'let results = futures::future::join_all(runs).await;',
              'let results = futures::future::join_all(runs.iter()).await;'),
-            ('prober', 'if let Some(found) = results.into_iter().flatten().next() {',
+            ('prober', 'if winner.is_none() {',
              'if let Some(found) = results.into_iter().flatten().min_by_key(|f| f.1) {'),
             ('prober', 'let batch = st.concurrency.max(1);', 'let batch = 1;'),
             ('prober', 'if let Some(name) = crate::sni::trusted_cached() {',
