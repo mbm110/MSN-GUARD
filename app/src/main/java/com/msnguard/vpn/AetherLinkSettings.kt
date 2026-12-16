@@ -41,6 +41,9 @@ object AetherLinkSettings {
         val method: String? = null,
         /** `masque`'s one mode: plain, double MASQUE, or a foreign exit. */
         val masqueChained: Boolean? = null,
+        /** 3.5.31: `handshake_via=auto` — MASQUE's FOREIGN state, whose helper
+         *  runs unpinned and reports the exit it really gets. */
+        val foreign: Boolean? = null,
         /** WARP-on-WARP's carrier: off, MASQUE, or NAT64. */
         val wow: CoreConfig.WowMode? = null,
         val nat64: String? = null,
@@ -65,8 +68,10 @@ object AetherLinkSettings {
     /** Method tokens this app can switch to, and what each one means here. */
     private val METHODS = setOf("masque", "wg", "gool", "mim", "wg-over-masque")
 
-    /** Fingerprints this app owns. The format carries two more it does not. */
-    private val PRINTS = setOf("chrome", "firefox")
+    /** Fingerprints this app owns: the link's four plus the app's own modes. */
+    private val PRINTS = setOf(
+        "default", "chrome", "firefox", "safari", "android", "random", "semi-python", "go",
+    )
 
     /** Scan modes this app owns. `verified` is the format's own name and has no
      *  counterpart here, so it is reported rather than approximated. */
@@ -125,10 +130,15 @@ object AetherLinkSettings {
         if (settings.dns != null) skipped += "dns"
         if (settings.exitLoc != null) skipped += "exit_loc"
         if (settings.noize != null) skipped += "noize"
+        // 3.5.31: `handshake_via=auto` is applied as MASQUE's FOREIGN state (the
+        // unpinned helper); on any other shape the format cannot carry it here.
+        val foreign = settings.handshakeAuto && settings.method == AetherLink.Method.MASQUE
+        if (settings.handshakeAuto && !foreign) skipped += "handshake_via"
 
         return Plan(
             method = method,
             masqueChained = chained,
+            foreign = if (foreign) true else null,
             wow = wow,
             nat64 = settings.nat64,
             transport = settings.transport.token,
@@ -136,7 +146,9 @@ object AetherLinkSettings {
             opener = settings.opener.token,
             fingerprint = fingerprint,
             scan = scan,
-            sni = settings.sni,
+            // 3.5.31: absent `sni` means the format's Auto (the built-in list), and
+            // the preview says Auto is applied — so Auto is what gets written.
+            sni = settings.sni ?: "auto",
             gateway = settings.gateway ?: settings.outer,
             fragment = settings.fragment,
             skipped = skipped.distinct(),
@@ -154,11 +166,17 @@ object AetherLinkSettings {
         plan.transport?.let { edit.putString(TRANSPORT_PREF, it) }
         plan.scan?.let { edit.putString(SCAN_PREF, it) }
         plan.fingerprint?.let { edit.putString(FINGERPRINT_PREF, it) }
-        plan.fragment?.let { edit.putBoolean(FRAGMENT_PREF, it) }
+        // 3.5.31: this app stores the fragmentation switch as the text "on"/"off"
+        // (H2Fragmentation.coreName) and every reader reads it as text. A Boolean
+        // here made CoreConfig.json throw ClassCastException on the next connect.
+        plan.fragment?.let { edit.putString(FRAGMENT_PREF, if (it) "on" else "off") }
         if (plan.gateway != null) edit.putString(ENDPOINT_PREF, plan.gateway)
         edit.apply()
         val masque = plan.masqueChained
-        if (masque != null) {
+        if (plan.foreign == true) {
+            // 3.5.31: Auto is the FOREIGN state; one writer sets both prefs.
+            CoreConfig.setMasqueMode(context, CoreConfig.MasqueMode.FOREIGN)
+        } else if (masque != null) {
             CoreConfig.setMasqueMode(
                 context,
                 if (masque) CoreConfig.MasqueMode.CHAINED else CoreConfig.MasqueMode.OFF,
@@ -194,11 +212,22 @@ object AetherLinkSettings {
             sni = AetherLink.sniOf(sni),
             print = AetherLink.Print.of(prefs.getString(FINGERPRINT_PREF, "chrome")),
             opener = AetherLink.Opener.of(prefs.getString(OPENER_PREF, "auto")),
-            fragment = prefs.getBoolean(FRAGMENT_PREF, false),
+            fragment = stringOf(prefs, FRAGMENT_PREF)?.trim()?.equals("on", ignoreCase = true) == true,
             nat64 = if (wow == CoreConfig.WowMode.NAT64) CoreConfig.wowNat64(context) else null,
+            // 3.5.31: an export names the assisted handshake only in the state
+            // that really runs it — MASQUE's FOREIGN — and then as Auto.
+            handshakeAuto = methodCoreName == "masque" && CoreConfig.foreignIpArmed(context),
             label = "MSN-GUARD",
         )
     }
 
     private fun preferences(context: Context): SharedPreferences = context.profiled()
+
+    /** One stored value as text, whatever type an older writer left behind. */
+    internal fun stringOf(prefs: SharedPreferences, key: String): String? =
+        when (val raw = prefs.all[key]) {
+            is String -> raw
+            is Boolean -> if (raw) "on" else "off"
+            else -> null
+        }
 }

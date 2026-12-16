@@ -2490,13 +2490,6 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(8) })
         }
-        if (links.isNotEmpty()) {
-            body.addView(createSettingsButton(Strings.t("Share current settings")) {
-                exportSettingsLink()
-            }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48),
-            ).apply { topMargin = dp(8) })
-        }
         val configs = MasterDnsConfigs.list(this)
         val activeId = preferences().getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: ""
 
@@ -6797,14 +6790,20 @@ class MainActivity : Activity() {
         }
         for (row in AetherLink.preview(settings)) {
             if (!row.applied) continue
-            body.addView(label(fieldLabel(row.field) + ": " + row.value, 13f, palette.ink).apply {
+            body.addView(label(
+                readableLabel(row.field) + ": " + displayToken(row.field, row.value), 13f, palette.ink,
+            ).apply {
                 setPadding(0, dp(4), 0, 0)
             })
         }
         if (plan.skipped.isNotEmpty()) {
             body.addView(label(
                 Strings.t("Not applied in this app") + ": " +
-                    plan.skipped.joinToString(", ") { fieldLabel(it) },
+                    plan.skipped.joinToString(", ") { key ->
+                        val value = skippedValueOf(key, settings)
+                        val name = readableLabel(key)
+                        if (value.isNullOrBlank()) name else name + ": " + value
+                    },
                 12f, palette.muted,
             ).apply { setPadding(0, dp(10), 0, 0) })
         }
@@ -6870,166 +6869,445 @@ class MainActivity : Activity() {
             "ip" -> "IP version"
             "scan" -> "Scan mode"
             "sni" -> "Server name"
+            // 3.5.31: the server name's mode/value pair and the readable names of
+            // the keys the editor and preview used to print raw.
+            "masque_sni_mode" -> "Server name mode"
+            "masque_sni" -> "Server name"
             "fingerprint" -> "TLS fingerprint"
             "opener" -> "Opener"
             "gateway" -> "Gateway"
             "outer" -> "Outer gateway"
             "inner" -> "Inner gateway"
             "fragment" -> "Fragmentation"
+            "fragment_size" -> "Fragment size"
+            "fragment_delay" -> "Fragment delay"
+            "nat64" -> "NAT64"
+            "dns" -> "DNS"
+            "exit_loc" -> "Exit location"
+            "noize" -> "Obfuscation"
+            "ech" -> "ECH"
+            "ech_dns" -> "ECH DNS"
+            "ech_domain" -> "ECH domain"
+            "handshake_via" -> "Handshake via"
+            "region" -> "Region"
             else -> return field
         },
     )
 
     /**
-     * One saved link in the DNS page's list: its name, the method and the name it
-     * dials, and the three things a saved setting owes the user — share, edit and
-     * delete. The row is built the same way the DNS cards are, so the list reads as
-     * one list.
+     * 3.5.31: the display spelling of a link value. Full method names and IP
+     * versions, first letter capital; the link's own token is never changed by
+     * this — it is only what the card and the editor show.
      */
-    /** Local draft only; dismissing this form never writes settings or storage. */
+    private fun displayToken(field: String, value: String): String = when (field) {
+        "method" -> when (value) {
+            "masque" -> "Masque"
+            "wg" -> "Wireguard"
+            "gool" -> "WoW"
+            "mim" -> "Masque Over Masque"
+            "wg-over-masque" -> "Wireguard Over Masque"
+            else -> value
+        }
+        "ip" -> when (value) {
+            "v4" -> "Ipv4"
+            "v6" -> "Ipv6"
+            "both" -> "Both"
+            else -> value
+        }
+        "transport" -> when (value) {
+            "h3" -> "H3"
+            "h2" -> "H2"
+            else -> value
+        }
+        "scan" -> when (value) {
+            "turbo" -> "Turbo"
+            "balanced" -> "Balanced"
+            "thorough" -> "Thorough"
+            "verified" -> "Verified"
+            "ironclad" -> "Ironclad"
+            else -> value
+        }
+        "opener" -> when (value) {
+            "auto" -> "Auto"
+            "stun" -> "Stun"
+            "quic-v2" -> "Quic-V2"
+            "off" -> "Off"
+            else -> value
+        }
+        "fingerprint" -> when (value) {
+            "default" -> "Default"
+            "chrome" -> "Chrome"
+            "firefox" -> "Firefox"
+            "safari" -> "Safari"
+            "android" -> "Android"
+            "random" -> "Random"
+            "semi-python" -> "Semi-Python"
+            "go" -> "Go"
+            else -> value
+        }
+        "masque_sni_mode" -> when (value) {
+            "auto" -> "Auto"
+            "manual" -> "Manual"
+            "list" -> "List"
+            else -> value
+        }
+        "sni" -> if (value == "auto") "Auto" else value
+        "handshake_via" -> if (value.equals("auto", ignoreCase = true)) "Auto" else value
+        else -> value
+    }
+
+    /** [fieldLabel] with a capital first letter for anything the map does not
+     *  know: raw key names never reach the screen in lower case. */
+    private fun readableLabel(field: String): String =
+        fieldLabel(field).replaceFirstChar { it.uppercaseChar() }
+
+    /** The value a skipped key carried, so the preview can name it beside the key. */
+    private fun skippedValueOf(key: String, settings: AetherLink.Settings): String? = when (key) {
+        "ech" -> "On"
+        "dns" -> settings.dns
+        "exit_loc" -> settings.exitLoc
+        "noize" -> settings.noize
+        "handshake_via" -> if (settings.handshakeAuto) "Auto" else null
+        else -> settings.extras[key]
+    }
+
+    /** 3.5.31: the page the saved-settings editor opens; one at a time, like the DNS one. */
+    private var settingsLinkEditorPage: View? = null
+
+    private fun closeSettingsLinkEditor() {
+        settingsLinkEditorPage?.let { animatePageClose(it) { settingsLinkEditorPage = null } }
+    }
+
+    /**
+     * 3.5.31: a saved setting is edited on the DNS page's "Edit config" page,
+     * built from that page's own controls — its header and back button, its
+     * Basic / Advance tabs, its captioned outline boxes, its dropdowns with the
+     * chevron inside the box, its Save button. Nothing is written before Save;
+     * the back button leaves the draft untouched.
+     */
     private fun editSettingsLink(entry: AetherLinkStore.Entry) {
         val current = AetherLinkStore.all(this).firstOrNull { it.id == entry.id } ?: return
         val original = (AetherLink.parse(current.link) as? AetherLink.Outcome.Ok)?.settings ?: return
+        settingsLinkEditorPage?.let(pageHost::removeView)
         var draft = original
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(12))
+
+        val page = FrameLayout(this).apply {
+            setBackgroundColor(CANVAS)
+            isClickable = true
         }
-        fun field(title: String, value: String?): com.google.android.material.textfield.TextInputEditText {
-            body.addView(label(Strings.t(title), 12f, palette.muted))
-            val box = com.google.android.material.textfield.TextInputLayout(this).apply {
-                isHintEnabled = false
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(24))
+        }
+
+        // Header: the DNS editor's back button and title, unchanged.
+        content.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(createHeaderBackButton { closeSettingsLinkEditor() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+            addView(label(Strings.t("Edit config"), 20f, INK, TypefaceStyle.MEDIUM).apply {
+                setPaddingRelative(dp(4), 0, 0, 0)
+            })
+        })
+
+        // Basic / Advance segmented tabs: same builder, same underline, same hairline.
+        val basicBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val advanceBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val basicTab = masterDnsTabButton(Strings.t("Basic Setting"))
+        val advanceTab = masterDnsTabButton(Strings.t("Advance Setting"))
+        fun select(basic: Boolean) {
+            basicBody.visibility = if (basic) View.VISIBLE else View.GONE
+            advanceBody.visibility = if (basic) View.GONE else View.VISIBLE
+            masterDnsStyleTab(basicTab, basic)
+            masterDnsStyleTab(advanceTab, !basic)
+        }
+        basicTab.setOnClickListener { select(true) }
+        advanceTab.setOnClickListener { select(false) }
+        content.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(basicTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(advanceTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(14) })
+        content.addView(View(this).apply { setBackgroundColor(DIVIDER) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        select(true)
+
+        // The DNS editor's own caption, outline box and caption-above-control
+        // group: same 8dp corners, same stroke, same spacing.
+        fun caption(text: String): TextView = label(text, 12f, MUTED, TypefaceStyle.REGULAR)
+        fun group(title: String, control: View, gapDp: Int = 12): LinearLayout =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(gapDp), 0, 0)
+                addView(caption(title))
+                addView(control, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(4) })
             }
+        fun outline(): com.google.android.material.textfield.TextInputLayout =
+            com.google.android.material.textfield.TextInputLayout(this).apply {
+                isHintEnabled = false
+                boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+                setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
+                boxStrokeColor = dnsBoxStroke(DIVIDER)
+            }
+        fun field(
+            key: String, initial: String?, host: LinearLayout, numeric: Boolean = false,
+        ): com.google.android.material.textfield.TextInputEditText {
+            val box = outline()
             val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
-                setText(value.orEmpty())
-                setTextColor(palette.ink)
+                setText(initial.orEmpty())
+                setTextColor(INK)
+                textSize = 14f
                 setSingleLine(true)
+                inputType = if (numeric) InputType.TYPE_CLASS_NUMBER
+                    else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                // Addresses, names and numbers are LTR content: on a Persian
+                // page the caret and the text ran the wrong way without this.
+                textDirection = View.TEXT_DIRECTION_LTR
+                gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
             }
             box.addView(edit)
-            body.addView(box)
+            host.addView(group(readableLabel(key), box))
             return edit
         }
-        fun pick(title: String, choices: List<String>, selected: Int, change: (Int) -> Unit) {
-            body.addView(label(Strings.t(title), 12f, palette.muted))
-            body.addView(masterDnsDropdown(choices, selected.coerceAtLeast(0), change))
+        fun choice(key: String, labels: List<String>, selected: Int, host: LinearLayout, onPick: (Int) -> Unit) {
+            host.addView(group(
+                readableLabel(key),
+                masterDnsDropdown(labels, selected.coerceIn(0, labels.size - 1), onPick),
+            ))
         }
-        val name = field("Name", current.label)
-        val gateway = field("Gateway", original.gateway)
-        pick("Method", AetherLink.Method.entries.map { it.token }, original.method.ordinal) {
+
+        // ---- Basic tab ----
+
+        // Only a MASQUE draft shows the Handshake row below: it is the one
+        // shape whose foreign-exit state that row stands for.
+        var refreshHandshake: () -> Unit = {}
+        val methodTokens = AetherLink.Method.entries.map { it.token }
+        choice("method", methodTokens.map { displayToken("method", it) }, original.method.ordinal, basicBody) {
             draft = draft.copy(method = AetherLink.Method.entries[it])
+            refreshHandshake()
         }
-        pick("Transport", AetherLink.Transport.entries.map { it.token }, original.transport.ordinal) {
+        val gateway = field("gateway", original.gateway, basicBody)
+        val transportTokens = AetherLink.Transport.entries.map { it.token }
+        choice("transport", transportTokens.map { displayToken("transport", it) }, original.transport.ordinal, basicBody) {
             draft = draft.copy(transport = AetherLink.Transport.entries[it])
         }
-        pick("IP version", AetherLink.IpMode.entries.map { it.token }, original.ip.ordinal) {
+        val ipTokens = AetherLink.IpMode.entries.map { it.token }
+        choice("ip", ipTokens.map { displayToken("ip", it) }, original.ip.ordinal, basicBody) {
             draft = draft.copy(ip = AetherLink.IpMode.entries[it])
         }
-        pick("Scan mode", AetherLink.Scan.entries.map { it.token }, original.scan.ordinal) {
+        val scanTokens = AetherLink.Scan.entries.map { it.token }
+        choice("scan", scanTokens.map { displayToken("scan", it) }, original.scan.ordinal, basicBody) {
             draft = draft.copy(scan = AetherLink.Scan.entries[it])
         }
-        pick("TLS fingerprint", AetherLink.Print.entries.map { it.token }, original.print.ordinal) {
+
+        // The name's mode leads the pair: Auto always offered, Manual brings the
+        // typing box alive, and the box is dead in every other mode — the typed
+        // or listed name stays visible but is not editable there.
+        val sniModes = listOf("auto", "manual", "list")
+        var sniMode = AetherLink.sniModeOf(original.sni)
+        var sniRef: com.google.android.material.textfield.TextInputEditText? = null
+        var sniManualText = if (original.sni != null && original.sni != "auto") original.sni else ""
+        fun showSni() {
+            val box = sniRef ?: return
+            val manual = sniMode == "manual"
+            box.isEnabled = manual
+            box.alpha = if (manual) 1f else 0.5f
+            box.setText(
+                when (sniMode) {
+                    "auto" -> displayToken("sni", "auto")
+                    else -> sniManualText
+                },
+            )
+        }
+        choice("masque_sni_mode", sniModes.map { displayToken("masque_sni_mode", it) },
+            sniModes.indexOf(sniMode), basicBody) { pos ->
+            val before = sniRef?.text?.toString()
+            if (sniMode == "manual" && before != null) sniManualText = before
+            sniMode = sniModes.getOrElse(pos) { "auto" }
+            showSni()
+        }
+        val sni = field("sni", sniManualText, basicBody).also { box ->
+            sniRef = box
+            showSni()
+        }
+
+        val printTokens = AetherLink.Print.entries.map { it.token }
+        choice("fingerprint", printTokens.map { displayToken("fingerprint", it) }, original.print.ordinal, basicBody) {
             draft = draft.copy(print = AetherLink.Print.entries[it])
         }
-        pick("Opener", AetherLink.Opener.entries.map { it.token }, original.opener.ordinal) {
+        val openerTokens = AetherLink.Opener.entries.map { it.token }
+        choice("opener", openerTokens.map { displayToken("opener", it) }, original.opener.ordinal, basicBody) {
             draft = draft.copy(opener = AetherLink.Opener.entries[it])
         }
-        val sni = field("Server name", original.sni)
-        val outer = field("Outer gateway", original.outer)
-        val inner = field("Inner gateway", original.inner)
-        val dns = field("DNS", original.dns)
-        val nat64 = field("NAT64", original.nat64)
-        val exit = field("exit_loc", original.exitLoc)
-        val noize = field("noize", original.noize)
-        val echDns = field("ech_dns", original.echDns)
-        val echDomain = field("ech_domain", original.echDomain)
-        val fragmentSize = field("fragment_size", original.fragmentSize)
-        val fragmentDelay = field("fragment_delay", original.fragmentDelay)
-        pick("Fragmentation", listOf(Strings.t("Off"), Strings.t("On")), if (original.fragment) 1 else 0) {
+        val name = field("name", current.label, basicBody)
+
+        // ---- Advance tab ----
+
+        val outer = field("outer", original.outer, advanceBody)
+        val inner = field("inner", original.inner, advanceBody)
+        choice("fragment", listOf(Strings.t("Off"), Strings.t("On")), if (original.fragment) 1 else 0, advanceBody) {
             draft = draft.copy(fragment = it == 1)
         }
-        pick("ECH", listOf(Strings.t("Off"), Strings.t("On")), if (original.ech) 1 else 0) {
+        val fragmentSize = field("fragment_size", original.fragmentSize, advanceBody, numeric = true)
+        val fragmentDelay = field("fragment_delay", original.fragmentDelay, advanceBody, numeric = true)
+        val dnsField = field("dns", original.dns, advanceBody)
+        val nat64 = field("nat64", original.nat64, advanceBody)
+        val exitField = field("exit_loc", original.exitLoc, advanceBody)
+        val noize = field("noize", original.noize, advanceBody)
+        choice("ech", listOf(Strings.t("Off"), Strings.t("On")), if (original.ech) 1 else 0, advanceBody) {
             draft = draft.copy(ech = it == 1)
         }
-        val extraFields = original.extras.mapValues { (key, value) -> field(key, value) }
-        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle(Strings.t("Edit"))
-            .setView(android.widget.ScrollView(this).apply { addView(body) })
-            .setNegativeButton(Strings.t("Cancel"), null)
-            .setPositiveButton(Strings.t("Save"), null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                fun value(edit: com.google.android.material.textfield.TextInputEditText): String? =
-                    edit.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-                val candidate = draft.copy(
-                    label = value(name) ?: AetherLink.DEFAULT_LABEL,
-                    gateway = value(gateway), sni = value(sni), outer = value(outer), inner = value(inner),
-                    dns = value(dns), nat64 = value(nat64), exitLoc = value(exit), noize = value(noize),
-                    echDns = value(echDns), echDomain = value(echDomain),
-                    fragmentSize = value(fragmentSize), fragmentDelay = value(fragmentDelay),
-                    extras = extraFields.mapNotNull { (key, edit) -> value(edit)?.let { key to it } }.toMap(),
-                )
-                val link = AetherLink.build(candidate)
-                val checked = AetherLink.parse(link) as? AetherLink.Outcome.Ok
-                if (checked == null || checked.notes.any {
-                        it == AetherLink.Note.VALUE_DROPPED || it == AetherLink.Note.GATEWAY_DROPPED ||
-                            it == AetherLink.Note.HOP_DROPPED
-                    } || (candidate.method.hops == 1 && candidate.gateway != null && checked.settings.gateway == null)
-                ) {
-                    toastShort(Strings.t("This settings link could not be read"))
-                    return@setOnClickListener
-                }
-                if (!AetherLinkStore.update(this, current.id, link, candidate.label)) {
-                    toastShort(Strings.t("Another saved setting already holds these values"))
-                    return@setOnClickListener
-                }
-                rebuildMasterDnsCards()
-                dialog.dismiss()
+        val echDns = field("ech_dns", original.echDns, advanceBody)
+        val echDomain = field("ech_domain", original.echDomain, advanceBody)
+
+        // The handshake route: one option, Auto, shown only when the link named
+        // a handshake route — a plain link has no row at all, so nothing here
+        // is decorative. Auto is applied for real: MASQUE's FOREIGN state,
+        // whose Psiphon helper runs unpinned and logs the exit it really gets.
+        // The country the link named is never pinned and never offered.
+        val handshakeHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        advanceBody.addView(handshakeHost)
+        handshakeHost.addView(group(
+            readableLabel("handshake_via"),
+            masterDnsDropdown(listOf(Strings.t("Auto")), 0) { },
+        ))
+        refreshHandshake = {
+            handshakeHost.visibility = if (draft.handshakeAuto && draft.method == AetherLink.Method.MASQUE) {
+                View.VISIBLE
+            } else {
+                View.GONE
             }
         }
-        dialog.show()
+        refreshHandshake()
+
+        // Keys this app keeps for the link's own sake travel with the link
+        // verbatim: each one keeps its value in an editable box under a
+        // readable caption, and never gets silently dropped by an edit.
+        val extraEdits = LinkedHashMap<String, com.google.android.material.textfield.TextInputEditText>()
+        for (key in original.extras.keys) {
+            // The handshake route has its own row above, never a box.
+            if (key == "handshake_via") continue
+            extraEdits[key] = field(key, original.extras[key], advanceBody)
+        }
+
+        content.addView(basicBody)
+        content.addView(advanceBody)
+
+        // Save: one button for both tabs, the same button the DNS editor ends with.
+        content.addView(createSettingsButton(Strings.t("Save")) {
+            fun value(edit: com.google.android.material.textfield.TextInputEditText): String? =
+                edit.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            val typedSni = if (sniMode == "auto") "auto" else value(sni)
+            if (sniMode != "auto" && typedSni == null) {
+                toastShort(Strings.t("Enter a server name"))
+                return@createSettingsButton
+            }
+            val extras = LinkedHashMap<String, String>()
+            for ((key, edit) in extraEdits) value(edit)?.let { extras[key] = it }
+            // The handshake route is the link's own: a link that named one keeps
+            // it (saved as Auto — the FOREIGN state, country chosen by the
+            // helper), a plain link stays plain and never turns the helper on.
+            val handshakeAuto = draft.handshakeAuto
+            val candidate = draft.copy(
+                label = value(name) ?: AetherLink.DEFAULT_LABEL,
+                gateway = value(gateway), sni = typedSni,
+                outer = value(outer), inner = value(inner),
+                dns = value(dnsField), nat64 = value(nat64), exitLoc = value(exitField),
+                noize = value(noize), echDns = value(echDns), echDomain = value(echDomain),
+                fragmentSize = value(fragmentSize), fragmentDelay = value(fragmentDelay),
+                extras = extras,
+                handshakeAuto = handshakeAuto,
+            )
+            val link = AetherLink.build(candidate)
+            val checked = AetherLink.parse(link) as? AetherLink.Outcome.Ok
+            if (checked == null || checked.notes.any {
+                    it == AetherLink.Note.VALUE_DROPPED || it == AetherLink.Note.GATEWAY_DROPPED ||
+                        it == AetherLink.Note.HOP_DROPPED
+                } || (candidate.method.hops == 1 && candidate.gateway != null && checked.settings.gateway == null)
+            ) {
+                toastShort(Strings.t("This settings link could not be read"))
+                return@createSettingsButton
+            }
+            if (!AetherLinkStore.update(this, current.id, link, candidate.label)) {
+                toastShort(Strings.t("Another saved setting already holds these values"))
+                return@createSettingsButton
+            }
+            rebuildMasterDnsCards()
+            closeSettingsLinkEditor()
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(22) })
+
+        scroll.addView(content)
+        page.addView(scroll, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        page.setOnApplyWindowInsetsListener { _, insets ->
+            content.setPadding(dp(16), insets.systemWindowInsetTop + dp(12), dp(16), insets.systemWindowInsetBottom + dp(24))
+            insets
+        }
+        settingsLinkEditorPage = page
+        pageHost.addView(page)
+        page.requestApplyInsets()
+        animatePageOpen(page)
     }
 
     private fun settingsLinkRow(entry: AetherLinkStore.Entry): View {
         val selected = selectedSettingsLink()?.id == entry.id
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setOnClickListener { selectSettingsLink(entry.id) }
-            setPadding(dp(14), dp(12), dp(14), dp(10))
+            setPadding(dp(16), dp(14), dp(12), dp(14))
             background = roundedBackground(
-                palette.surface, 12, if (selected) palette.primary else Sculpt.withAlpha(palette.divider, 0.9f),
+                if (selected) Sculpt.withAlpha(palette.primary, 0.16f) else palette.surface,
+                16,
+                if (selected) palette.primary else Sculpt.withAlpha(palette.divider, 0.9f),
+                if (selected) 2 else 1,
             )
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { selectSettingsLink(entry.id) }
         }
         val parsed = AetherLink.parse(entry.link)
         val settings = (parsed as? AetherLink.Outcome.Ok)?.settings
-        card.addView(label(entry.label, 15f, palette.ink))
+        // Row 1: name (START, bold) + the same three round icon actions the DNS
+        // cards carry (END): share, edit, delete.
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(label(entry.label, 16f, palette.ink, TypefaceStyle.MEDIUM).apply {
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        titleRow.addView(masterDnsIconAction(R.drawable.ic_share_24dp, Strings.t("Share")) { shareSettingsLink(entry) })
+        titleRow.addView(masterDnsIconAction(R.drawable.ic_edit_24dp, Strings.t("Edit")) { editSettingsLink(entry) })
+        titleRow.addView(masterDnsIconAction(R.drawable.ic_delete_24dp, Strings.t("Delete")) { confirmDeleteSettingsLink(entry) })
+        card.addView(titleRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
         if (settings != null) {
             val summary = listOf(
-                settings.method.token,
-                settings.transport.token.takeIf { settings.method.masque },
-                settings.ip.token,
-                settings.scan.token,
+                displayToken("method", settings.method.token),
+                displayToken("transport", settings.transport.token).takeIf { settings.method.masque },
+                displayToken("ip", settings.ip.token),
+                displayToken("scan", settings.scan.token),
                 settings.gateway,
-            ).filterNotNull().joinToString(" · ")
-            card.addView(label(summary, 12f, palette.muted).apply { setPadding(0, dp(3), 0, 0) })
+            ).filterNotNull().joinToString(" \u00b7 ")
+            card.addView(label(summary, 13f, palette.muted).apply {
+                setSingleLine(true)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(3) })
         }
-        val actions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, 0)
-        }
-        actions.addView(linkAction(Strings.t("Share")) { shareSettingsLink(entry) })
-        actions.addView(linkAction(Strings.t("Edit")) { editSettingsLink(entry) })
-        actions.addView(linkAction(Strings.t("Delete")) { confirmDeleteSettingsLink(entry) })
-        card.addView(actions)
         return card
     }
-
-    private fun linkAction(text: String, onClick: () -> Unit): TextView =
-        label(text, 13f, palette.primary).apply {
-            setPadding(0, dp(6), dp(20), dp(6))
-            isClickable = true
-            setOnClickListener { onClick() }
-        }
 
     /** Shares the link as it was saved — the stored text, never a rebuild. */
     private fun shareSettingsLink(entry: AetherLinkStore.Entry) {
@@ -17707,10 +17985,10 @@ class MainActivity : Activity() {
         ?.let { name -> PerfProfile.entries.firstOrNull { it.coreName == name } }
         ?: PerfProfile.AUTO
 
-    private fun h2Fragmentation(): H2Fragmentation = preferences()
-        .getString(H2_FRAGMENTATION, H2Fragmentation.ON.coreName)
-        ?.let { name -> H2Fragmentation.entries.firstOrNull { it.coreName == name } }
-        ?: H2Fragmentation.OFF
+    private fun h2Fragmentation(): H2Fragmentation =
+        CoreConfig.stringOfPref(preferences(), H2_FRAGMENTATION, H2Fragmentation.ON.coreName)
+            .let { name -> H2Fragmentation.entries.firstOrNull { it.coreName == name } }
+            ?: H2Fragmentation.OFF
 
     /** Whether the SNI hostname is re-cased on every ClientHello (spec 028). */
     private fun mixedCaseSni(): Boolean = preferences().getBoolean(MIXED_CASE_SNI, false)
@@ -17986,7 +18264,9 @@ class MainActivity : Activity() {
         FIREFOX("Firefox", "firefox", "X25519 first, no GREASE, one extension order, zlib certificates"),
         SAFARI("Safari", "safari", "X25519 first, no GREASE, no session ticket, brotli certificates"),
         ANDROID("Android", "android", "P-256 first, ALPS on the older codepoint"),
-        RANDOM("Random", "random", "One of the three above, drawn once per connect"),
+        RANDOM("Random", "random", "One of the modes above, drawn once per connect"),
+        SEMI_PYTHON("Semi-Python", "semi-python", "Python suite and group order, no GREASE, no OCSP or SCT, fixed extension order"),
+        GO("Go", "go", "Go suite and signature-algorithm order, no GREASE, no session ticket"),
         COMPATIBILITY("Compatibility", "compatibility", "P-256 and X25519 only");
 
         val label: String get() = Strings.t(enLabel)

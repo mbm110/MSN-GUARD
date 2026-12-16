@@ -321,7 +321,9 @@ class MsnGuardTileService : TileService() {
             FIREFOX("Firefox", "firefox", "X25519 first, no GREASE, one extension order, zlib certificates"),
             SAFARI("Safari", "safari", "X25519 first, no GREASE, no session ticket, brotli certificates"),
             ANDROID("Android", "android", "P-256 first, ALPS on the older codepoint"),
-            RANDOM("Random", "random", "One of the three above, drawn once per connect"),
+            RANDOM("Random", "random", "One of the modes above, drawn once per connect"),
+            SEMI_PYTHON("Semi-Python", "semi-python", "Python suite and group order, no GREASE, no OCSP or SCT, fixed extension order"),
+            GO("Go", "go", "Go suite and signature-algorithm order, no GREASE, no session ticket"),
             COMPATIBILITY("Compatibility", "compatibility", "P-256 and X25519 only");
 
             val label: String get() = Strings.t(enLabel)

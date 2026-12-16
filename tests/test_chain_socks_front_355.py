@@ -207,8 +207,8 @@ class ANamedTargetIsReadExactly(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version_is_the_release_version(self):
-        self.assertIn("versionCode = 632", GRADLE)
-        self.assertIn('versionName = "3.5.30"', GRADLE)
+        self.assertIn("versionCode = 633", GRADLE)
+        self.assertIn('versionName = "3.5.31"', GRADLE)
 
 
 if __name__ == "__main__":

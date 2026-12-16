@@ -179,12 +179,13 @@ class ParallelNamesAndControls(unittest.TestCase):
         self.assertIsNotNone(found, 'the modes are one list')
         modes = found.group(1)
         self.assertEqual([m.strip() for m in modes.split(',')],
-                         ['DEFAULT', 'CHROME', 'FIREFOX', 'SAFARI', 'ANDROID', 'RANDOM'])
+                         ['DEFAULT', 'CHROME', 'FIREFOX', 'SAFARI', 'ANDROID', 'RANDOM',
+                          'SEMI_PYTHON', 'GO'])
         self.assertEqual(PRINT.count('val MODES'), 1, 'one list of modes, not a second copy')
         for side in (MAIN, TILE):
             self.assertEqual(enums(side),
                              ['default', 'chrome', 'firefox', 'safari', 'android', 'random',
-                              'compatibility'], side[:40])
+                              'semi-python', 'go', 'compatibility'], side[:40])
 
     def test_default_writes_nothing_and_random_draws_once_per_connect(self):
         apply = PRINT.split('fun apply(')[1].split('\n    }')[0]
@@ -276,8 +277,8 @@ class ParallelNamesAndControls(unittest.TestCase):
                              'pin %s at %s, the list has %s' % (name, index, names[int(index)]))
 
     def test_version(self):
-        self.assertIn('versionCode = 632', GRADLE)
-        self.assertIn('versionName = "3.5.30"', GRADLE)
+        self.assertIn('versionCode = 633', GRADLE)
+        self.assertIn('versionName = "3.5.31"', GRADLE)
 
     def test_mutations(self):
         for key, before, after in [

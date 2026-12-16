@@ -74,7 +74,8 @@ object AetherLink {
     }
 
     enum class Print(val token: String) {
-        CHROME("chrome"), FIREFOX("firefox"), SEMI_PYTHON("semi-python"), GO("go");
+        CHROME("chrome"), FIREFOX("firefox"), SEMI_PYTHON("semi-python"), GO("go"),
+        SAFARI("safari"), ANDROID("android"), RANDOM("random"), DEFAULT("default");
 
         companion object {
             fun of(raw: String?): Print = values().firstOrNull { it.token == raw } ?: CHROME
@@ -115,6 +116,10 @@ object AetherLink {
         /** Keys the format carries and this app has no place for, kept verbatim
          *  and in the order they arrived. */
         val extras: Map<String, String> = emptyMap(),
+        /** 3.5.31: `handshake_via=auto` — the app's FOREIGN state, whose helper
+         *  picks its own exit. A two-letter country lives in [extras] instead
+         *  and is never applied here. */
+        val handshakeAuto: Boolean = false,
     )
 
     /** Why a value did not become a setting. Codes, so the caller owns the words. */
@@ -150,6 +155,9 @@ object AetherLink {
         "protocol", "transport", "ip", "scan", "noize", "sni", "fingerprint", "opener",
         "ech", "ech_dns", "ech_domain", "fragment", "fragment_size", "fragment_delay",
         "dns", "exit_loc", "nat64", "outer", "inner",
+        // 3.5.31: the name's own mode and value, as another writer spells them.
+        // Both map onto the app's one server-name setting, see sniFromMode.
+        "masque_sni_mode", "masque_sni",
     )
 
     /** Keys carried in [Settings.extras]: read, kept, written back, never applied. */
@@ -224,6 +232,14 @@ object AetherLink {
         if (query.containsKey("fragment_delay") && fragmentDelay == null) notes += Note.VALUE_DROPPED
 
         val ech = query["ech"] == "1"
+        // 3.5.31: the server name arrives either as the format's own `sni` or as
+        // the `masque_sni_mode` + `masque_sni` pair. Both are the same setting in
+        // this app, so both are read here instead of landing in extras.
+        val sni = if (query.containsKey("masque_sni_mode") || query.containsKey("masque_sni")) {
+            sniFromMode(query["masque_sni_mode"], query["masque_sni"], notes)
+        } else {
+            sniOf(query["sni"])
+        }
         val dns = canonicalList(query["dns"], ",")
         val exitLoc = query["exit_loc"]?.replace(Regex("\\s+"), "")?.uppercase()?.ifEmpty { null }
         // NAT64 belongs to the WireGuard-inside-MASQUE shape only.
@@ -240,6 +256,11 @@ object AetherLink {
                 else -> extras[key] = value
             }
         }
+        // 3.5.31: any `handshake_via` naming in the link — a country, or our own
+        // Auto — is the assisted handshake: MASQUE's FOREIGN state, whose
+        // helper picks its own exit. The country named is never pinned here and
+        // never applied; a link that names none stays a plain connection.
+        val handshakeAuto = extras.remove("handshake_via")?.trim().isNullOrEmpty().not()
         if (extras.isNotEmpty()) notes += Note.NOT_APPLIED
 
         val settings = Settings(
@@ -248,7 +269,7 @@ object AetherLink {
             transport = Transport.of(query["transport"]),
             ip = IpMode.of(query["ip"]),
             scan = Scan.of(query["scan"]),
-            sni = sniOf(query["sni"]),
+            sni = sni,
             print = Print.of(query["fingerprint"]),
             opener = Opener.of(query["opener"]),
             ech = ech,
@@ -265,6 +286,7 @@ object AetherLink {
             noize = query["noize"]?.ifBlank { null },
             label = decode(uri.fragment.orEmpty()).ifEmpty { DEFAULT_LABEL },
             extras = extras,
+            handshakeAuto = handshakeAuto,
         )
         return Outcome.Ok(settings, notes.distinct())
     }
@@ -315,6 +337,7 @@ object AetherLink {
         if (settings.method == Method.WIREGUARD_IN_MASQUE) {
             settings.nat64?.let { query["nat64"] = it }
         }
+        if (settings.handshakeAuto) query["handshake_via"] = "auto"
         for ((key, value) in settings.extras) {
             if (!query.containsKey(key)) query[key] = value
         }
@@ -338,6 +361,10 @@ object AetherLink {
         if (settings.method.masque) rows += Row("transport", settings.transport.token, true)
         rows += Row("ip", settings.ip.token, true)
         rows += Row("scan", settings.scan.token, true)
+        // 3.5.31: the name and its mode are two rows because the app applies both:
+        // `auto` is the built-in list, `manual` is the typed name(s), and a comma
+        // list is the format's List mode (see [sniModeOf]).
+        rows += Row("masque_sni_mode", sniModeOf(settings.sni), true)
         rows += Row("sni", settings.sni ?: "auto", true)
         if (settings.method.masque) {
             rows += Row("fingerprint", settings.print.token, true)
@@ -354,6 +381,9 @@ object AetherLink {
         }
         settings.dns?.let { rows += Row("dns", it, true) }
         settings.exitLoc?.let { rows += Row("exit_loc", it, true) }
+        if (settings.handshakeAuto && settings.method == AetherLink.Method.MASQUE) {
+            rows += Row("handshake_via", "auto", true)
+        }
         for ((key, value) in settings.extras) {
             rows += Row(key, value.ifBlank { "-" }, false)
         }
@@ -476,5 +506,34 @@ object AetherLink {
             .distinct()
         if (names.isEmpty()) return null
         return names.joinToString(",")
+    }
+
+    /**
+     * The `masque_sni_mode` + `masque_sni` pair as [Settings.sni].
+     *
+     * `auto` is the built-in list; a single name is Manual and a comma list is
+     * List, which is what the other writer derives from these two keys. A manual
+     * or list mode with no usable name is reported as [Note.VALUE_DROPPED] rather
+     * than guessed at.
+     */
+    internal fun sniFromMode(mode: String?, name: String?, notes: MutableList<Note>): String? {
+        val m = mode?.trim()?.lowercase()
+        val n = name?.trim()
+        if (m == "auto") return "auto"
+        if (n.isNullOrEmpty()) {
+            if (m == "manual" || m == "list") notes += Note.VALUE_DROPPED
+            return null
+        }
+        if (n.equals("auto", ignoreCase = true)) return "auto"
+        val value = sniOf(n)
+        if (value == null) notes += Note.VALUE_DROPPED
+        return value
+    }
+
+    /** The mode [sni] means, as the row token the preview and editor show. */
+    fun sniModeOf(sni: String?): String = when {
+        sni == null || sni == "auto" -> "auto"
+        sni.contains(',') -> "list"
+        else -> "manual"
     }
 }

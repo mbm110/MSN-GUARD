@@ -23,5 +23,8 @@ class MsnGuardApp : Application() {
     override fun onCreate() {
         HttpKeepAlive.disablePlatformPool()
         super.onCreate()
+        // 3.5.31: repair a stored switch an earlier import wrote with the wrong
+        // type, so the first connect after updating cannot crash on it.
+        CoreConfig.healPrefTypes(this)
     }
 }

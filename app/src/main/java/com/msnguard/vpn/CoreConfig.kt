@@ -422,8 +422,17 @@ object CoreConfig {
         }
     }
 
-    internal fun sniSelection(stored: String?): String =
-        masqueSniOf(stored.orEmpty()) ?: MASQUE_SNI_AUTO
+    internal fun sniSelection(stored: String?): String {
+        val raw = stored.orEmpty().trim()
+        if (raw.isEmpty()) return MASQUE_SNI_AUTO
+        if (raw.equals(MASQUE_SNI_AUTO, ignoreCase = true)) return MASQUE_SNI_AUTO
+        // 3.5.31: a comma list of valid names is a list mode the core takes as
+        // AETHER_MASQUE_SNI itself (sni.rs splits on ','), so it is kept in order
+        // rather than falling back to Auto.
+        val names = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            .mapNotNull { masqueSniOf(it) }.distinct()
+        return if (names.isEmpty()) MASQUE_SNI_AUTO else names.joinToString(",")
+    }
 
     fun masqueSni(context: Context): String =
         sniSelection(context.profiled().getString(MASQUE_SNI_PREF, null))
@@ -698,7 +707,7 @@ object CoreConfig {
             put("wireguard_data_check", prefs.getBoolean("wireguard_data_check", true))
             put("log_level", text("log_level", "info"))
             put("perf_profile", text("perf_profile", "auto"))
-            put("h2_fragmentation", text("h2_fragmentation", "on") == "on")
+            put("h2_fragmentation", stringOfPref(prefs, H2_FRAGMENTATION_PREF, "on") == "on")
             put("mixed_case_sni", prefs.getBoolean("mixed_case_sni", false))
             text("dns_servers").ifBlank { null }?.let { put("dns_servers", it) }
             text("route_block").ifBlank { null }?.let { put("route_block", it) }
@@ -706,6 +715,32 @@ object CoreConfig {
             // AETHER_* is the live path from the next block; this JSON is just compat.
         }.toString()
     }
+
+    /**
+     * 3.5.31: a stored fragmentation switch that is a Boolean instead of the
+     * text every reader expects ("on"/"off"). One settings-link import wrote a
+     * Boolean here, and the next connect crashed in CoreConfig.json with
+     * ClassCastException (Boolean cannot be cast to String). Repairing it at
+     * process start cures an installed device without wiping its data.
+     */
+    fun healPrefTypes(context: Context) {
+        val prefs = context.profiled()
+        val raw = prefs.all[H2_FRAGMENTATION_PREF]
+        if (raw is Boolean) {
+            prefs.edit().putString(H2_FRAGMENTATION_PREF, if (raw) "on" else "off").apply()
+            ConnectionLog.record("Repaired stored fragmentation switch type")
+        }
+    }
+
+    /** One stored switch as text whatever type an older writer left behind. */
+    internal fun stringOfPref(prefs: android.content.SharedPreferences, key: String, fallback: String): String =
+        when (val raw = prefs.all[key]) {
+            is String -> raw.trim().ifEmpty { fallback }
+            is Boolean -> if (raw) "on" else "off"
+            else -> fallback
+        }
+
+    const val H2_FRAGMENTATION_PREF = "h2_fragmentation"
 
     /**
      * The Aether 2.3.0 engine is configured entirely through its `AETHER_*`
@@ -1071,7 +1106,7 @@ object CoreConfig {
             if (bool("mixed_case_sni", false)) {
                 out["AETHER_MASQUE_H2_FRAGMENT_SNI"] = "1"
             }
-        } else if (text("h2_fragmentation", "off") == "on") {
+        } else if (stringOfPref(prefs, H2_FRAGMENTATION_PREF, "off") == "on") {
             out["AETHER_MASQUE_H2_FRAGMENT"] = "1"
             if (bool("mixed_case_sni", false)) {
                 out["AETHER_MASQUE_H2_FRAGMENT_SNI"] = "1"

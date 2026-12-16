@@ -82,6 +82,9 @@ OUTLINE = OUTLINE[:OUTLINE.index("\n            }")]
 
 DNS_OWNERS = {
     "editMasterDnsConfig",
+    # 3.5.31: the saved-settings editor is the DNS "Edit config" page's shape,
+    # boxes included — same helper, same black frame in Light.
+    "editSettingsLink",
     "buildCottenSection",
     "buildSlipNetSection",
     "masterDnsDropdown",
@@ -105,7 +108,7 @@ class EveryDnsBoxIsBlack(unittest.TestCase):
         self.assertEqual(
             sorted(owners),
             sorted([
-                "editSettingsLink",          # saved-settings editor — separate from DNS boxes
+                "editSettingsLink",          # 3.5.31: saved-settings editor, now the DNS page shape
                 "showExportProfileDialog",   # export dialog — frame
                 "askPasswordDialog",         # password prompt — no outline
                 "editMasterDnsConfig",       # Basic tab
@@ -128,15 +131,16 @@ class EveryDnsBoxIsBlack(unittest.TestCase):
             if owner not in DNS_OWNERS:
                 self.assertNotEqual(stroke, "dnsBoxStroke", f"{owner} is not a DNS page box")
 
-    def test_the_helper_is_used_six_times(self):
-        # Six boxes; the seventh occurrence is the declaration.
-        self.assertEqual(UI.count("boxStrokeColor = dnsBoxStroke("), 6)
-        self.assertEqual(UI.count("dnsBoxStroke("), 7)
+    def test_the_helper_is_used_seven_times(self):
+        # Seven boxes (3.5.31 added the saved-settings editor); the eighth
+        # occurrence is the declaration.
+        self.assertEqual(UI.count("boxStrokeColor = dnsBoxStroke("), 7)
+        self.assertEqual(UI.count("dnsBoxStroke("), 8)
 
     def test_each_caller_passes_the_value_it_had_before(self):
         # Dark must be byte-identical to 3.4.85: each site hands the helper the
         # same fallback it used to hand frameStroke.
-        self.assertEqual(UI.count("dnsBoxStroke(DIVIDER)"), 4)      # editor + Cotten + Advance x2
+        self.assertEqual(UI.count("dnsBoxStroke(DIVIDER)"), 5)      # editor + Cotten + Advance x2 + settings editor
         self.assertEqual(UI.count("dnsBoxStroke(dnsStroke)"), 1)    # SlipNet
         self.assertEqual(UI.count("dnsBoxStroke(dnsPageStroke)"), 1)  # dropdown
 

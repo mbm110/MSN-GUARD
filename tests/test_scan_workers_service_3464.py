@@ -387,13 +387,13 @@ class Item6StringsAndVersion(unittest.TestCase):
         # 3.4.64 added five keys to each catalogue (1145 -> 1150); 3.4.67 added
         # the seven MASQUE SNI keys (1150 -> 1157), and 3.4.70 the third SNI
         # verdict's words (1159 -> 1162).
-        self.assertEqual(STRINGS.count(" to Triple("), 1217)
+        self.assertEqual(STRINGS.count(" to Triple("), 1231)
         russian_rows = [l for l in RUSSIAN.splitlines() if re.match(r'^        ".*" to "', l)]
-        self.assertEqual(len(russian_rows), 1217)
+        self.assertEqual(len(russian_rows), 1231)
 
     def test_version(self):
-        self.assertIn("versionCode = 632", GRADLE)
-        self.assertIn('versionName = "3.5.30"', GRADLE)
+        self.assertIn("versionCode = 633", GRADLE)
+        self.assertIn('versionName = "3.5.31"', GRADLE)
 
 
 if __name__ == "__main__":

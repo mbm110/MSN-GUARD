@@ -189,7 +189,8 @@ class TheMapping(unittest.TestCase):
                           + (APP / 'MainActivity.kt').read_text(), owner + ' no longer owns ' + key)
 
     def test_a_value_this_app_lacks_is_reported_not_approximated(self):
-        self.assertIn('PRINTS = setOf("chrome", "firefox")', SETTINGS)
+        self.assertIn('"semi-python", "go",', SETTINGS)
+        self.assertIn('private val PRINTS = setOf(', SETTINGS)
         self.assertIn('SCANS = setOf("turbo", "balanced", "thorough", "stealth", "ironclad")', SETTINGS)
         plan = SETTINGS.split('fun plan(settings: AetherLink.Settings): Plan')[1]
         self.assertIn('skipped += "fingerprint"', plan)

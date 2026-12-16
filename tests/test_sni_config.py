@@ -10,7 +10,10 @@ class SniConfig(unittest.TestCase):
     def test_single_selection_reader(self):
         self.assertEqual(1, CFG.count('getString(MASQUE_SNI_PREF,'))
         self.assertTrue('sniSelection(context.profiled().getString(MASQUE_SNI_PREF, null))' in CFG)
-        self.assertTrue('masqueSniOf(stored.orEmpty()) ?: MASQUE_SNI_AUTO' in CFG)
+        # 3.5.31: sniSelection keeps a comma list (the core's List mode) and
+        # falls back to Auto only when no name in it is valid.
+        self.assertTrue('sniSelection(context.profiled().getString(MASQUE_SNI_PREF, null))' in CFG)
+        self.assertTrue('if (names.isEmpty()) MASQUE_SNI_AUTO else names.joinToString(",")' in CFG)
         self.assertTrue('name.equals(MASQUE_SNI_AUTO, ignoreCase = true)' in CFG)
 
     def test_auto_only_and_profile_isolation(self):

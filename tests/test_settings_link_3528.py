@@ -29,11 +29,12 @@ TWO_HOPS = {'gool', 'mim'}
 TRANSPORTS = {'h3', 'h2'}
 IPS = {'v4', 'v6', 'both'}
 SCANS = {'turbo', 'balanced', 'thorough', 'verified', 'ironclad'}
-PRINTS = {'chrome', 'firefox', 'semi-python', 'go'}
+PRINTS = {'chrome', 'firefox', 'semi-python', 'go', 'safari', 'android', 'random', 'default'}
 OPENERS = {'auto', 'stun', 'quic-v2', 'off'}
 KNOWN = {'protocol', 'transport', 'ip', 'scan', 'noize', 'sni', 'fingerprint', 'opener',
          'ech', 'ech_dns', 'ech_domain', 'fragment', 'fragment_size', 'fragment_delay',
-         'dns', 'exit_loc', 'nat64', 'outer', 'inner'}
+         'dns', 'exit_loc', 'nat64', 'outer', 'inner',
+         'masque_sni_mode', 'masque_sni'}
 OPAQUE = {'psiphon', 'psiphon_mode', 'psiphon_tactics', 'psiphon_bundled', 'cdn_ips',
           'cdn_sni', 'cdn_sets', 'region', 'tor', 'tor_bridges', 'tor_relays', 'bridges',
           'handshake_via', 'fm', 'dialMode', 'tut'}
@@ -207,7 +208,30 @@ def mirror(link):
     elif 'nat64' in pairs:
         notes.append('NOT_APPLIED')
 
+    if 'masque_sni_mode' in pairs or 'masque_sni' in pairs:
+        # 3.5.31: the mode/name pair maps onto the one server-name setting.
+        mode = (pairs.get('masque_sni_mode') or '').strip().lower()
+        name = (pairs.get('masque_sni') or '').strip()
+        if mode == 'auto':
+            sni = 'auto'
+        elif not name:
+            sni = None
+            if mode in ('manual', 'list'):
+                notes.append('VALUE_DROPPED')
+        elif name.lower() == 'auto':
+            sni = 'auto'
+        else:
+            sni = sni_of(name)
+            if sni is None:
+                notes.append('VALUE_DROPPED')
+    else:
+        sni = sni_of(pairs.get('sni'))
+
     extras = {k: v for k, v in pairs.items() if k not in KNOWN}
+    # 3.5.31: any handshake_via naming — a country, or Auto — turns on the
+    # assisted handshake (FOREIGN); the country is never kept or pinned. A link
+    # that names none stays a plain connection.
+    handshake_auto = bool((extras.pop('handshake_via', None) or '').strip())
     if extras:
         notes.append('NOT_APPLIED')
 
@@ -219,7 +243,7 @@ def mirror(link):
         'ip': pairs.get('ip') if pairs.get('ip') in IPS else 'v4',
         'scan': 'verified' if pairs.get('scan') == 'stealth'
                 else (pairs.get('scan') if pairs.get('scan') in SCANS else 'balanced'),
-        'sni': sni_of(pairs.get('sni')),
+        'sni': sni,
         'print': pairs.get('fingerprint') if pairs.get('fingerprint') in PRINTS else 'chrome',
         'opener': pairs.get('opener') if pairs.get('opener') in OPENERS else 'auto',
         'ech': ech,
@@ -236,6 +260,7 @@ def mirror(link):
         'noize': pairs.get('noize') or None,
         'label': label,
         'extras': extras,
+        'handshakeAuto': handshake_auto,
     }
     seen = []
     for note in notes:
@@ -284,6 +309,8 @@ def build(settings):
             query['inner'] = settings['inner']
     if settings['method'] == 'wg-over-masque' and settings.get('nat64'):
         query['nat64'] = settings['nat64']
+    if settings.get('handshakeAuto'):
+        query['handshake_via'] = 'auto'
     for key, value in settings['extras'].items():
         if key not in query:
             query[key] = value
@@ -425,6 +452,57 @@ class SourceMatchesMirror(unittest.TestCase):
         self.assertEqual(self.tokens('Scan'), SCANS)
         self.assertEqual(self.tokens('Print'), PRINTS)
         self.assertEqual(self.tokens('Opener'), OPENERS)
+
+    def test_round_trip_of_an_edited_link(self):
+        # What the editor saves must parse back to the same edited settings.
+        link = ('aether://162.159.199.1:443?protocol=masque&transport=h3&ip=v6'
+                '&scan=thorough&sni=www.example.com&fingerprint=go&opener=stun'
+                '&fragment=1&fragment_size=1200&fragment_delay=25&dns=1.1.1.1,8.8.8.8'
+                '&exit_loc=!IR,DE&ech=1&ech_dns=1.1.1.1&ech_domain=example.com'
+                '&handshake_via=auto&region=DE#Aether')
+        first = ok(link)
+        again = ok(build(first))
+        for key in ('method', 'transport', 'ip', 'scan', 'sni', 'print', 'opener', 'fragment',
+                    'fragmentSize', 'fragmentDelay', 'dns', 'exitLoc', 'ech', 'echDns',
+                    'echDomain', 'gateway', 'handshakeAuto', 'extras'):
+            self.assertEqual(first[key], again[key], key)
+        self.assertTrue(first['handshakeAuto'])
+        self.assertTrue(again['handshakeAuto'])
+        self.assertNotIn('handshake_via', first['extras'])
+        self.assertEqual(first['extras'].get('region'), 'DE')
+
+    def test_country_handshake_turns_on_auto_and_is_never_pinned(self):
+        outcome = mirror('aether://162.159.199.1:443?protocol=masque&handshake_via=DE#Aether')
+        self.assertEqual(outcome[0], 'ok')
+        self.assertTrue(outcome[1]['handshakeAuto'])
+        self.assertNotIn('handshake_via', outcome[1]['extras'])
+        self.assertNotIn('NOT_APPLIED', outcome[2])
+        again = ok(build(outcome[1]))
+        self.assertTrue(again['handshakeAuto'])
+        self.assertNotIn('handshake_via', again['extras'])
+        self.assertIn('handshake_via=auto', build(outcome[1]))
+
+    def test_plain_masque_link_never_turns_the_helper_on(self):
+        outcome = mirror('aether://162.159.199.1:443?protocol=masque&transport=h3#Aether')
+        self.assertEqual(outcome[0], 'ok')
+        self.assertFalse(outcome[1]['handshakeAuto'])
+        self.assertNotIn('handshake_via', build(outcome[1]))
+
+    def test_empty_handshake_value_is_no_handshake(self):
+        settings = ok('aether://162.159.199.1:443?protocol=masque&handshake_via=#Aether')
+        self.assertFalse(settings['handshakeAuto'])
+        self.assertNotIn('handshake_via', settings['extras'])
+
+    def test_sni_mode_pair_is_the_one_name_setting(self):
+        settings = ok('aether://162.159.199.1:443?protocol=masque'
+                      '&masque_sni_mode=manual&masque_sni=a.example.com#X')
+        self.assertEqual(settings['sni'], 'a.example.com')
+        settings = ok('aether://162.159.199.1:443?protocol=masque'
+                      '&masque_sni_mode=list&masque_sni=a.example.com,b.example.com#X')
+        self.assertEqual(settings['sni'], 'a.example.com,b.example.com')
+        settings = ok('aether://162.159.199.1:443?protocol=masque'
+                      '&masque_sni_mode=auto&masque_sni=a.example.com#X')
+        self.assertEqual(settings['sni'], 'auto')
 
     def test_the_key_lists_match(self):
         known = LINK.split('private val KNOWN = setOf(')[1].split(')')[0]
