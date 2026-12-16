@@ -203,7 +203,9 @@ object AetherLink {
         if (query.containsKey("protocol") && Method.of(query["protocol"]) == null) {
             notes += Note.VALUE_DROPPED
         }
-        val bare = (uri.idnHost ?: "").replace("[", "").replace("]", "")
+        // java.net.URI, not the platform Uri: this file stays off Android, and
+        // `host` (not the platform-only `idnHost`) is what it offers.
+        val bare = (uri.host ?: "").replace("[", "").replace("]", "")
         val gateway = endpoint(bare, uri.port)
         if (gateway == null && bare.isNotEmpty()) notes += Note.GATEWAY_DROPPED
 

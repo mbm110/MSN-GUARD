@@ -442,6 +442,9 @@ class SourceMatchesMirror(unittest.TestCase):
         self.assertNotIn('import android', LINK)
         self.assertNotIn('Context', LINK)
         self.assertNotIn('preferences', LINK)
+        # `idnHost` is the platform Uri's, not java.net.URI's; using it here is what
+        # a build catches and a reading does not.
+        self.assertNotIn('idnHost', LINK)
 
     def test_no_project_name_is_named_in_the_codec(self):
         lowered = LINK.lower()
