@@ -276,8 +276,8 @@ class ParallelNamesAndControls(unittest.TestCase):
                              'pin %s at %s, the list has %s' % (name, index, names[int(index)]))
 
     def test_version(self):
-        self.assertIn('versionCode = 629', GRADLE)
-        self.assertIn('versionName = "3.5.27"', GRADLE)
+        self.assertIn('versionCode = 630', GRADLE)
+        self.assertIn('versionName = "3.5.28"', GRADLE)
 
     def test_mutations(self):
         for key, before, after in [

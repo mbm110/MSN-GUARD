@@ -74,7 +74,8 @@
               3.4.47: a share link tapped in Telegram/WhatsApp/a browser. Three
               schemes, no host restriction; singleTop above makes a tap while
               the app is open arrive as onNewIntent instead of a second copy.
-              No fourth scheme: this app ships two engines.
+              3.5.28 adds a fourth: a settings link (`aether://`), which only ever
+              opens its confirm card — a tap never connects anything.
             -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -86,6 +87,8 @@
                 <!-- 3.4.51: SlipNet's own scheme, so a profile exported there
                      imports here unchanged (v30 pipe record, see SlipNetLink). -->
                 <data android:scheme="slipnet" />
+                <!-- 3.5.28: the settings link, carried by AetherLink. -->
+                <data android:scheme="aether" />
             </intent-filter>
             <!--
               Long-pressing the Quick Settings tile lands here.

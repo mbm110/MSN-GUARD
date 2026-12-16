@@ -1142,6 +1142,11 @@ class MainActivity : Activity() {
             if (resultCode == RESULT_OK) data?.data?.let(::readMasterDnsPrivateKey)
             return
         }
+        if (requestCode == SETTINGS_LINK_IMPORT_REQUEST) {
+            // 3.5.28: a picked file only ever produces the confirm card.
+            if (resultCode == RESULT_OK) data?.data?.let(::readSettingsLink)
+            return
+        }
         if (requestCode == VPN_REQUEST && resultCode == RESULT_OK) {
             pendingConfig?.let(::connect)
         } else if (requestCode == VPN_REQUEST) {
@@ -2458,6 +2463,21 @@ class MainActivity : Activity() {
         body.addView(masterDnsPoolCards(), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(8) })
+        // 3.5.28: settings links live in this list too — same list, same cards, so a
+        // saved setting is found where settings are saved.
+        val links = AetherLinkStore.all(this)
+        for (entry in links) {
+            body.addView(settingsLinkRow(entry), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) })
+        }
+        if (links.isNotEmpty()) {
+            body.addView(createSettingsButton(Strings.t("Share current settings")) {
+                exportSettingsLink()
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48),
+            ).apply { topMargin = dp(8) })
+        }
         val configs = MasterDnsConfigs.list(this)
         val activeId = preferences().getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: ""
 
@@ -6439,11 +6459,14 @@ class MainActivity : Activity() {
             { editMasterDnsConfig(null) },
             { pasteMasterDnsLink() },
             { importMasterDnsConfigsFromInternet() },
+            // 3.5.28: the settings link, beside the DNS links it sits with.
+            { importSettingsLink() },
         )
         val labels = listOf(
             Strings.t("Add manually"),
             Strings.t("Paste a share link"),
             Strings.t("Import Configs From Internet"),
+            Strings.t("Import settings link"),
         )
         // Built once, reused after that. The first tap paid for the adapter, the
         // first row inflation, the popup window and its measure/layout; every
@@ -6561,10 +6584,260 @@ class MainActivity : Activity() {
         }
     }
 
-    /** A tapped masterdns:// / stormdns:// / cottendns:// link. */
+    /**
+     * 3.5.28: the fourth entry of the DNS page's + menu.
+     *
+     * The picker shows every file: a settings link is text without a reliable MIME
+     * type, and a link pasted into a note or a chat export is a normal way to carry
+     * one. The file is read here and parsed by [AetherLink]; nothing is written
+     * until the confirm card is accepted.
+     */
+    private fun importSettingsLink() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(intent, SETTINGS_LINK_IMPORT_REQUEST)
+    }
+
+    /** Reads the picked file and shows the card for the first link inside it. */
+    private fun readSettingsLink(uri: android.net.Uri) {
+        val text = try {
+            contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+        } catch (_: Exception) {
+            null
+        }
+        if (text.isNullOrBlank()) {
+            toastShort(Strings.t("Could not read the file"))
+            return
+        }
+        val link = AetherLink.linkIn(text)
+        if (link == null) {
+            toastShort(Strings.t("No settings link found"))
+            return
+        }
+        showSettingsLinkCard(link, editing = null)
+    }
+
+    /**
+     * The confirm card: what the link says, what it would change, and what this app
+     * cannot apply — before anything is written.
+     *
+     * The method line is the reason this card exists: a link can move the app from
+     * one transport to another, so the card says `<current> → <new>` in words, and
+     * cancelling leaves every setting as it was.
+     */
+    private fun showSettingsLinkCard(link: String, editing: AetherLinkStore.Entry?) {
+        val outcome = AetherLink.parse(link)
+        if (outcome is AetherLink.Outcome.No) {
+            toastShort(settingsLinkRefusal(outcome.reason))
+            return
+        }
+        val parsed = outcome as AetherLink.Outcome.Ok
+        val settings = parsed.settings
+        val plan = AetherLinkSettings.plan(settings)
+        if (editing == null) {
+            val existing = AetherLinkStore.find(this, link)
+            if (existing != null) {
+                toastShort(Strings.tf("Already saved as %s", existing.label))
+                return
+            }
+        }
+        if (editing != null && !AetherLinkStore.update(this, editing.id, link, settings.label)) {
+            toastShort(Strings.t("Another saved setting already holds these values"))
+            return
+        }
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val target = plan.method?.let { core -> Protocol.entries.firstOrNull { it.coreName == core } }
+        when {
+            target != null && target != selectedProtocol -> body.addView(label(
+                selectedProtocol.label + " → " + target.label, 15f, palette.ink,
+            ))
+            target != null -> body.addView(label(
+                Strings.tf("Method stays %s", target.label), 13f, palette.muted,
+            ))
+        }
+        for (row in AetherLink.preview(settings)) {
+            if (!row.applied) continue
+            body.addView(label(fieldLabel(row.field) + ": " + row.value, 13f, palette.ink).apply {
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+        if (plan.skipped.isNotEmpty()) {
+            body.addView(label(
+                Strings.t("Not applied in this app") + ": " +
+                    plan.skipped.joinToString(", ") { fieldLabel(it) },
+                12f, palette.muted,
+            ).apply { setPadding(0, dp(10), 0, 0) })
+        }
+
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(settings.label)
+            .setView(android.widget.ScrollView(this).apply { addView(body) })
+            .setNegativeButton(Strings.t("Cancel"), null)
+            .setPositiveButton(Strings.t("Apply"), null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                dialog.dismiss()
+                applySettingsLink(settings, plan, editing)
+            }
+        }
+        dialog.show()
+    }
+
+    /** Writes a confirmed card: settings first, then the method, then the entry. */
+    private fun applySettingsLink(
+        settings: AetherLink.Settings,
+        plan: AetherLinkSettings.Plan,
+        editing: AetherLinkStore.Entry?,
+    ) {
+        AetherLinkSettings.write(this, plan)
+        val target = plan.method?.let { core -> Protocol.entries.firstOrNull { it.coreName == core } }
+        if (target != null && target != selectedProtocol) updateConnectionMode(target)
+        val link = AetherLink.build(settings)
+        val saved = if (editing == null) {
+            AetherLinkStore.add(this, link, settings.label)
+        } else {
+            AetherLinkStore.update(this, editing.id, link, settings.label)
+            editing
+        }
+        rebuildMasterDnsCards()
+        if (saved == null) {
+            toastShort(Strings.t("These settings are already saved"))
+        } else {
+            ConnectionLog.record("Settings link saved: " + saved.label)
+            toastShort(Strings.t("Settings link saved"))
+        }
+    }
+
+    /** The refusal in words the user can act on. */
+    private fun settingsLinkRefusal(reason: AetherLink.Reason): String = when (reason) {
+        AetherLink.Reason.NOT_A_LINK -> Strings.t("This is not a settings link")
+        AetherLink.Reason.UNREADABLE -> Strings.t("This settings link could not be read")
+        AetherLink.Reason.PSIPHON_ONLY ->
+            Strings.t("This link is Psiphon only — it carries no WARP tunnel")
+        AetherLink.Reason.TOR_ONLY ->
+            Strings.t("This link is Tor only — it carries no WARP tunnel")
+        AetherLink.Reason.NO_SETTINGS -> Strings.t("This link carries no settings")
+    }
+
+    /** One word per field token, for the card and the saved rows. A token this app
+     *  cannot apply keeps its own name: translating a name it never applies would
+     *  dress a skipped key up as a setting. */
+    private fun fieldLabel(field: String): String = Strings.t(
+        when (field) {
+            "method" -> "Method"
+            "transport" -> "Transport"
+            "ip" -> "IP version"
+            "scan" -> "Scan mode"
+            "sni" -> "Server name"
+            "fingerprint" -> "TLS fingerprint"
+            "opener" -> "Opener"
+            "gateway" -> "Gateway"
+            "outer" -> "Outer gateway"
+            "inner" -> "Inner gateway"
+            "fragment" -> "Fragmentation"
+            else -> return field
+        },
+    )
+
+    /**
+     * One saved link in the DNS page's list: its name, the method and the name it
+     * dials, and the three things a saved setting owes the user — share, edit and
+     * delete. The row is built the same way the DNS cards are, so the list reads as
+     * one list.
+     */
+    private fun settingsLinkRow(entry: AetherLinkStore.Entry): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(10))
+            background = roundedBackground(
+                palette.surface, 12, Sculpt.withAlpha(palette.divider, 0.9f),
+            )
+        }
+        val parsed = AetherLink.parse(entry.link)
+        val settings = (parsed as? AetherLink.Outcome.Ok)?.settings
+        card.addView(label(entry.label, 15f, palette.ink))
+        if (settings != null) {
+            val summary = listOf(
+                settings.method.token,
+                settings.transport.token.takeIf { settings.method.masque },
+                settings.ip.token,
+                settings.scan.token,
+                settings.gateway,
+            ).filterNotNull().joinToString(" · ")
+            card.addView(label(summary, 12f, palette.muted).apply { setPadding(0, dp(3), 0, 0) })
+        }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        actions.addView(linkAction(Strings.t("Share")) { shareSettingsLink(entry) })
+        actions.addView(linkAction(Strings.t("Edit")) { showSettingsLinkCard(entry.link, editing = entry) })
+        actions.addView(linkAction(Strings.t("Delete")) { confirmDeleteSettingsLink(entry) })
+        card.addView(actions)
+        return card
+    }
+
+    private fun linkAction(text: String, onClick: () -> Unit): TextView =
+        label(text, 13f, palette.accent).apply {
+            setPadding(0, dp(6), dp(20), dp(6))
+            isClickable = true
+            setOnClickListener { onClick() }
+        }
+
+    /** Shares the link as it was saved — the stored text, never a rebuild. */
+    private fun shareSettingsLink(entry: AetherLinkStore.Entry) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, AetherLinkStore.share(entry))
+        }
+        try {
+            startActivity(Intent.createChooser(send, Strings.t("Share settings link")))
+        } catch (_: Exception) {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("settings link", entry.link))
+            toastShort(Strings.t("Settings link copied"))
+        }
+    }
+
+    /** Deleting is the only destructive action here, so it asks once. */
+    private fun confirmDeleteSettingsLink(entry: AetherLinkStore.Entry) {
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(Strings.t("Delete this saved setting?"))
+            .setMessage(entry.label)
+            .setNegativeButton(Strings.t("Cancel"), null)
+            .setPositiveButton(Strings.t("Delete")) { _, _ ->
+                AetherLinkStore.remove(this, entry.id)
+                rebuildMasterDnsCards()
+                toastShort(Strings.t("Saved setting deleted"))
+            }
+            .show()
+    }
+
+    /** 3.5.28: the current settings as a link, the export half of the same format. */
+    private fun exportSettingsLink() {
+        val settings = AetherLinkSettings.current(this, selectedProtocol.coreName)
+        val link = AetherLink.build(settings)
+        showSettingsLinkCard(link, editing = null)
+    }
+
+
+    /** A tapped masterdns:// / stormdns:// / cottendns:// / aether:// link. */
     private fun handleShareLinkIntent(intent: Intent?) {
         val shared = intent?.data?.toString()?.trim().orEmpty()
         if (shared.isEmpty()) return
+        // 3.5.28: a settings link is shown, never connected: the card is the only
+        // thing a tap may produce, and it waits for its own Apply.
+        if (AetherLink.isLink(shared)) {
+            showSettingsLinkCard(shared, editing = null)
+            return
+        }
         importMasterDnsLinks(shared, openPage = true)
     }
 
@@ -17691,6 +17964,8 @@ class MainActivity : Activity() {
         const val BACKUP_IMPORT_REQUEST = 103
         /** SAF picker for a MasterDNS resolver-list TXT (3.4.31). */
         const val MASTERDNS_IMPORT_REQUEST = 104
+        /** SAF picker for a settings link file (3.5.28); 105 is the SSH key. */
+        const val SETTINGS_LINK_IMPORT_REQUEST = 106
         /** SAF picker for an SSH private key (3.4.51, SlipNet's Import Key File). */
         const val MASTERDNS_KEY_IMPORT_REQUEST = 105
 
