@@ -14,6 +14,12 @@ class AutoRetry(unittest.TestCase):
 
     def test_failure(self):
         m = (SRC / 'modes/masque.rs').read_text().split('let ended = match &gool_inner')[1].split('match ended {')[0]
-        self.assertIn('if crate::sni::take_stalled() {\n            // The name never answered a keepalive', m)
+        # A name that never answered a keepalive is not the gateway's fault: the
+        # stall is read once, the gateway is excused, and the failure is deferred so
+        # the next attempt names another name on the same gateway.
+        self.assertIn('let stalled = crate::sni::take_stalled();', m)
+        self.assertIn('if stalled {\n            // The name never answered a keepalive', m)
         self.assertIn('strikes.excuse();', m)
         self.assertIn('if ended.is_err() && !matches!(ended, Err(AetherError::ExitLocation(_))) {\n            crate::sni::defer_failed();', m)
+        # And the handover is said out loud, with the name that comes next.
+        self.assertIn('the next accepted name {next} goes up on the same gateway', m)
