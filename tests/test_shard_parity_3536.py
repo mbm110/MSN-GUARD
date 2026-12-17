@@ -78,10 +78,16 @@ class Parameters(unittest.TestCase):
             self.assertIn(token, BUILDER, token)
 
     def test_warp_chain_socks_outbound_is_flat_too(self):
+        # The warp-upstream outbound in tunnelConfig: code lines only, so the
+        # comment naming the removed envelope and the DNS "servers" list do not
+        # count.
         tunnel = CONFIGS.split("fun tunnelConfig")[1].split("private fun fragmentedDirect")[0]
-        self.assertNotIn('"servers"', tunnel)
-        self.assertIn('put("address", "127.0.0.1")', tunnel)
-        self.assertIn('put("port", dialViaPort)', tunnel)
+        code = "\n".join(l for l in tunnel.splitlines() if not l.strip().startswith("//"))
+        block = code[code.index('put("tag", "warp-upstream")'):]
+        block = block[:block.index("})") + 2]
+        self.assertNotIn('put("servers"', block)
+        self.assertIn('put("address", "127.0.0.1")', block)
+        self.assertIn('put("port", dialViaPort)', block)
 
     def test_multiplex_goes_into_settings(self):
         self.assertIn('out.getJSONObject("settings").put("multiplex"', CONFIGS)
