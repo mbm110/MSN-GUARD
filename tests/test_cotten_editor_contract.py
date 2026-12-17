@@ -253,8 +253,9 @@ class Scope(unittest.TestCase):
             gradle, re.M,
         )
         # 3.4.51 adds exactly two pinned dependencies: the SSH client and the
-        # BouncyCastle provider that parses its key formats.
-        self.assertEqual(len(deps), 18)
+        # BouncyCastle provider that parses its key formats. 3.5.36 adds one
+        # test-only org.json (not shipped).
+        self.assertEqual(len(deps), 19)
 
     def test_model_and_engine_were_not_edited_for_this(self):
         # The TOML writer and the settings model already knew these fields; the

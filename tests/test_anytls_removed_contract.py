@@ -83,15 +83,15 @@ class Wiring(unittest.TestCase):
         self.assertNotIn('"anytls"', CONFIGS)
         self.assertNotIn("SUPPORTED", CONFIGS)
 
-    def test_race_has_no_anytls_branch_but_does_filter(self):
-        race = body_of(SHARD_MANAGER, "private fun race(", "\n    /** Wait up to 4 s")
-        self.assertNotIn('protocol == "anytls"', race)
-        self.assertNotIn("launchProbe", race)
-        # the one new behaviour: a defensive drop that logs and carries on
-        self.assertIn('val supported = node.protocol != "anytls"', race)
-        self.assertIn('dropping unsupported anytls node', race)
-        self.assertIn("val raceable = candidates.filter", race)
-        self.assertIn("if (raceable.isEmpty()) return null", race)
+    def test_no_race_left_and_the_importer_refuses_anytls(self):
+        # The slice race is gone: a connect now measures every config by real
+        # delay (ShardRealDelayTester) and walks the healthy ones fastest first.
+        self.assertNotIn("private fun race(", SHARD_MANAGER)
+        self.assertNotIn("launchProbe", SHARD_MANAGER)
+        # The importer never accepts the scheme, so no such node can reach a
+        # connect in the first place.
+        self.assertNotIn("anytls", IMPORT.lower())
+        self.assertNotIn("anytls", FETCHER.lower())
 
     def test_fast_race_is_xray_only(self):
         fast = body_of(FETCHER, "private fun tryFastShard(", "\n    private fun finishShardProvision")

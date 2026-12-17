@@ -349,8 +349,10 @@ class BarSpin(unittest.TestCase):
         self.assertIn("implementation(\"com.google.android.material:material:1.12.0\")", gradle)
         deps = re.findall(r"^\s*(?:implementation|api|ksp|testImplementation|androidTestImplementation)\(",
                           gradle, re.M)
-        # 3.4.51 adds jsch + bcprov (the SlipNet SSH hop); nothing else.
-        self.assertEqual(len(deps), 18, "only the 3.4.51 SSH pair may be added")
+        # 3.4.51 adds jsch + bcprov (the SlipNet SSH hop); 3.5.36 adds one
+        # test-only org.json so the SHARD outbound tests get a real JSONObject
+        # instead of android.jar's stub. Nothing ships from it.
+        self.assertEqual(len(deps), 19, "only the 3.4.51 SSH pair and the test-only org.json")
         for banned in ("lottie", "airbnb", "animated", "gif", "webp"):
             self.assertNotIn(banned, gradle.lower().split("dependencies {")[1].split("\n}")[0])
 
