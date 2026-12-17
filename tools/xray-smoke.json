@@ -69,18 +69,15 @@
       "tag": "out-0",
       "protocol": "vless",
       "settings": {
-        "vnext": [
-          {
-            "address": "104.21.70.21",
-            "port": 443,
-            "users": [
-              {
-                "id": "00000000-0000-0000-0000-000000000001",
-                "encryption": "none"
-              }
-            ]
-          }
-        ]
+        "address": "104.21.70.21",
+        "port": 443,
+        "id": "00000000-0000-0000-0000-000000000001",
+        "encryption": "none",
+        "multiplex": {
+          "maxInnerConns": 8,
+          "xudpMaxInnerConns": 16,
+          "xudpProxyUDP443": "skip"
+        }
       },
       "streamSettings": {
         "network": "ws",
@@ -120,7 +117,6 @@
         },
         "tlsSettings": {
           "serverName": "update.asshole.eu.cc",
-          "allowInsecure": false,
           "fingerprint": "unsafe",
           "cipherSuites": "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA:TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA:TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256:TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256"
         },
@@ -134,18 +130,15 @@
       "tag": "out-1",
       "protocol": "vless",
       "settings": {
-        "vnext": [
-          {
-            "address": "104.21.70.21",
-            "port": 8080,
-            "users": [
-              {
-                "id": "00000000-0000-0000-0000-000000000002",
-                "encryption": "none"
-              }
-            ]
-          }
-        ]
+        "address": "104.21.70.21",
+        "port": 8080,
+        "id": "00000000-0000-0000-0000-000000000002",
+        "encryption": "none",
+        "multiplex": {
+          "maxInnerConns": 8,
+          "xudpMaxInnerConns": 16,
+          "xudpProxyUDP443": "skip"
+        }
       },
       "streamSettings": {
         "network": "ws",
@@ -177,13 +170,9 @@
       "tag": "out-2",
       "protocol": "trojan",
       "settings": {
-        "servers": [
-          {
-            "address": "104.21.70.21",
-            "port": 443,
-            "password": "smoke-test-password"
-          }
-        ]
+        "address": "104.21.70.21",
+        "port": 443,
+        "password": "smoke-test-password"
       },
       "streamSettings": {
         "network": "ws",
@@ -223,7 +212,6 @@
         },
         "tlsSettings": {
           "serverName": "www.calmlunch.com",
-          "allowInsecure": false,
           "fingerprint": "unsafe",
           "cipherSuites": "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA:TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA:TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256:TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256"
         },
@@ -245,18 +233,10 @@
       "tag": "out-3",
       "protocol": "vless",
       "settings": {
-        "vnext": [
-          {
-            "address": "188.114.97.6",
-            "port": 443,
-            "users": [
-              {
-                "id": "00000000-0000-0000-0000-000000000003",
-                "encryption": "none"
-              }
-            ]
-          }
-        ]
+        "address": "188.114.97.6",
+        "port": 443,
+        "id": "00000000-0000-0000-0000-000000000003",
+        "encryption": "none"
       },
       "streamSettings": {
         "network": "xhttp",
@@ -296,7 +276,6 @@
         },
         "tlsSettings": {
           "serverName": "de.vmagnum.win",
-          "allowInsecure": false,
           "fingerprint": "unsafe",
           "cipherSuites": "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA:TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA:TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256:TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
           "alpn": [
@@ -313,13 +292,11 @@
               "maxReuseTimes": 0
             }
           }
+        },
+        "sockopt": {
+          "dialMode": "oob.0,32",
+          "tcpUserTimeout": 30000
         }
-      },
-      "mux": {
-        "enabled": true,
-        "concurrency": 8,
-        "xudpConcurrency": 16,
-        "xudpProxyUDP443": "skip"
       }
     },
     {

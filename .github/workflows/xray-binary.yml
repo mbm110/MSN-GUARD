@@ -45,7 +45,7 @@ jobs:
       - name: Clone the fork
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/patterniha/Xray-core.git xray && git -C xray fetch --depth 1 origin aa7886b51c14 && git -C xray checkout aa7886b51c14
+          git clone --depth 1 https://github.com/patterniha/Xray-core.git xray && git -C xray fetch --depth 1 origin be084ade21cd469ae036342107325a631ba23996 && git -C xray checkout be084ade21cd469ae036342107325a631ba23996
           cd xray
           echo "Pinned commit: $(git rev-parse HEAD)"
           # Confirm the three features we are here for are in this tree, so a
