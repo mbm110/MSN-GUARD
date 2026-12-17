@@ -99,7 +99,7 @@ class Handshake(unittest.TestCase):
 
 class BoxedMenus(unittest.TestCase):
     def test_sni_row_keeps_the_chevron_inside_the_box(self):
-        self.assertIn('val masqueSniBox = com.google.android.material.textfield.TextInputLayout', ACTIVITY)
+        self.assertIn('val masqueSniBoxed = com.google.android.material.textfield.TextInputLayout', ACTIVITY)
         self.assertIn('setEndIconDrawable(R.drawable.ic_chevron_right)', ACTIVITY)
         self.assertIn('END_ICON_CUSTOM', ACTIVITY)
         self.assertNotIn('addView(ImageView(this@MainActivity).apply {\n                setImageResource(R.drawable.ic_chevron_right)', ACTIVITY)

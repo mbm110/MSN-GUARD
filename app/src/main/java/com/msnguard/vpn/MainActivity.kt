@@ -14560,7 +14560,7 @@ class MainActivity : Activity() {
 
         // 3.5.32: same shape as the DNS section's dropdowns — the outline box owns
         // the chevron (inside, at its end) and the whole box opens the sheet.
-        val masqueSniBox = com.google.android.material.textfield.TextInputLayout(this).apply {
+        val masqueSniBoxed = com.google.android.material.textfield.TextInputLayout(this).apply {
             isHintEnabled = false
             boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
             setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
@@ -14573,8 +14573,8 @@ class MainActivity : Activity() {
         }
         masqueSniField.background = null
         masqueSniField.setPadding(0, 0, 0, 0)
-        masqueSniBox.addView(masqueSniField)
-        val masqueSniRow = masqueSniBox
+        masqueSniBoxed.addView(masqueSniField)
+        val masqueSniRow = masqueSniBoxed
         masqueSniField.setOnClickListener { showMasqueSniSheet() }
 
         val sniBox = LinearLayout(this).apply {

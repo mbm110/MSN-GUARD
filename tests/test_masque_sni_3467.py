@@ -243,12 +243,12 @@ class Item2WarpSettingBox(unittest.TestCase):
         self.assertTrue("isCursorVisible = false" in field, "")
         # 3.5.32: the DNS section's outline box with the chevron INSIDE it
         # (END_ICON_CUSTOM), not a field with an arrow cell beside it.
-        row = SCREEN[SCREEN.index("val masqueSniBox = com.google.android.material.textfield.TextInputLayout(this)"):
+        row = SCREEN[SCREEN.index("val masqueSniBoxed = com.google.android.material.textfield.TextInputLayout(this)"):
                      SCREEN.index("val sniBox = LinearLayout(this)")]
         self.assertIn("END_ICON_CUSTOM", row)
         self.assertIn("setEndIconDrawable(R.drawable.ic_chevron_right)", row)
         self.assertIn("setEndIconOnClickListener { showMasqueSniSheet() }", row)
-        self.assertIn("masqueSniBox.addView(masqueSniField)", row)
+        self.assertIn("masqueSniBoxed.addView(masqueSniField)", row)
 
     def test_tapping_the_row_opens_the_sheet(self):
         # The row and the field inside it both open it, so a tap anywhere lands.
