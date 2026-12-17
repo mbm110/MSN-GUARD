@@ -385,7 +385,7 @@ class Strings(unittest.TestCase):
         self.assertIn('"Starting the %s engine…" to "', RU)
 
     def test_russian_pin_tracks_the_table(self):
-        self.assertIn("len(keys), 1238", read("tests/test_russian_strings.py"))
+        self.assertIn("len(keys), 1240", read("tests/test_russian_strings.py"))
 
 
 class VersionPins(unittest.TestCase):

@@ -77,6 +77,9 @@ object ShardSubscription {
     private const val FAST_CONNECT_TIMEOUT_MS = 2_500
     private const val FAST_READ_TIMEOUT_MS = 3_500
 
+    /** Total time the refresh-before-connect may take across both sources. */
+    private const val CONNECT_REFRESH_BUDGET_MS = 5_000L
+
     @Volatile
     private var lastCountsValue: com.msnguard.vpn.shard.ShardImport.Counts? = null
 
@@ -275,7 +278,14 @@ object ShardSubscription {
      */
     fun refreshForConnect(context: Context): ConnectRefresh {
         var reason = "no answer"
+        val started = System.currentTimeMillis()
         for ((url, source) in listOf(SUBSCRIPTION_URL to "subscription", MIRROR_URL to "mirror")) {
+            // Overall budget: one slow source must not chain into the next and
+            // hold the button; past it the stored list stands.
+            if (System.currentTimeMillis() - started > CONNECT_REFRESH_BUDGET_MS) {
+                reason = "budget spent ($reason)"
+                break
+            }
             try {
                 val r = fetchBlocking(context, url, FAST_CONNECT_TIMEOUT_MS, FAST_READ_TIMEOUT_MS)
                 if (r != null) {

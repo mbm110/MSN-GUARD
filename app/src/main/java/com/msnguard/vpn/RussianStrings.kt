@@ -360,6 +360,8 @@ internal object RussianStrings {
         "Fastest — Psiphon picks whichever server answers first" to "Самый быстрый режим — Psiphon выбирает сервер, ответивший первым",
         "Fastest — Tor picks from every exit relay" to "Самый быстрый режим — Tor выбирает из всех выходных ретрансляторов",
         "Finding a fast node…" to "Поиск быстрого узла…",
+        "Testing %s of %s configs… healthy %s · fastest %s" to "Тест %s из %s конфигураций… рабочих %s · самая быстрая %s",
+        "Connecting to healthy config %s of %s…" to "Подключение к рабочей конфигурации %s из %s…",
         "Finding the best MASQUE gateway" to "Поиск лучшего шлюза MASQUE",
         "Finland" to "Финляндия",
         "Follow system" to "Как в системе",

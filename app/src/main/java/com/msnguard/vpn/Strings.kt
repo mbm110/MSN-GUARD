@@ -426,6 +426,16 @@ object Strings {
         "Fastest — Psiphon picks whichever server answers first" to Triple("Fastest — Psiphon picks whichever server answers first", "سریع‌ترین — Psiphon سروری را که زودتر پاسخ دهد انتخاب می‌کند", "极速 — 自动连接响应最快的服务器"),
         "Fastest — Tor picks from every exit relay" to Triple("Fastest — Tor picks from every exit relay", "سریع‌ترین — انتخاب از میان تمامی رله‌های خروجی Tor", "极速 — 在所有出口中优选最佳节点"),
         "Finding a fast node…" to Triple("Finding a fast node…", "در حال یافتن گره سریع…", "正在寻找快速节点…"),
+        "Testing %s of %s configs… healthy %s · fastest %s" to Triple(
+            "Testing %s of %s configs… healthy %s · fastest %s",
+            "تست %s از %s کانفیگ… سالم %s · سریع‌ترین %s",
+            "正在测试 %s/%s 配置… 健康 %s · 最快 %s",
+        ),
+        "Connecting to healthy config %s of %s…" to Triple(
+            "Connecting to healthy config %s of %s…",
+            "اتصال به کانفیگ سالم %s از %s…",
+            "正在连接健康配置 %s/%s…",
+        ),
         "Finding the best MASQUE gateway" to Triple("Finding the best MASQUE gateway", "یافتن بهترین درگاه MASQUE", "正在寻找最佳 MASQUE 网关"),
         "Finland" to Triple("Finland", "فنلاند", "芬兰"),
         "Follow system" to Triple("Follow system", "از سیستم پیروی کن", "跟随系统"),

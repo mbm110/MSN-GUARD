@@ -480,7 +480,7 @@ object ShardManager {
                 val fastest = if (fastestSoFar >= 0) "${fastestSoFar} ms" else "—"
                 try {
                     onDetail?.invoke(
-                        Strings.tf("تست %s از %s کانفیگ… سالم %s · سریعترین %s", done, tot, healthySoFar, fastest)
+                        Strings.tf("Testing %s of %s configs… healthy %s · fastest %s", done, tot, healthySoFar, fastest)
                     )
                 } catch (_: Exception) {}
             },
@@ -544,7 +544,7 @@ object ShardManager {
             val measured = healthyDelays.getOrElse(queueIndex) { -1L }
             try {
                 onDetail?.invoke(
-                    Strings.tf("اتصال به کانفیگ سالم %s از %s…", queueIndex + 1, healthyQueue.size)
+                    Strings.tf("Connecting to healthy config %s of %s…", queueIndex + 1, healthyQueue.size)
                 )
             } catch (_: Exception) {}
             ConnectionLog.record(
