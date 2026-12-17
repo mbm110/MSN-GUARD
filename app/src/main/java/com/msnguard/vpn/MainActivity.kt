@@ -7100,17 +7100,20 @@ class MainActivity : Activity() {
         // 3.5.33: the link's own country / Foreign reference puts Handshake via
         // on Foreign IP and lifts Transport to H3 (the only transport that can
         // hand a QUIC connection over); a direct link starts on Direct.
-        var foreignChoice = draft.foreign && draft.method.masque
+        // 3.5.34: the link's Foreign is honoured only where the engine runs it —
+        // plain MASQUE over H3. A chained link that names a country stays Direct
+        // here (never lifted to H3 on a shape that cannot use Foreign).
+        var foreignChoice = draft.foreign && WarpParams.foreignSupported(draft.method, draft.transport.token)
         if (foreignChoice) {
-            if (draft.transport != AetherLink.Transport.H3) {
-                ConnectionLog.record("WARP transport: ${draft.transport.token} -> h3 (Foreign IP runs H3 only)")
-            }
             draft = draft.copy(transport = AetherLink.Transport.H3, transportStated = true)
         }
         var refreshHandshake: () -> Unit = {}
         val methodTokens = AetherLink.Method.entries.map { it.token }
         choice("method", methodTokens.map { displayToken("method", it) }, draft.method.ordinal, basicBody) {
             draft = draft.copy(method = AetherLink.Method.entries[it])
+            // 3.5.34: a method that cannot run Foreign drops the pick, so the
+            // dropdown never shows a value the Save path would refuse.
+            if (!WarpParams.foreignSupported(draft.method, draft.transport.token)) foreignChoice = false
             refreshHandshake()
         }
         val gateway = field("gateway", original.gateway, basicBody)
@@ -7132,8 +7135,11 @@ class MainActivity : Activity() {
         basicBody.addView(handshakeHost)
         refreshHandshake = {
             handshakeHost.removeAllViews()
-            val canForeign = draft.method == AetherLink.Method.MASQUE &&
-                draft.transport == AetherLink.Transport.H3
+            // 3.5.34: the one rule ([WarpParams.foreignSupported]) decides the
+            // option, the same rule the plan and the preview ask. Chained Masque
+            // Over Masque / Wireguard Over Masque stop offering a choice the
+            // engine would not apply.
+            val canForeign = WarpParams.foreignSupported(draft.method, draft.transport.token)
             val labels = if (canForeign) listOf(Strings.t("Direct"), Strings.t("Foreign IP"))
                 else listOf(Strings.t("Direct"))
             val pick = if (canForeign && foreignChoice) 1 else 0
@@ -7143,8 +7149,10 @@ class MainActivity : Activity() {
             }
             handshakeHost.addView(group(readableLabel("handshake_via"), dropdown))
             handshakeHost.addView(label(when {
-                draft.method != AetherLink.Method.MASQUE && draft.method != AetherLink.Method.MASQUE_IN_MASQUE ->
+                !draft.method.masque ->
                     Strings.t("Direct — Foreign IP is Masque only")
+                draft.method != AetherLink.Method.MASQUE ->
+                    Strings.t("Direct — Foreign IP is plain Masque only")
                 !canForeign -> Strings.t("Direct — Foreign IP needs H3")
                 foreignChoice -> Strings.t("Applied: Foreign IP, Psiphon picks the country, no pin")
                 else -> Strings.t("Applied: Direct, no Psiphon helper")
@@ -7250,8 +7258,10 @@ class MainActivity : Activity() {
             // Foreign IP pick always carries H3, the one transport it runs on.
             // Foreign IP exists only on Masque over H3, so the saved state
             // carries exactly what the dropdown offered.
-            val appliedForeign = foreignChoice && draft.method == AetherLink.Method.MASQUE &&
-                draft.transport == AetherLink.Transport.H3
+            // 3.5.34: the same rule as the editor's option, the plan and the
+            // preview — a chained method never saves Foreign.
+            val appliedForeign = foreignChoice &&
+                WarpParams.foreignSupported(draft.method, draft.transport.token)
             val candidate = draft.copy(
                 label = value(name) ?: AetherLink.DEFAULT_LABEL,
                 gateway = value(gateway), sni = typedSni,

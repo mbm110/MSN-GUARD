@@ -1147,6 +1147,11 @@ object Strings {
             "مستقیم — آی‌پی خارجی فقط برای Masque است",
             "直连 — 外部 IP 仅限 Masque",
         ),
+        "Direct — Foreign IP is plain Masque only" to Triple(
+            "Direct — Foreign IP is plain Masque only",
+            "مستقیم — آی‌پی خارجی فقط برای Masque ساده است",
+            "直连 — 外部 IP 仅限纯 Masque",
+        ),
         "Direct — Foreign IP needs H3" to Triple(
             "Direct — Foreign IP needs H3",
             "مستقیم — آی‌پی خارجی به H3 نیاز دارد",

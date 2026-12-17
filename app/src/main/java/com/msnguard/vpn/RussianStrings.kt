@@ -1001,6 +1001,7 @@ internal object RussianStrings {
         "Applied: Direct, no Psiphon helper" to "Применено: напрямую, без помощника Psiphon",
         "Applied: Foreign IP, Psiphon picks the country, no pin" to "Применено: внешний IP, Psiphon выбирает страну, без привязки",
         "Direct — Foreign IP is Masque only" to "Напрямую — внешний IP только для Masque",
+        "Direct — Foreign IP is plain Masque only" to "Напрямую — внешний IP только для чистого Masque",
         "Direct — Foreign IP needs H3" to "Напрямую — внешнему IP нужен H3",
         "Exit location" to "Локация выхода",
         "ECH" to "ECH",

@@ -29,8 +29,8 @@ UI = (APP / "MainActivity.kt").read_text()
 class CorePatchedPaths(unittest.TestCase):
     def test_the_core_version_is_2_5_0_and_the_output_is_3_5_10(self):
         self.assertIn('version = "2.5.0"', CARGO)
-        self.assertIn("versionCode = 635", GRADLE)
-        self.assertIn('versionName = "3.5.33"', GRADLE)
+        self.assertIn("versionCode = 636", GRADLE)
+        self.assertIn('versionName = "3.5.34"', GRADLE)
 
     def test_host_log_sink_wins_over_env_logger(self):
         # set_logger takes &'static, so the sink is a static; env_logger stays

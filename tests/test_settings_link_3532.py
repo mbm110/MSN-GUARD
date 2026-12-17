@@ -70,7 +70,8 @@ class Handshake(unittest.TestCase):
         self.assertIn('val foreign: Boolean get() = WarpParams.isForeignRef(handshakeVia)', LINK)
 
     def test_a_country_turns_foreign_on_and_nothing_is_pinned(self):
-        self.assertIn('val wantsForeign = (foreignOverride ?: settings.foreign) && settings.method.masque', SETTINGS)
+        self.assertIn('val wantsForeign = (foreignOverride ?: settings.foreign) &&', SETTINGS)
+        self.assertIn('WarpParams.foreignSupported(settings.method, settings.transport.token)', SETTINGS)
         self.assertIn('if (settings.handshakeVia != null) query["handshake_via"] = it', LINK.replace(
             'settings.handshakeVia?.let { query["handshake_via"] = it }',
             'if (settings.handshakeVia != null) query["handshake_via"] = it'))
@@ -177,8 +178,8 @@ class CoreReach(unittest.TestCase):
 
     def test_version_is_3_5_33(self):
         gradle = (ROOT / 'app/build.gradle.kts').read_text()
-        self.assertIn('versionCode = 635', gradle)
-        self.assertIn('versionName = "3.5.33"', gradle)
+        self.assertIn('versionCode = 636', gradle)
+        self.assertIn('versionName = "3.5.34"', gradle)
 
 
 if __name__ == '__main__':

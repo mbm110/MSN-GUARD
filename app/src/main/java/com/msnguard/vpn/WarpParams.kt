@@ -70,12 +70,28 @@ object WarpParams {
     }
 
     /**
-     * 3.5.33: Handshake via. Foreign IP needs H3 (Connection Migration on QUIC),
-     * so a foreign pick on h2 is reported as Direct instead of being kept
+     * 3.5.34: Foreign IP exists on exactly ONE shape — plain MASQUE over H3. The
+     * engine's foreign exit reads `effectiveProtocol == "masque"` (CoreConfig,
+     * the FOREIGN_IP_PREF guard), so a chained Masque Over Masque or Wireguard
+     * Over Masque run carries its own second hop and never runs the assisted
+     * handshake. The editor, the plan and the preview all ask this one question,
+     * so no path can offer a choice that another path will not apply.
+     */
+    fun foreignSupported(method: AetherLink.Method, transport: String): Boolean =
+        method == AetherLink.Method.MASQUE && transport == "h3"
+
+    /**
+     * 3.5.33: Handshake via. Foreign IP needs plain MASQUE over H3 (Connection
+     * Migration on QUIC, and the engine's single-hop guard), so a foreign pick
+     * anywhere else is reported as Direct with the reason instead of being kept
      * silently. Direct means no Psiphon helper, FOREIGN off.
      */
-    fun handshake(chosenForeign: Boolean, transport: String): Rule {
+    fun handshake(chosenForeign: Boolean, transport: String, method: AetherLink.Method): Rule {
         if (!chosenForeign) return Rule(HANDSHAKE_DIRECT, true)
+        if (!method.masque) return Rule(HANDSHAKE_DIRECT, false, "Foreign IP is Masque only")
+        if (method != AetherLink.Method.MASQUE) {
+            return Rule(HANDSHAKE_DIRECT, false, "Foreign IP is plain Masque only")
+        }
         if (transport != "h3") return Rule(HANDSHAKE_DIRECT, false, "Foreign IP needs H3")
         return Rule(HANDSHAKE_FOREIGN, true)
     }
@@ -163,25 +179,25 @@ object WarpParams {
     fun fates(s: AetherLink.Settings): List<AetherLink.Row> {
         val rows = mutableListOf<AetherLink.Row>()
         val masque = s.method.masque
-        val transportRule = transport(s.transport.token, s.foreign)
+        // 3.5.34: one rule for every method — a shape that cannot run Foreign IP
+        // keeps its own transport (no silent h3 lift) and the row is marked not
+        // applied, exactly as the editor stops offering it.
+        val supported = foreignSupported(s.method, s.transport.token)
+        val transportRule = transport(s.transport.token, supported && s.foreign)
         val transport = transportRule.value ?: "h2"
         rows += AetherLink.Row("method", s.method.token, true)
         if (masque) rows += AetherLink.Row("transport", transport, true, transportRule.note)
         // 3.5.33: Handshake via is always named with its own reason.
-        val hs = handshake(s.foreign, transport)
-        val foreignApplied = masque && s.foreign && hs.applied
-        val hsNote = when {
-            !masque && s.foreign -> "Foreign IP is Masque only"
-            !masque -> handshakeReason(s.handshakeVia)
-            else -> handshakeReason(s.handshakeVia) + (if (hs.note.isNotEmpty()) " — " + hs.note else "")
-        }
+        val hs = handshake(s.foreign, transport, s.method)
+        val foreignApplied = s.foreign && hs.applied
+        val hsNote = handshakeReason(s.handshakeVia) + (if (hs.note.isNotEmpty()) " — " + hs.note else "")
         rows += AetherLink.Row(
             "handshake_via",
             if (foreignApplied) "Foreign IP" else "Direct",
             if (!masque) !s.foreign else hs.applied,
             hsNote,
         )
-        val ip = ip(s.ip.token, s.foreign)
+        val ip = ip(s.ip.token, foreignApplied)
         rows += AetherLink.Row("ip", ip.value ?: "v4", true, ip.note)
         rows += AetherLink.Row("scan", s.scan.token, true)
         if (masque) {
@@ -214,7 +230,7 @@ object WarpParams {
         }
         s.dns?.let { rows += AetherLink.Row("dns", it, true) }
         s.exitLoc?.let { e ->
-            val x = exitLoc(e, s.foreign)
+            val x = exitLoc(e, foreignApplied)
             rows += AetherLink.Row("exit_loc", x.value ?: e, x.applied, x.note)
         }
         s.nat64?.let { n ->

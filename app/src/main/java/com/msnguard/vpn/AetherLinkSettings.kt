@@ -111,11 +111,13 @@ object AetherLinkSettings {
         val scan = settings.scan.token.takeIf { it in SCANS }
         if (scan == null) skipped += "scan"
 
-        // 3.5.33: FOREIGN is explicit and never left to the previous device
-        // state: Foreign IP on Masque turns it on, Direct (or the old "auto", or
-        // no route at all) turns it off. The editor's own choice overrides the
-        // link through [foreignOverride].
-        val wantsForeign = (foreignOverride ?: settings.foreign) && settings.method.masque
+        // 3.5.34: FOREIGN is explicit AND shape-checked: it is on only for plain
+        // MASQUE over H3 ([WarpParams.foreignSupported]) — the one shape the
+        // engine's FOREIGN_IP_PREF guard runs. A chained Masque Over Masque or
+        // Wireguard Over Masque link that asks for Foreign stays Direct here and
+        // says so, never half-applied. Direct always clears a previous FOREIGN.
+        val wantsForeign = (foreignOverride ?: settings.foreign) &&
+            WarpParams.foreignSupported(settings.method, settings.transport.token)
         val foreign = wantsForeign
         if (settings.handshakeVia != null && settings.foreign && !wantsForeign) skipped += "handshake_via"
 
@@ -199,6 +201,11 @@ object AetherLinkSettings {
                 context,
                 if (masque) CoreConfig.MasqueMode.CHAINED else CoreConfig.MasqueMode.OFF,
             )
+        } else {
+            // 3.5.34: Direct on a non-Masque method (WireGuard, Gool) clears a
+            // previous FOREIGN too — only that flag, the Masque card's own MIM
+            // state is not touched. No more "leave it as it was".
+            CoreConfig.clearForeignIp(context)
         }
         plan.wow?.let { CoreConfig.setWowMode(context, it) }
         plan.nat64?.let { CoreConfig.setWowNat64(context, it) }

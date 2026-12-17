@@ -542,6 +542,15 @@ object CoreConfig {
     }
 
     /**
+     * 3.5.34: clears ONLY the FOREIGN flag. A Direct pick on a non-Masque method
+     * (WireGuard, Gool) must turn a previous Foreign IP off, but it must not
+     * re-write the Masque card's own chained (MIM) state that it never showed.
+     */
+    fun clearForeignIp(context: Context) {
+        context.profiled().edit().putBoolean(FOREIGN_IP_PREF, false).apply()
+    }
+
+    /**
      * The loopback port the foreign-exit handshake helper listens on, or 0 when
      * no helper is up.
      *
