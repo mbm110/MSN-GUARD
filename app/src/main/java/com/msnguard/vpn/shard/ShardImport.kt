@@ -1,7 +1,7 @@
 package com.msnguard.vpn.shard
 
 /** Batch import — mirrors the reference's parseBatchConfig order and counting. */
-internal object ShardImport {
+object ShardImport {
 
     /** What one subscription body actually contained, line by line. */
     data class Counts(
@@ -30,7 +30,7 @@ internal object ShardImport {
         val decoded = ShardUtils.decode(body)
         val first = if (decoded.isNotEmpty()) tryParse(decoded) else null
         if (first != null && first.first.isNotEmpty()) return Batch(first.first, first.second)
-        val raw = tryParse(body)
+        val raw = tryParse(body) ?: return Batch(emptyList(), Counts(0, 0, 0, 0, 0))
         return Batch(raw.first, raw.second)
     }
 
