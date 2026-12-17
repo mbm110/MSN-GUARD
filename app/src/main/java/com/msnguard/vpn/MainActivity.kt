@@ -3091,10 +3091,13 @@ class MainActivity : Activity() {
         // Selecting is not applying: keep a running tunnel's configuration intact.
         preferences().edit().putString(SETTINGS_LINK_SELECTED, id).apply()
         if (!TunnelStatus.isActive() && visualState != OrbitDialView.State.CONNECTING) {
+            // 3.5.32: card pick, card button and the main button all use the
+            // same fresh settings.
             val plan = AetherLinkSettings.plan(settings)
             plan.method?.let { core ->
                 Protocol.entries.firstOrNull { it.coreName == core }?.let { updateConnectionMode(it) }
             }
+            AetherLinkSettings.write(this, plan)
         }
         rebuildMasterDnsCards()
         renderMasterDnsBar()
@@ -6791,7 +6794,9 @@ class MainActivity : Activity() {
         for (row in AetherLink.preview(settings)) {
             if (!row.applied) continue
             body.addView(label(
-                readableLabel(row.field) + ": " + displayToken(row.field, row.value), 13f, palette.ink,
+                readableLabel(row.field) + ": " + displayToken(row.field, row.value) +
+                    (if (row.note.isNotEmpty()) "  (" + row.note + ")" else ""),
+                13f, palette.ink,
             ).apply {
                 setPadding(0, dp(4), 0, 0)
             })
@@ -6967,7 +6972,7 @@ class MainActivity : Activity() {
         "dns" -> settings.dns
         "exit_loc" -> settings.exitLoc
         "noize" -> settings.noize
-        "handshake_via" -> if (settings.handshakeAuto) "Auto" else null
+        "handshake_via" -> settings.handshakeVia
         else -> settings.extras[key]
     }
 
@@ -7174,17 +7179,24 @@ class MainActivity : Activity() {
         // is decorative. Auto is applied for real: MASQUE's FOREIGN state,
         // whose Psiphon helper runs unpinned and logs the exit it really gets.
         // The country the link named is never pinned and never offered.
+        var foreignChoice = draft.foreign
         val handshakeHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         advanceBody.addView(handshakeHost)
-        handshakeHost.addView(group(
-            readableLabel("handshake_via"),
-            masterDnsDropdown(listOf(Strings.t("Auto")), 0) { },
-        ))
+        val handshakeDropdown = masterDnsDropdown(listOf(Strings.t("Auto")), 0) {
+            // Picking Auto is the FOREIGN state for real: Psiphon picks the
+            // country on its own, nothing is pinned.
+            foreignChoice = true
+            refreshHandshake()
+        }
+        val handshakeHint = label("", 12f, palette.muted)
+        handshakeHost.addView(group(readableLabel("handshake_via"), handshakeDropdown))
+        handshakeHost.addView(handshakeHint)
         refreshHandshake = {
-            handshakeHost.visibility = if (draft.handshakeAuto && draft.method == AetherLink.Method.MASQUE) {
-                View.VISIBLE
+            handshakeHost.visibility = View.VISIBLE
+            handshakeHint.text = if (foreignChoice) {
+                Strings.t("Applied: Psiphon picks the country, no pin")
             } else {
-                View.GONE
+                Strings.t("Not applied: pick Auto to turn the assisted handshake on")
             }
         }
         refreshHandshake()
@@ -7213,10 +7225,9 @@ class MainActivity : Activity() {
             }
             val extras = LinkedHashMap<String, String>()
             for ((key, edit) in extraEdits) value(edit)?.let { extras[key] = it }
-            // The handshake route is the link's own: a link that named one keeps
-            // it (saved as Auto — the FOREIGN state, country chosen by the
-            // helper), a plain link stays plain and never turns the helper on.
-            val handshakeAuto = draft.handshakeAuto
+            // 3.5.32: handshake_via is kept raw; a real country reference is
+            // what turns FOREIGN on, and the editor's Auto pick writes the
+            // FOREIGN preference (never a pinned country).
             val candidate = draft.copy(
                 label = value(name) ?: AetherLink.DEFAULT_LABEL,
                 gateway = value(gateway), sni = typedSni,
@@ -7225,7 +7236,7 @@ class MainActivity : Activity() {
                 noize = value(noize), echDns = value(echDns), echDomain = value(echDomain),
                 fragmentSize = value(fragmentSize), fragmentDelay = value(fragmentDelay),
                 extras = extras,
-                handshakeAuto = handshakeAuto,
+                handshakeVia = draft.handshakeVia,
             )
             val link = AetherLink.build(candidate)
             val checked = AetherLink.parse(link) as? AetherLink.Outcome.Ok
@@ -7240,6 +7251,11 @@ class MainActivity : Activity() {
             if (!AetherLinkStore.update(this, current.id, link, candidate.label)) {
                 toastShort(Strings.t("Another saved setting already holds these values"))
                 return@createSettingsButton
+            }
+            // 3.5.32: a saved edit is live at once for the main button, not
+            // only after the card is re-picked.
+            if (selectedSettingsLink()?.id == current.id && !TunnelStatus.isActive()) {
+                AetherLinkSettings.write(this, AetherLinkSettings.plan(candidate, foreignChoice))
             }
             rebuildMasterDnsCards()
             closeSettingsLinkEditor()
@@ -13824,19 +13840,22 @@ class MainActivity : Activity() {
                 refresh()
             }
         }
-        val selectorRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            isFocusable = true
-            addView(current, LinearLayout.LayoutParams(0, dp(46), 1f))
-            addView(ImageView(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_chevron_right)
-                imageTintList = android.content.res.ColorStateList.valueOf(MUTED)
-                scaleType = ImageView.ScaleType.CENTER
-            }, LinearLayout.LayoutParams(dp(40), dp(46)))
+        // 3.5.32: boxed with the chevron inside, the DNS dropdowns' shape.
+        val selectorBox = com.google.android.material.textfield.TextInputLayout(this).apply {
+            isHintEnabled = false
+            boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+            setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
+            boxStrokeColor = dnsBoxStroke(dnsPageStroke)
+            endIconMode = com.google.android.material.textfield.TextInputLayout.END_ICON_CUSTOM
+            setEndIconDrawable(R.drawable.ic_chevron_right)
+            setEndIconTintList(android.content.res.ColorStateList.valueOf(MUTED))
+            setEndIconOnClickListener { openPicker() }
             setOnClickListener { openPicker() }
         }
+        current.background = null
+        current.setPadding(0, 0, 0, 0)
+        selectorBox.addView(current)
+        val selectorRow = selectorBox
         current.setOnClickListener { openPicker() }
 
         val wowBox = LinearLayout(this).apply {
@@ -14539,19 +14558,23 @@ class MainActivity : Activity() {
             mirrorDialog(dialog)
         }
 
-        val masqueSniRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            isFocusable = true
-            addView(masqueSniField, LinearLayout.LayoutParams(0, dp(46), 1f))
-            addView(ImageView(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_chevron_right)
-                imageTintList = android.content.res.ColorStateList.valueOf(MUTED)
-                scaleType = ImageView.ScaleType.CENTER
-            }, LinearLayout.LayoutParams(dp(40), dp(46)))
+        // 3.5.32: same shape as the DNS section's dropdowns — the outline box owns
+        // the chevron (inside, at its end) and the whole box opens the sheet.
+        val masqueSniBox = com.google.android.material.textfield.TextInputLayout(this).apply {
+            isHintEnabled = false
+            boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+            setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
+            boxStrokeColor = dnsBoxStroke(dnsPageStroke)
+            endIconMode = com.google.android.material.textfield.TextInputLayout.END_ICON_CUSTOM
+            setEndIconDrawable(R.drawable.ic_chevron_right)
+            setEndIconTintList(android.content.res.ColorStateList.valueOf(MUTED))
+            setEndIconOnClickListener { showMasqueSniSheet() }
             setOnClickListener { showMasqueSniSheet() }
         }
+        masqueSniField.background = null
+        masqueSniField.setPadding(0, 0, 0, 0)
+        masqueSniBox.addView(masqueSniField)
+        val masqueSniRow = masqueSniBox
         masqueSniField.setOnClickListener { showMasqueSniSheet() }
 
         val sniBox = LinearLayout(this).apply {
@@ -14579,35 +14602,6 @@ class MainActivity : Activity() {
         // 40×46 cell, the whole row opening a picker sheet with OK/Cancel) and the
         // same rule — nothing is written until OK. Each captions itself and shows
         // its stored value in the field.
-        fun dropdownRow(
-            caption: String,
-            field: EditText,
-            open: () -> Unit,
-        ): LinearLayout {
-            val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            box.addView(label(Strings.t(caption), 11.5f, MUTED).apply {
-                setPadding(dp(2), 0, 0, dp(4))
-            })
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                isClickable = true
-                isFocusable = true
-                addView(field, LinearLayout.LayoutParams(0, dp(46), 1f))
-                addView(ImageView(this@MainActivity).apply {
-                    setImageResource(R.drawable.ic_chevron_right)
-                    imageTintList = android.content.res.ColorStateList.valueOf(MUTED)
-                    scaleType = ImageView.ScaleType.CENTER
-                }, LinearLayout.LayoutParams(dp(40), dp(46)))
-                setOnClickListener { open() }
-            }
-            field.setOnClickListener { open() }
-            box.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ))
-            return box
-        }
-
         /** The picker every DNS-section dropdown opens: radio rows in a scroll
          *  view, the stored value ticked, and the write on OK only. */
         fun pickOneOf(
@@ -17713,7 +17707,9 @@ class MainActivity : Activity() {
 
     private fun defaultScanMode(): ScanMode {
         val name = preferences().getString(DEFAULT_SCAN_MODE, ScanMode.BALANCED.coreName)
-        return ScanMode.entries.firstOrNull { it.coreName == name } ?: ScanMode.BALANCED
+        // 3.5.32: an older build stored the verified mode under "stealth".
+        val wanted = if (name == "stealth") "verified" else name
+        return ScanMode.entries.firstOrNull { it.coreName == wanted } ?: ScanMode.BALANCED
     }
 
     private fun defaultEndpointDiscovery(): EndpointDiscovery {
@@ -18217,7 +18213,7 @@ class MainActivity : Activity() {
         TURBO("Turbo", "turbo", "Fastest scan; first verified route wins"),
         BALANCED("Balanced", "balanced", "Default mix of speed and coverage"),
         THOROUGH("Thorough", "thorough", "Deep scan; selects best latency"),
-        STEALTH("Stealth", "stealth", "Quiet, patient probing"),
+        VERIFIED("Verified", "verified", "Quiet, patient probing; a route counts only after it is proven"),
         IRONCLAD("Ironclad", "ironclad", "Strict CONNECT-IP verification before selection");
 
         val label: String get() = Strings.t(enLabel)

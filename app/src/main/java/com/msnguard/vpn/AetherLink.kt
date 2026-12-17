@@ -95,6 +95,9 @@ object AetherLink {
         val gateway: String? = null,
         val method: Method = Method.WIREGUARD,
         val transport: Transport = Transport.H3,
+        /** True when the link itself names a transport (so h3 is a real pick,
+         *  not just the format default standing in for "device default"). */
+        val transportStated: Boolean = false,
         val ip: IpMode = IpMode.V4,
         val scan: Scan = Scan.BALANCED,
         val sni: String? = null,
@@ -116,11 +119,14 @@ object AetherLink {
         /** Keys the format carries and this app has no place for, kept verbatim
          *  and in the order they arrived. */
         val extras: Map<String, String> = emptyMap(),
-        /** 3.5.31: `handshake_via=auto` — the app's FOREIGN state, whose helper
-         *  picks its own exit. A two-letter country lives in [extras] instead
-         *  and is never applied here. */
-        val handshakeAuto: Boolean = false,
-    )
+        /** 3.5.32: the raw `handshake_via` value, kept for the link. Only a real
+         *  two-letter country turns FOREIGN on ([foreign]); the word "auto" is
+         *  kept for round-trips and applies nothing. */
+        val handshakeVia: String? = null,
+    ) {
+        /** 3.5.32: FOREIGN is on exactly when the link names a real country. */
+        val foreign: Boolean get() = WarpParams.isCountry(handshakeVia)
+    }
 
     /** Why a value did not become a setting. Codes, so the caller owns the words. */
     enum class Note {
@@ -242,11 +248,9 @@ object AetherLink {
         }
         val dns = canonicalList(query["dns"], ",")
         val exitLoc = query["exit_loc"]?.replace(Regex("\\s+"), "")?.uppercase()?.ifEmpty { null }
-        // NAT64 belongs to the WireGuard-inside-MASQUE shape only.
-        val nat64 = if (method == Method.WIREGUARD_IN_MASQUE) query["nat64"]?.ifBlank { null } else {
-            if (query.containsKey("nat64")) notes += Note.NOT_APPLIED
-            null
-        }
+        // 3.5.32: nat64 is kept whatever the method says; [WarpParams.fates]
+        // reports it as not applied unless the shape is WireGuard-in-MASQUE.
+        val nat64 = query["nat64"]?.ifBlank { null }
 
         val extras = LinkedHashMap<String, String>()
         for ((key, value) in query) {
@@ -256,17 +260,17 @@ object AetherLink {
                 else -> extras[key] = value
             }
         }
-        // 3.5.31: any `handshake_via` naming in the link — a country, or our own
-        // Auto — is the assisted handshake: MASQUE's FOREIGN state, whose
-        // helper picks its own exit. The country named is never pinned here and
-        // never applied; a link that names none stays a plain connection.
-        val handshakeAuto = extras.remove("handshake_via")?.trim().isNullOrEmpty().not()
+        // 3.5.32: `handshake_via` is kept raw. A real country reference turns
+        // FOREIGN on (Psiphon picks the country, nothing pinned); "auto" alone
+        // is not a country reference and leaves FOREIGN off.
+        val handshakeVia = extras.remove("handshake_via")?.trim()?.ifEmpty { null }
         if (extras.isNotEmpty()) notes += Note.NOT_APPLIED
 
         val settings = Settings(
             gateway = if (method.hops == 1) gateway else null,
             method = method,
             transport = Transport.of(query["transport"]),
+            transportStated = query.containsKey("transport"),
             ip = IpMode.of(query["ip"]),
             scan = Scan.of(query["scan"]),
             sni = sni,
@@ -286,7 +290,7 @@ object AetherLink {
             noize = query["noize"]?.ifBlank { null },
             label = decode(uri.fragment.orEmpty()).ifEmpty { DEFAULT_LABEL },
             extras = extras,
-            handshakeAuto = handshakeAuto,
+            handshakeVia = handshakeVia,
         )
         return Outcome.Ok(settings, notes.distinct())
     }
@@ -302,14 +306,13 @@ object AetherLink {
         val query = LinkedHashMap<String, String>()
         query["protocol"] = settings.method.token
         query["scan"] = settings.scan.token
-        if (settings.transport != Transport.H3 && settings.method.masque) {
+        // 3.5.32: a stated transport round-trips, including an explicit h3 pick.
+        if (settings.method.masque && (settings.transportStated || settings.transport != Transport.H3)) {
             query["transport"] = settings.transport.token
         }
         query["ip"] = settings.ip.token
         settings.noize?.let {
-            if (it != "auto" && !(settings.method.masque && settings.transport == Transport.H2)) {
-                query["noize"] = it
-            }
+            if (it != "auto") query["noize"] = it
         }
         settings.dns?.let { query["dns"] = it }
         settings.exitLoc?.let { query["exit_loc"] = it }
@@ -321,9 +324,7 @@ object AetherLink {
                 settings.fragmentDelay?.let { query["fragment_delay"] = it }
             }
             if (settings.print != Print.CHROME) query["fingerprint"] = settings.print.token
-            if (settings.opener != Opener.AUTO && settings.transport != Transport.H2) {
-                query["opener"] = settings.opener.token
-            }
+            if (settings.opener != Opener.AUTO) query["opener"] = settings.opener.token
         }
         if (settings.ech) {
             query["ech"] = "1"
@@ -334,10 +335,8 @@ object AetherLink {
             settings.outer?.let { query["outer"] = it }
             settings.inner?.let { query["inner"] = it }
         }
-        if (settings.method == Method.WIREGUARD_IN_MASQUE) {
-            settings.nat64?.let { query["nat64"] = it }
-        }
-        if (settings.handshakeAuto) query["handshake_via"] = "auto"
+        settings.nat64?.let { query["nat64"] = it }
+        settings.handshakeVia?.let { query["handshake_via"] = it }
         for ((key, value) in settings.extras) {
             if (!query.containsKey(key)) query[key] = value
         }
@@ -348,47 +347,14 @@ object AetherLink {
     }
 
     /** One line of the preview: what the link says and where it ends up. */
-    data class Row(val field: String, val value: String, val applied: Boolean)
+    data class Row(val field: String, val value: String, val applied: Boolean, val note: String = "")
 
     /**
      * The rows the confirm card shows, in the order the user reads them: the ones
      * this app will apply first, then — marked not applied — the ones it keeps for
      * the link's own sake.
      */
-    fun preview(settings: Settings): List<Row> {
-        val rows = mutableListOf<Row>()
-        rows += Row("method", settings.method.token, true)
-        if (settings.method.masque) rows += Row("transport", settings.transport.token, true)
-        rows += Row("ip", settings.ip.token, true)
-        rows += Row("scan", settings.scan.token, true)
-        // 3.5.31: the name and its mode are two rows because the app applies both:
-        // `auto` is the built-in list, `manual` is the typed name(s), and a comma
-        // list is the format's List mode (see [sniModeOf]).
-        rows += Row("masque_sni_mode", sniModeOf(settings.sni), true)
-        rows += Row("sni", settings.sni ?: "auto", true)
-        if (settings.method.masque) {
-            rows += Row("fingerprint", settings.print.token, true)
-            rows += Row("opener", settings.opener.token, true)
-        }
-        settings.gateway?.let { rows += Row("gateway", it, true) }
-        settings.outer?.let { rows += Row("outer", it, true) }
-        settings.inner?.let { rows += Row("inner", it, true) }
-        if (settings.ech) rows += Row("ech", settings.echDns ?: "auto", true)
-        if (settings.fragment) {
-            val size = settings.fragmentSize ?: "-"
-            val delay = settings.fragmentDelay ?: "-"
-            rows += Row("fragment", "$size / $delay", true)
-        }
-        settings.dns?.let { rows += Row("dns", it, true) }
-        settings.exitLoc?.let { rows += Row("exit_loc", it, true) }
-        if (settings.handshakeAuto && settings.method == AetherLink.Method.MASQUE) {
-            rows += Row("handshake_via", "auto", true)
-        }
-        for ((key, value) in settings.extras) {
-            rows += Row(key, value.ifBlank { "-" }, false)
-        }
-        return rows
-    }
+    fun preview(settings: Settings): List<Row> = WarpParams.fates(settings)
 
     // ---- parsing helpers ----
 

@@ -81,8 +81,12 @@ OUTLINE = EDIT[EDIT.index("fun outline()"):]
 OUTLINE = OUTLINE[:OUTLINE.index("\n            }")]
 
 DNS_OWNERS = {
+    # 3.5.32: the two chevron-inside boxes on Warp Setting (MASQUE SNI and the
+    # NAT64 selector) are the DNS dropdown's own shape, stroke included.
+    "openWarpSettingScreen",
+    "wowNat64Box",
     "editMasterDnsConfig",
-    # 3.5.31: the saved-settings editor is the DNS "Edit config" page's shape,
+    # 3.5.32: the saved-settings editor is the DNS "Edit config" page's shape,
     # boxes included — same helper, same black frame in Light.
     "editSettingsLink",
     "buildCottenSection",
@@ -108,7 +112,9 @@ class EveryDnsBoxIsBlack(unittest.TestCase):
         self.assertEqual(
             sorted(owners),
             sorted([
-                "editSettingsLink",          # 3.5.31: saved-settings editor, now the DNS page shape
+                "editSettingsLink",          # 3.5.32: saved-settings editor, now the DNS page shape
+                "wowNat64Box",               # 3.5.32: boxed NAT64 selector, chevron inside
+                "openWarpSettingScreen",     # 3.5.32: boxed MASQUE SNI row, chevron inside
                 "showExportProfileDialog",   # export dialog — frame
                 "askPasswordDialog",         # password prompt — no outline
                 "editMasterDnsConfig",       # Basic tab
@@ -132,17 +138,17 @@ class EveryDnsBoxIsBlack(unittest.TestCase):
                 self.assertNotEqual(stroke, "dnsBoxStroke", f"{owner} is not a DNS page box")
 
     def test_the_helper_is_used_seven_times(self):
-        # Seven boxes (3.5.31 added the saved-settings editor); the eighth
+        # Seven boxes (3.5.32 added the saved-settings editor); the eighth
         # occurrence is the declaration.
-        self.assertEqual(UI.count("boxStrokeColor = dnsBoxStroke("), 7)
-        self.assertEqual(UI.count("dnsBoxStroke("), 8)
+        self.assertEqual(UI.count("boxStrokeColor = dnsBoxStroke("), 9)
+        self.assertEqual(UI.count("dnsBoxStroke("), 10)
 
     def test_each_caller_passes_the_value_it_had_before(self):
         # Dark must be byte-identical to 3.4.85: each site hands the helper the
         # same fallback it used to hand frameStroke.
         self.assertEqual(UI.count("dnsBoxStroke(DIVIDER)"), 5)      # editor + Cotten + Advance x2 + settings editor
         self.assertEqual(UI.count("dnsBoxStroke(dnsStroke)"), 1)    # SlipNet
-        self.assertEqual(UI.count("dnsBoxStroke(dnsPageStroke)"), 1)  # dropdown
+        self.assertEqual(UI.count("dnsBoxStroke(dnsPageStroke)"), 3)  # dropdown + SNI row + NAT64 row
 
 
 class EachConstructor(unittest.TestCase):

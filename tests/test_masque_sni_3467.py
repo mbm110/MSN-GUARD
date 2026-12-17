@@ -241,9 +241,14 @@ class Item2WarpSettingBox(unittest.TestCase):
         field = body_of(SCREEN, "val masqueSniField = settingsField")
         self.assertTrue("isFocusable = false" in field, "")
         self.assertTrue("isCursorVisible = false" in field, "")
-        row = body_of(SCREEN, "val masqueSniRow = LinearLayout(this)")
-        self.assertTrue("addView(masqueSniField, LinearLayout.LayoutParams(0, dp(46), 1f))" in row, "")
-        self.assertTrue("setImageResource(R.drawable.ic_chevron_right)" in row, "")
+        # 3.5.32: the DNS section's outline box with the chevron INSIDE it
+        # (END_ICON_CUSTOM), not a field with an arrow cell beside it.
+        row = SCREEN[SCREEN.index("val masqueSniBox = com.google.android.material.textfield.TextInputLayout(this)"):
+                     SCREEN.index("val sniBox = LinearLayout(this)")]
+        self.assertIn("END_ICON_CUSTOM", row)
+        self.assertIn("setEndIconDrawable(R.drawable.ic_chevron_right)", row)
+        self.assertIn("setEndIconOnClickListener { showMasqueSniSheet() }", row)
+        self.assertIn("masqueSniBox.addView(masqueSniField)", row)
 
     def test_tapping_the_row_opens_the_sheet(self):
         # The row and the field inside it both open it, so a tap anywhere lands.
@@ -442,8 +447,8 @@ class Strings(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 633" in GRADLE, "")
-        self.assertTrue('versionName = "3.5.31"' in GRADLE, "")
+        self.assertTrue("versionCode = 634" in GRADLE, "")
+        self.assertTrue('versionName = "3.5.32"' in GRADLE, "")
 
 
 if __name__ == "__main__":

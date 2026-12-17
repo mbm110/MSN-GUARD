@@ -625,12 +625,7 @@ object CoreConfig {
         protocol: String?,
         isMasqueForEnv: Boolean,
         chainedOuterLeg: Boolean = false,
-    ): String? {
-        if (isMasqueForEnv) return null
-        val chosen = storedProfile.trim()
-        if (chosen.isNotEmpty()) return chosen
-        return defaultObfuscationProfile(protocol, chainedOuterLeg)
-    }
+    ) : String? = WarpParams.noize(storedProfile, protocol, isMasqueForEnv, chainedOuterLeg).value
 
     fun json(context: Context, protocol: String? = null): String =
         json(context, protocol, listenOverride = null, socksProxyForCore = "")
@@ -940,8 +935,15 @@ object CoreConfig {
         // assisted handshake (handoff.rs) and refuses to start at all with h2
         // ("--handshake-via hands an HTTP/3 connection over to this line, so it
         // does not work with --h2"), so h3 is the only shape that can carry it.
+        // 3.5.32: the pick (h3/h2) reaches the core instead of a hardcoded h2.
+        // FOREIGN still forces h3 (handoff.rs), and that is the only override.
         if (isMasqueForEnv) {
-            out["AETHER_MASQUE_HTTP2"] = if (foreignExit) "0" else "1"
+            val chosen = text("default_masque_transport", "h2")
+            val rule = WarpParams.transport(chosen, foreignExit)
+            out["AETHER_MASQUE_HTTP2"] = if (rule.value == "h3") "0" else "1"
+            if (rule.note.isNotEmpty()) {
+                ConnectionLog.record("WARP transport: $chosen -> ${rule.value} (${rule.note})")
+            }
         } else if (text("default_masque_transport", "h3") == "h2") {
             out["AETHER_MASQUE_HTTP2"] = "1"
         }
@@ -952,9 +954,16 @@ object CoreConfig {
             val helperPort = foreignHelperPort(context)
             if (helperPort > 0) {
                 out["AETHER_HANDSHAKE_VIA"] = "socks5://127.0.0.1:$helperPort"
-                // Validate the actual exit after migration, not the helper's client region.
-                out["AETHER_EXIT_LOC"] = "!IR"
             }
+        }
+        // 3.5.32: the exit-location policy is one rule for every shape. With no
+        // user value a FOREIGN exit keeps the standing rule (never Iran); an
+        // explicit IR is refused rather than widening it; and a named country is
+        // enforced by the core's own exit verification (exitloc.rs).
+        val exitRule = WarpParams.exitLoc(text(WarpParams.EXIT_LOC_PREF, "").ifEmpty { null }, foreignExit)
+        exitRule.value?.let { out["AETHER_EXIT_LOC"] = it }
+        if (exitRule.note.isNotEmpty()) {
+            ConnectionLog.record("WARP exit location -> ${exitRule.value} (${exitRule.note})")
         }
 
         // 2.3.21: the user's MTU has to reach the engine too, not just the
@@ -1007,7 +1016,11 @@ object CoreConfig {
         // The IP family the whole WARP path dials with. The row's pick wins;
         // untouched, the masque carriers keep their v4 pin and the rest keep the
         // app-wide scan target, exactly as before.
-        out["AETHER_IP"] = ipScanFor(context, isMasqueForEnv)
+        val ipRule = WarpParams.ip(ipScanFor(context, isMasqueForEnv), foreignExit)
+        out["AETHER_IP"] = ipRule.value ?: "v4"
+        if (ipRule.note.isNotEmpty()) {
+            ConnectionLog.record("WARP IP family -> ${ipRule.value} (${ipRule.note})")
+        }
 
         // The h3 opener: what the engine sends before its first QUIC packet, for
         // networks that cut an unknown UDP flow after a few packets. Only the
@@ -1101,12 +1114,28 @@ object CoreConfig {
 
         // H2 fragmentation is opt-in, matching the working profile's default.
         // Mixed-case SNI is only meaningful when fragmentation is enabled.
+        // 3.5.32: the switch is honoured on every masque shape (it used to be
+        // forced off), and its size/delay reach the core with it.
+        val fragOn = stringOfPref(prefs, H2_FRAGMENTATION_PREF, "off") == "on"
+        val fragRule = WarpParams.fragment(
+            fragOn && isMasqueForEnv,
+            if ((out["AETHER_MASQUE_HTTP2"] ?: "1") == "1") "h2" else "h3",
+            stringOfPref(prefs, WarpParams.FRAGMENT_SIZE_PREF, ""),
+            stringOfPref(prefs, WarpParams.FRAGMENT_DELAY_PREF, ""),
+        )
         if (isMasqueForEnv) {
-            out["AETHER_MASQUE_H2_FRAGMENT"] = "0"
+            out["AETHER_MASQUE_H2_FRAGMENT"] = if (fragOn) "1" else "0"
+            if (fragOn) {
+                fragRule.size?.let { out["AETHER_MASQUE_H2_FRAGMENT_SIZE"] = it }
+                fragRule.delay?.let { out["AETHER_MASQUE_H2_FRAGMENT_DELAY"] = it }
+                if (fragRule.note.isNotEmpty()) {
+                    ConnectionLog.record("WARP fragmentation: ${fragRule.note}")
+                }
+            }
             if (bool("mixed_case_sni", false)) {
                 out["AETHER_MASQUE_H2_FRAGMENT_SNI"] = "1"
             }
-        } else if (stringOfPref(prefs, H2_FRAGMENTATION_PREF, "off") == "on") {
+        } else if (fragOn && !isMasqueForEnv && (out["AETHER_MASQUE_HTTP2"] == "1")) {
             out["AETHER_MASQUE_H2_FRAGMENT"] = "1"
             if (bool("mixed_case_sni", false)) {
                 out["AETHER_MASQUE_H2_FRAGMENT_SNI"] = "1"
@@ -1188,11 +1217,29 @@ object CoreConfig {
         // MASQUE H2 must never inherit the API-only ECH switch. The API call
         // runs before the H2 carrier and stops the job when its lookup has no
         // HTTPS ECH record, exactly as the device log showed.
+        // 3.5.32: a user who asked for ECH on MASQUE keeps it: the carrier's
+        // resolve_ech() reads AETHER_ECH / _ECH_DNS / _ECH_DOMAIN, so the pick is
+        // applied then, not thrown away. Unset still means clear TLS (the
+        // working profile), and API-only ECH is never inherited.
+        out.remove("AETHER_API_ECH")
         if (isMasqueForEnv) {
-            out.remove("AETHER_ECH")
-            out.remove("AETHER_API_ECH")
-            out.remove("AETHER_ECH_DNS")
-            out.remove("AETHER_ECH_DOMAIN")
+            val echPick = text("aether_ech", "").trim().lowercase()
+            if (echPick.isEmpty() || echPick in setOf("off", "0", "false")) {
+                out.remove("AETHER_ECH")
+                out.remove("AETHER_ECH_DNS")
+                out.remove("AETHER_ECH_DOMAIN")
+            } else {
+                val echRule = WarpParams.ech(
+                    true,
+                    if (echPick in setOf("auto", "1", "true")) "auto" else text("aether_ech", ""),
+                    text("aether_ech_dns", "").ifEmpty { null },
+                    text("aether_ech_domain", "").ifEmpty { null },
+                )
+                echRule.value?.let { out["AETHER_ECH"] = it }
+                echRule.dns?.let { out["AETHER_ECH_DNS"] = it }
+                echRule.domain?.let { out["AETHER_ECH_DOMAIN"] = it }
+                ConnectionLog.record("WARP ECH: on for MASQUE (${echRule.value})")
+            }
         }
 
         // Zero Trust / Teams. The engine reads the team name and the Access

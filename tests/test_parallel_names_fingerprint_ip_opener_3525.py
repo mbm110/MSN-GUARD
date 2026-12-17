@@ -238,7 +238,7 @@ class ParallelNamesAndControls(unittest.TestCase):
     def test_the_three_controls_reach_the_engine(self):
         self.assertIn('TlsFingerprint.apply(', CONFIG)
         self.assertIn(') + TlsFingerprint.KEYS', CONFIG)
-        self.assertIn('out["AETHER_IP"] = ipScanFor(context, isMasqueForEnv)', CONFIG)
+        self.assertIn('WarpParams.ip(ipScanFor(context, isMasqueForEnv), foreignExit)', CONFIG)
         self.assertIn('out["AETHER_OPENER"] = opener', CONFIG)
         for pref in ('WARP_IP_VERSION_PREF = "warp_ip_version"',
                      'WARP_OPENER_PREF = "warp_opener"'):
@@ -277,8 +277,8 @@ class ParallelNamesAndControls(unittest.TestCase):
                              'pin %s at %s, the list has %s' % (name, index, names[int(index)]))
 
     def test_version(self):
-        self.assertIn('versionCode = 633', GRADLE)
-        self.assertIn('versionName = "3.5.31"', GRADLE)
+        self.assertIn('versionCode = 634', GRADLE)
+        self.assertIn('versionName = "3.5.32"', GRADLE)
 
     def test_mutations(self):
         for key, before, after in [

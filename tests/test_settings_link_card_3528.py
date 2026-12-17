@@ -173,7 +173,8 @@ class TheMapping(unittest.TestCase):
     def test_only_settings_this_app_owns_are_written(self):
         write = SETTINGS.split('fun write(context: Context, plan: Plan)')[1]
         for key in ('IP_PREF', 'OPENER_PREF', 'SNI_PREF', 'TRANSPORT_PREF', 'SCAN_PREF',
-                    'FINGERPRINT_PREF', 'FRAGMENT_PREF', 'ENDPOINT_PREF'):
+                    'FINGERPRINT_PREF', 'FRAGMENT_PREF', 'ENDPOINT_PREF', 'DNS_PREF',
+                    'EXIT_LOC_PREF', 'NOIZE_PREF', 'INNER_PREF', 'ECH_PREF'):
             self.assertIn('plan.', write)
             self.assertIn(key, SETTINGS)
         # The keys are the app's own, not new ones invented here.
@@ -184,15 +185,16 @@ class TheMapping(unittest.TestCase):
                            ('default_scan_mode', 'MainActivity'),
                            ('tls_curve_preset', 'MainActivity'),
                            ('manual_endpoint', 'MainActivity')):
-            self.assertIn('"%s"' % key, SETTINGS, key)
+            # 3.5.32: the names moved to one rule table; accept either owner.
+            self.assertIn('"%s"' % key, SETTINGS + (APP / 'WarpParams.kt').read_text(), key)
             self.assertIn('"%s"' % key, (APP / 'CoreConfig.kt').read_text()
                           + (APP / 'MainActivity.kt').read_text(), owner + ' no longer owns ' + key)
 
     def test_a_value_this_app_lacks_is_reported_not_approximated(self):
         self.assertIn('"semi-python", "go",', SETTINGS)
         self.assertIn('private val PRINTS = setOf(', SETTINGS)
-        self.assertIn('SCANS = setOf("turbo", "balanced", "thorough", "stealth", "ironclad")', SETTINGS)
-        plan = SETTINGS.split('fun plan(settings: AetherLink.Settings): Plan')[1]
+        self.assertIn('SCANS = setOf("turbo", "balanced", "thorough", "verified", "ironclad")', SETTINGS)
+        plan = SETTINGS.split('fun plan(settings: AetherLink.Settings, foreignOverride: Boolean? = null): Plan')[1]
         self.assertIn('skipped += "fingerprint"', plan)
         self.assertIn('skipped += "scan"', plan)
 

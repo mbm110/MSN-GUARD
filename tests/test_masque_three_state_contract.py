@@ -103,8 +103,13 @@ class EngineEnv(unittest.TestCase):
     def test_h3_is_forced_only_for_foreign_ip(self):
         # One line decides the switch, and it is the only one: `ipScanFor` and the
         # SNI block branch on the same flag, so a second copy here would be silent.
-        line = 'out["AETHER_MASQUE_HTTP2"] = if (foreignExit) "0" else "1"'
-        self.assertEqual(CONFIG.count(line), 1, "one place decides the h2 switch")
+        # 3.5.32: the switch is decided by WarpParams.transport — the user's h3/h2
+        # pick wins, FOREIGN is the only override — and the env asks it once.
+        self.assertGreaterEqual(CONFIG.count("WarpParams.transport(chosen, foreignExit)"), 1)
+        # written twice (the masque branch and the other transports' h2 pick) and
+        # read once by the fragment rule.
+        self.assertEqual(CONFIG.count('out["AETHER_MASQUE_HTTP2"] = if'), 1)
+        self.assertEqual(CONFIG.count('out["AETHER_MASQUE_HTTP2"] = "1"'), 1)
         self.assertIn('val foreignExit', CONFIG)
 
     def test_foreign_ip_is_plain_masque_only(self):
@@ -204,8 +209,11 @@ class HelperLifecycle(unittest.TestCase):
         self.assertIn("if (foreignHelperExited) {", SERVICE)
 
     def test_only_foreign_checks_final_exit(self):
-        block = CONFIG.split('out["AETHER_HANDSHAKE_VIA"] =', 1)[1].split('}', 1)[0]
-        self.assertIn('out["AETHER_EXIT_LOC"] = "!IR"', block)
+        # 3.5.32: the exit policy is one rule for every shape (WarpParams.exitLoc):
+        # FOREIGN keeps "!IR", a named country is enforced, IR is refused there.
+        self.assertIn('out["AETHER_HANDSHAKE_VIA"] = "socks5://127.0.0.1:$helperPort"', CONFIG)
+        self.assertNotIn('ClientRegion', CONFIG)
+        self.assertIn('WarpParams.exitLoc(text(WarpParams.EXIT_LOC_PREF, "").ifEmpty { null }, foreignExit)', CONFIG)
         self.assertEqual(CONFIG.count('"AETHER_EXIT_LOC"'), 2)
         self.assertIn('"AETHER_EXIT_LOC",', CONFIG)
 
@@ -296,8 +304,8 @@ class NothingElseMoved(unittest.TestCase):
         )
 
     def test_the_version_is_3_5_11(self):
-        self.assertIn("versionCode = 633", GRADLE)
-        self.assertIn('versionName = "3.5.31"', GRADLE)
+        self.assertIn("versionCode = 634", GRADLE)
+        self.assertIn('versionName = "3.5.32"', GRADLE)
 
 
 if __name__ == "__main__":

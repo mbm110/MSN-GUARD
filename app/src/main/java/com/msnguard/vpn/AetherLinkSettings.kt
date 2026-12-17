@@ -6,45 +6,35 @@ import android.content.SharedPreferences
 /**
  * Where a settings link lands in this app.
  *
- * The link is a general format; this app has its own names for the same ideas, and
- * it has no place at all for some of them. So reading a link is two steps:
  * [plan] decides, without writing anything, what would change and what cannot be
- * applied here; the caller shows that plan and only then [write]s it.
- *
- * Two rules the plan keeps:
- *
- * * A value this app cannot express is *not* silently approximated. The current
- *   setting stays, and the key is listed in [Plan.skipped] with a reason code, so
- *   the confirm card can say it out loud before the user agrees to anything.
- * * Changing the active method is a real change to the app's own state, not a
- *   preference write: [Plan.method] names the core to switch to and the caller
- *   performs the switch through the same path a rail tap uses.
+ * applied here; the caller shows that plan and only then [write]s it. The values
+ * the plan carries are the values [CoreConfig.env] feeds the core — a shape the
+ * core cannot take is overridden by the same [WarpParams] rule the preview
+ * shows, never silently.
  */
 object AetherLinkSettings {
 
-    /** Preference keys this file reads and writes, owned elsewhere but named here
-     *  because the mapping is the contract: `CoreConfig.WARP_IP_VERSION_PREF`,
-     *  `CoreConfig.WARP_OPENER_PREF` and `CoreConfig.MASQUE_SNI_PREF` are the
-     *  originals; the rest are the app's own setting names. */
     const val IP_PREF = "warp_ip_version"
     const val OPENER_PREF = "warp_opener"
     const val SNI_PREF = "masque_sni"
-    const val TRANSPORT_PREF = "default_masque_transport"
+    const val TRANSPORT_PREF = WarpParams.TRANSPORT_PREF
     const val SCAN_PREF = "default_scan_mode"
     const val FINGERPRINT_PREF = "tls_curve_preset"
     const val ENDPOINT_PREF = "manual_endpoint"
     const val FRAGMENT_PREF = "h2_fragmentation"
+    const val INNER_PREF = WarpParams.INNER_PREF
+    const val DNS_PREF = WarpParams.DNS_PREF
+    const val EXIT_LOC_PREF = WarpParams.EXIT_LOC_PREF
+    const val NOIZE_PREF = WarpParams.NOIZE_PREF
+    const val ECH_PREF = WarpParams.ECH_PREF
 
     /** What applying a link would do, decided before anything is written. */
     data class Plan(
-        /** Core name to switch the active method to, or null to leave it alone. */
         val method: String? = null,
         /** `masque`'s one mode: plain, double MASQUE, or a foreign exit. */
         val masqueChained: Boolean? = null,
-        /** 3.5.31: `handshake_via=auto` — MASQUE's FOREIGN state, whose helper
-         *  runs unpinned and reports the exit it really gets. */
+        /** FOREIGN: the assisted handshake, Psiphon picks the country, no pin. */
         val foreign: Boolean? = null,
-        /** WARP-on-WARP's carrier: off, MASQUE, or NAT64. */
         val wow: CoreConfig.WowMode? = null,
         val nat64: String? = null,
         val transport: String? = null,
@@ -54,15 +44,26 @@ object AetherLinkSettings {
         val scan: String? = null,
         val sni: String? = null,
         val gateway: String? = null,
+        val inner: String? = null,
         val fragment: Boolean? = null,
-        /** Keys the link carries that this app has no setting for. */
+        val fragmentSize: String? = null,
+        val fragmentDelay: String? = null,
+        val dns: String? = null,
+        val exitLoc: String? = null,
+        val noize: String? = null,
+        val ech: Boolean? = null,
+        val echDns: String? = null,
+        val echDomain: String? = null,
+        /** Keys the link carries that this app gives no setting to. */
         val skipped: List<String> = emptyList(),
     ) {
         /** True when nothing at all would change. */
         val empty: Boolean
-            get() = method == null && masqueChained == null && wow == null && nat64 == null &&
-                transport == null && ip == null && opener == null && fingerprint == null &&
-                scan == null && sni == null && gateway == null && fragment == null
+            get() = method == null && masqueChained == null && foreign == null && wow == null &&
+                nat64 == null && transport == null && ip == null && opener == null &&
+                fingerprint == null && scan == null && sni == null && gateway == null &&
+                inner == null && fragment == null && dns == null && exitLoc == null &&
+                noize == null && ech == null
     }
 
     /** Method tokens this app can switch to, and what each one means here. */
@@ -73,17 +74,11 @@ object AetherLinkSettings {
         "default", "chrome", "firefox", "safari", "android", "random", "semi-python", "go",
     )
 
-    /** Scan modes this app owns. `verified` is the format's own name and has no
-     *  counterpart here, so it is reported rather than approximated. */
-    private val SCANS = setOf("turbo", "balanced", "thorough", "stealth", "ironclad")
+    /** 3.5.32: every scan mode the engine accepts, `verified` included. */
+    private val SCANS = setOf("turbo", "balanced", "thorough", "verified", "ironclad")
 
-    /**
-     * What [settings] would change, with nothing written.
-     *
-     * [current] is the method the app is on now, as a core name, so the caller can
-     * say "MASQUE → WireGuard" on the card; it is not used to decide anything else.
-     */
-    fun plan(settings: AetherLink.Settings): Plan {
+    /** What [settings] would change, with nothing written. */
+    fun plan(settings: AetherLink.Settings, foreignOverride: Boolean? = null): Plan {
         val skipped = mutableListOf<String>()
         var method: String? = null
         var chained: Boolean? = null
@@ -92,71 +87,93 @@ object AetherLinkSettings {
         if (settings.method.token in METHODS) {
             when (settings.method) {
                 AetherLink.Method.MASQUE -> {
-                    method = "masque"
-                    chained = false
-                    wow = CoreConfig.WowMode.OFF
+                    method = "masque"; chained = false; wow = CoreConfig.WowMode.OFF
                 }
                 AetherLink.Method.MASQUE_IN_MASQUE -> {
-                    method = "masque"
-                    chained = true
-                    wow = CoreConfig.WowMode.OFF
+                    method = "masque"; chained = true; wow = CoreConfig.WowMode.OFF
                 }
                 AetherLink.Method.WIREGUARD -> {
-                    method = "wireguard"
-                    wow = CoreConfig.WowMode.OFF
+                    method = "wireguard"; wow = CoreConfig.WowMode.OFF
                 }
                 AetherLink.Method.WARP_IN_WARP -> {
-                    method = "gool"
-                    wow = CoreConfig.WowMode.OFF
+                    method = "gool"; wow = CoreConfig.WowMode.OFF
                 }
                 AetherLink.Method.WIREGUARD_IN_MASQUE -> {
-                    // WireGuard-over-MASQUE is this app's WARP-on-WARP carrier,
-                    // armed on the WireGuard rail entry; NAT64 is its own switch.
                     method = "wireguard"
                     wow = if (settings.nat64 != null) CoreConfig.WowMode.NAT64 else CoreConfig.WowMode.MASQUE
                 }
             }
         }
+        val masque = settings.method.masque
 
         val fingerprint = settings.print.token.takeIf { it in PRINTS }
-        if (fingerprint == null && settings.method.masque) skipped += "fingerprint"
+        if (fingerprint == null && masque) skipped += "fingerprint"
         val scan = settings.scan.token.takeIf { it in SCANS }
         if (scan == null) skipped += "scan"
 
-        // Everything the format carries and this app has no setting for. `extras`
-        // already holds the unknown keys; these are the known-and-unmapped ones.
+        // 3.5.32: FOREIGN is on when the link names a real country, or when the
+        // editor's Auto pick says so ([foreignOverride]). The word "auto" in a
+        // link is not a country reference: it neither turns FOREIGN on nor
+        // clears a FOREIGN state this device already runs (null = leave alone).
+        val namedCountry = settings.foreign && settings.method == AetherLink.Method.MASQUE
+        val foreignState: Boolean? = when {
+            foreignOverride == true -> settings.method.masque
+            namedCountry -> true
+            settings.handshakeVia != null -> null
+            method == "masque" -> false
+            else -> null
+        }
+        val foreign = foreignState == true
+        if (settings.handshakeVia != null && !namedCountry) skipped += "handshake_via"
+
+        // Transport: an explicit pick is applied; absent keeps this device's
+        // setting. FOREIGN runs h3 only (handoff.rs) and says so.
+        val transport: String? = when {
+            foreign -> WarpParams.transport(settings.transport.token, true).value
+            settings.transportStated -> settings.transport.token
+            else -> null
+        }
+        val ip = WarpParams.ip(settings.ip.token, foreign).value ?: settings.ip.token
+
+        val exitLoc = WarpParams.exitLoc(settings.exitLoc, foreign).value ?: ""
+        val nat64 = settings.nat64
+        if (nat64 != null && settings.method != AetherLink.Method.WIREGUARD_IN_MASQUE) {
+            skipped += "nat64"
+        }
+        // Both gateway and outer named on a one-hop link: outer is not applied.
+        if (settings.gateway != null && settings.outer != null && settings.method.hops == 1) {
+            skipped += "outer"
+        }
         skipped += settings.extras.keys
-        if (settings.ech) skipped += "ech"
-        if (settings.dns != null) skipped += "dns"
-        if (settings.exitLoc != null) skipped += "exit_loc"
-        if (settings.noize != null) skipped += "noize"
-        // 3.5.31: `handshake_via=auto` is applied as MASQUE's FOREIGN state (the
-        // unpinned helper); on any other shape the format cannot carry it here.
-        val foreign = settings.handshakeAuto && settings.method == AetherLink.Method.MASQUE
-        if (settings.handshakeAuto && !foreign) skipped += "handshake_via"
 
         return Plan(
             method = method,
             masqueChained = chained,
-            foreign = if (foreign) true else null,
+            foreign = foreignState,
             wow = wow,
-            nat64 = settings.nat64,
-            transport = settings.transport.token,
-            ip = settings.ip.token,
-            opener = settings.opener.token,
-            fingerprint = fingerprint,
+            nat64 = if (settings.method == AetherLink.Method.WIREGUARD_IN_MASQUE) nat64 else null,
+            transport = transport,
+            ip = ip,
+            opener = if (masque) settings.opener.token else null,
+            fingerprint = if (masque) fingerprint else null,
             scan = scan,
-            // 3.5.31: absent `sni` means the format's Auto (the built-in list), and
-            // the preview says Auto is applied — so Auto is what gets written.
-            sni = settings.sni ?: "auto",
+            sni = if (masque) settings.sni ?: "auto" else null,
             gateway = settings.gateway ?: settings.outer,
-            fragment = settings.fragment,
+            inner = settings.inner,
+            fragment = if (masque) settings.fragment else null,
+            fragmentSize = settings.fragmentSize,
+            fragmentDelay = settings.fragmentDelay,
+            dns = settings.dns,
+            exitLoc = exitLoc,
+            noize = settings.noize,
+            ech = settings.ech,
+            echDns = settings.echDns,
+            echDomain = settings.echDomain,
             skipped = skipped.distinct(),
         )
     }
 
-    /** Writes a confirmed [plan]. The method switch itself is the caller's, through
-     *  the same path a rail tap takes; this writes only what a preference holds. */
+    /** Writes a confirmed [plan]. The method switch itself is the caller's. */
     fun write(context: Context, plan: Plan) {
         val prefs = preferences(context)
         val edit = prefs.edit()
@@ -166,15 +183,22 @@ object AetherLinkSettings {
         plan.transport?.let { edit.putString(TRANSPORT_PREF, it) }
         plan.scan?.let { edit.putString(SCAN_PREF, it) }
         plan.fingerprint?.let { edit.putString(FINGERPRINT_PREF, it) }
-        // 3.5.31: this app stores the fragmentation switch as the text "on"/"off"
-        // (H2Fragmentation.coreName) and every reader reads it as text. A Boolean
-        // here made CoreConfig.json throw ClassCastException on the next connect.
         plan.fragment?.let { edit.putString(FRAGMENT_PREF, if (it) "on" else "off") }
+        plan.fragmentSize?.let { edit.putString(WarpParams.FRAGMENT_SIZE_PREF, it) }
+        plan.fragmentDelay?.let { edit.putString(WarpParams.FRAGMENT_DELAY_PREF, it) }
         if (plan.gateway != null) edit.putString(ENDPOINT_PREF, plan.gateway)
+        if (plan.inner != null) edit.putString(INNER_PREF, plan.inner) else edit.putString(INNER_PREF, "")
+        if (plan.dns != null) edit.putString(DNS_PREF, plan.dns)
+        plan.exitLoc?.let { edit.putString(EXIT_LOC_PREF, it) }
+        plan.noize?.let { edit.putString(NOIZE_PREF, it) }
+        plan.ech?.let { on ->
+            edit.putString(ECH_PREF, if (on) "auto" else "off")
+            edit.putString(WarpParams.ECH_DNS_PREF, plan.echDns ?: "")
+            edit.putString(WarpParams.ECH_DOMAIN_PREF, plan.echDomain ?: "")
+        }
         edit.apply()
         val masque = plan.masqueChained
         if (plan.foreign == true) {
-            // 3.5.31: Auto is the FOREIGN state; one writer sets both prefs.
             CoreConfig.setMasqueMode(context, CoreConfig.MasqueMode.FOREIGN)
         } else if (masque != null) {
             CoreConfig.setMasqueMode(
@@ -186,16 +210,14 @@ object AetherLinkSettings {
         plan.nat64?.let { CoreConfig.setWowNat64(context, it) }
     }
 
-    /**
-     * The settings this app is on right now, as a link model: the source of the
-     * export. A value that is not set here stays null and is simply not written,
-     * so the link says only what this device actually configured.
-     */
+    /** The settings this app is on right now, as a link model: the source of the
+     *  export. Unset values stay null and are simply not written. */
     fun current(context: Context, methodCoreName: String): AetherLink.Settings {
         val prefs = preferences(context)
         val sni = prefs.getString(SNI_PREF, null)?.takeIf { it.isNotBlank() }
         val gateway = prefs.getString(ENDPOINT_PREF, null)?.takeIf { it.isNotBlank() }
         val wow = CoreConfig.wowMode(context)
+        val foreign = methodCoreName == "masque" && CoreConfig.foreignIpArmed(context)
         return AetherLink.Settings(
             gateway = gateway,
             method = when {
@@ -206,17 +228,26 @@ object AetherLinkSettings {
                 methodCoreName == "gool" -> AetherLink.Method.WARP_IN_WARP
                 else -> AetherLink.Method.WIREGUARD
             },
-            transport = AetherLink.Transport.of(prefs.getString(TRANSPORT_PREF, "h3")),
+            transport = AetherLink.Transport.of(prefs.getString(TRANSPORT_PREF, "h2")),
+            transportStated = prefs.getString(TRANSPORT_PREF, null) != null,
             ip = AetherLink.IpMode.of(prefs.getString(IP_PREF, "v4")),
             scan = AetherLink.Scan.of(prefs.getString(SCAN_PREF, "balanced")),
             sni = AetherLink.sniOf(sni),
             print = AetherLink.Print.of(prefs.getString(FINGERPRINT_PREF, "chrome")),
             opener = AetherLink.Opener.of(prefs.getString(OPENER_PREF, "auto")),
             fragment = stringOf(prefs, FRAGMENT_PREF)?.trim()?.equals("on", ignoreCase = true) == true,
+            fragmentSize = prefs.getString(WarpParams.FRAGMENT_SIZE_PREF, null)?.ifBlank { null },
+            fragmentDelay = prefs.getString(WarpParams.FRAGMENT_DELAY_PREF, null)?.ifBlank { null },
             nat64 = if (wow == CoreConfig.WowMode.NAT64) CoreConfig.wowNat64(context) else null,
-            // 3.5.31: an export names the assisted handshake only in the state
-            // that really runs it — MASQUE's FOREIGN — and then as Auto.
-            handshakeAuto = methodCoreName == "masque" && CoreConfig.foreignIpArmed(context),
+            exitLoc = prefs.getString(EXIT_LOC_PREF, null)?.ifBlank { null },
+            noize = prefs.getString(NOIZE_PREF, null)?.ifBlank { null },
+            dns = prefs.getString(DNS_PREF, null)?.ifBlank { null },
+            inner = prefs.getString(INNER_PREF, null)?.ifBlank { null },
+            ech = prefs.getString(ECH_PREF, null)?.lowercase() in setOf("auto", "1", "true"),
+            echDns = prefs.getString(WarpParams.ECH_DNS_PREF, null)?.ifBlank { null },
+            echDomain = prefs.getString(WarpParams.ECH_DOMAIN_PREF, null)?.ifBlank { null },
+            // An export names FOREIGN only in the state that really runs it.
+            handshakeVia = if (foreign) "auto" else null,
             label = "MSN-GUARD",
         )
     }

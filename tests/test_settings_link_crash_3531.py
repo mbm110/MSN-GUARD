@@ -1,4 +1,4 @@
-"""3.5.31: the connect crash after importing a settings link, and the types the
+"""3.5.32: the connect crash after importing a settings link, and the types the
 link writer leaves behind.
 
 The crash was a Boolean written to `h2_fragmentation` where every reader reads

@@ -42,8 +42,10 @@ class WowUi(unittest.TestCase):
     def test_separate_arrow(self):
         box = UI.split('private fun wowNat64Box()')[1].split('private fun validWowPrefix')[0]
         self.assertNotIn('setCompoundDrawables', box)
-        for token in ('settingsField(', 'LayoutParams(0, dp(46), 1f)', 'addView(ImageView(',
-                      'setImageResource(R.drawable.ic_chevron_right)', 'LayoutParams(dp(40), dp(46))',
+        # 3.5.32: boxed with the chevron inside (END_ICON_CUSTOM), like the DNS
+        # dropdowns; no separate arrow cell any more.
+        for token in ('settingsField(', 'END_ICON_CUSTOM',
+                      'setEndIconDrawable(R.drawable.ic_chevron_right)',
                       'current.setOnClickListener', 'Strings.t("Current")'):
             self.assertIn(token, box)
 

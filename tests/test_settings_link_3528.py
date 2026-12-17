@@ -202,14 +202,12 @@ def mirror(link):
         notes.append('VALUE_DROPPED')
 
     ech = pairs.get('ech') == '1'
-    nat64 = None
-    if method == 'wg-over-masque':
-        nat64 = pairs.get('nat64') or None
-    elif 'nat64' in pairs:
-        notes.append('NOT_APPLIED')
+    # 3.5.32: nat64 is kept whatever the method says; the preview reports it as
+    # not applied unless the shape is wg-over-masque.
+    nat64 = pairs.get('nat64') or None
 
     if 'masque_sni_mode' in pairs or 'masque_sni' in pairs:
-        # 3.5.31: the mode/name pair maps onto the one server-name setting.
+        # 3.5.32: the mode/name pair maps onto the one server-name setting.
         mode = (pairs.get('masque_sni_mode') or '').strip().lower()
         name = (pairs.get('masque_sni') or '').strip()
         if mode == 'auto':
@@ -228,10 +226,9 @@ def mirror(link):
         sni = sni_of(pairs.get('sni'))
 
     extras = {k: v for k, v in pairs.items() if k not in KNOWN}
-    # 3.5.31: any handshake_via naming — a country, or Auto — turns on the
-    # assisted handshake (FOREIGN); the country is never kept or pinned. A link
-    # that names none stays a plain connection.
-    handshake_auto = bool((extras.pop('handshake_via', None) or '').strip())
+    # 3.5.32: handshake_via is kept raw; only a real two-letter country is a
+    # country reference. "auto" alone turns nothing on.
+    handshake_via = (extras.pop('handshake_via', None) or '').strip() or None
     if extras:
         notes.append('NOT_APPLIED')
 
@@ -260,7 +257,9 @@ def mirror(link):
         'noize': pairs.get('noize') or None,
         'label': label,
         'extras': extras,
-        'handshakeAuto': handshake_auto,
+        'handshakeVia': handshake_via,
+        'foreign': is_country(handshake_via),
+        'transportStated': 'transport' in pairs,
     }
     seen = []
     for note in notes:
@@ -269,16 +268,21 @@ def mirror(link):
     return ('ok', settings, seen)
 
 
+def is_country(raw):
+    v = (raw or '').strip()
+    return len(v) == 2 and v.isalpha() and v.isascii()
+
+
 def build(settings):
     """build() from AetherLink.kt, condition for condition."""
     query = {}
     query['protocol'] = settings['method']
     query['scan'] = settings['scan']
-    if settings['transport'] != 'h3' and settings['method'] in MASQUE:
+    if settings['method'] in MASQUE and (
+            settings.get('transportStated') or settings['transport'] != 'h3'):
         query['transport'] = settings['transport']
     query['ip'] = settings['ip']
-    if settings.get('noize') and settings['noize'] != 'auto' and not (
-            settings['method'] in MASQUE and settings['transport'] == 'h2'):
+    if settings.get('noize') and settings['noize'] != 'auto':
         query['noize'] = settings['noize']
     for key, field in (('dns', 'dns'), ('exit_loc', 'exitLoc')):
         if settings.get(field):
@@ -294,7 +298,7 @@ def build(settings):
                 query['fragment_delay'] = settings['fragmentDelay']
         if settings['print'] != 'chrome':
             query['fingerprint'] = settings['print']
-        if settings['opener'] != 'auto' and settings['transport'] != 'h2':
+        if settings['opener'] != 'auto':
             query['opener'] = settings['opener']
     if settings['ech']:
         query['ech'] = '1'
@@ -307,10 +311,10 @@ def build(settings):
             query['outer'] = settings['outer']
         if settings.get('inner'):
             query['inner'] = settings['inner']
-    if settings['method'] == 'wg-over-masque' and settings.get('nat64'):
+    if settings.get('nat64'):
         query['nat64'] = settings['nat64']
-    if settings.get('handshakeAuto'):
-        query['handshake_via'] = 'auto'
+    if settings.get('handshakeVia'):
+        query['handshake_via'] = settings['handshakeVia']
     for key, value in settings['extras'].items():
         if key not in query:
             query[key] = value
@@ -421,10 +425,15 @@ class LinkRules(unittest.TestCase):
         self.assertEqual(again['extras']['dialMode'], 'ttl.10')
 
     def test_what_equals_a_default_is_not_written(self):
-        settings = ok('aether://?protocol=masque&transport=h3&fingerprint=chrome&opener=auto'
+        settings = ok('aether://?protocol=masque&fingerprint=chrome&opener=auto'
                       '&scan=balanced&ip=v4#Aether')
+        self.assertFalse(settings['transportStated'])
         link = build(settings)
         self.assertEqual(link, 'aether://?protocol=masque&scan=balanced&ip=v4#Aether')
+        # 3.5.32: an explicit h3 pick is a real pick and round-trips.
+        picked = ok('aether://?protocol=masque&transport=h3&scan=balanced&ip=v4#Aether')
+        self.assertTrue(picked['transportStated'])
+        self.assertIn('transport=h3', build(picked))
 
     def test_a_foreign_link_is_not_read_as_this_one(self):
         self.assertEqual(mirror('AETHER://?protocol=wg'), ('no', 'NOT_A_LINK'))
@@ -432,7 +441,9 @@ class LinkRules(unittest.TestCase):
 
     def test_nat64_belongs_to_one_shape_only(self):
         self.assertEqual(ok('aether://?protocol=wg-over-masque&nat64=NL#X')['nat64'], 'NL')
-        self.assertIsNone(ok('aether://?protocol=masque&nat64=NL#X')['nat64'])
+        # 3.5.32: the value is kept on any method; the preview, not the parser,
+        # says it does not apply outside wg-over-masque.
+        self.assertEqual(ok('aether://?protocol=masque&nat64=NL#X')['nat64'], 'NL')
 
 
 class SourceMatchesMirror(unittest.TestCase):
@@ -464,33 +475,42 @@ class SourceMatchesMirror(unittest.TestCase):
         again = ok(build(first))
         for key in ('method', 'transport', 'ip', 'scan', 'sni', 'print', 'opener', 'fragment',
                     'fragmentSize', 'fragmentDelay', 'dns', 'exitLoc', 'ech', 'echDns',
-                    'echDomain', 'gateway', 'handshakeAuto', 'extras'):
+                    'echDomain', 'gateway', 'handshakeVia', 'transportStated', 'extras'):
             self.assertEqual(first[key], again[key], key)
-        self.assertTrue(first['handshakeAuto'])
-        self.assertTrue(again['handshakeAuto'])
+        self.assertEqual(first['handshakeVia'], 'auto')
+        self.assertEqual(again['handshakeVia'], 'auto')
+        self.assertFalse(first['foreign'])
         self.assertNotIn('handshake_via', first['extras'])
         self.assertEqual(first['extras'].get('region'), 'DE')
 
-    def test_country_handshake_turns_on_auto_and_is_never_pinned(self):
+    def test_country_handshake_means_foreign_and_is_never_pinned(self):
         outcome = mirror('aether://162.159.199.1:443?protocol=masque&handshake_via=DE#Aether')
         self.assertEqual(outcome[0], 'ok')
-        self.assertTrue(outcome[1]['handshakeAuto'])
+        self.assertTrue(outcome[1]['foreign'])
+        self.assertEqual(outcome[1]['handshakeVia'], 'DE')
         self.assertNotIn('handshake_via', outcome[1]['extras'])
         self.assertNotIn('NOT_APPLIED', outcome[2])
         again = ok(build(outcome[1]))
-        self.assertTrue(again['handshakeAuto'])
-        self.assertNotIn('handshake_via', again['extras'])
-        self.assertIn('handshake_via=auto', build(outcome[1]))
+        self.assertTrue(again['foreign'])
+        self.assertIn('handshake_via=DE', build(outcome[1]))
+
+    def test_auto_alone_is_not_a_country(self):
+        outcome = mirror('aether://162.159.199.1:443?protocol=masque&handshake_via=auto#Aether')
+        self.assertEqual(outcome[0], 'ok')
+        self.assertFalse(outcome[1]['foreign'])
+        self.assertEqual(outcome[1]['handshakeVia'], 'auto')
 
     def test_plain_masque_link_never_turns_the_helper_on(self):
         outcome = mirror('aether://162.159.199.1:443?protocol=masque&transport=h3#Aether')
         self.assertEqual(outcome[0], 'ok')
-        self.assertFalse(outcome[1]['handshakeAuto'])
+        self.assertFalse(outcome[1]['foreign'])
+        self.assertIsNone(outcome[1]['handshakeVia'])
         self.assertNotIn('handshake_via', build(outcome[1]))
 
     def test_empty_handshake_value_is_no_handshake(self):
         settings = ok('aether://162.159.199.1:443?protocol=masque&handshake_via=#Aether')
-        self.assertFalse(settings['handshakeAuto'])
+        self.assertFalse(settings['foreign'])
+        self.assertIsNone(settings['handshakeVia'])
         self.assertNotIn('handshake_via', settings['extras'])
 
     def test_sni_mode_pair_is_the_one_name_setting(self):

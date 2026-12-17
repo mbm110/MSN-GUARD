@@ -19,7 +19,7 @@ def body(name):
 class SavedSettings(unittest.TestCase):
     def test_editor_is_the_dns_page_shape(self):
         s = body('editSettingsLink')
-        # 3.5.31: a page in pageHost, never a floating dialog.
+        # 3.5.32: a page in pageHost, never a floating dialog.
         self.assertNotIn('MaterialAlertDialogBuilder', s)
         self.assertNotIn('setNegativeButton', s)
         self.assertNotIn('setPositiveButton', s)
@@ -51,7 +51,10 @@ class SavedSettings(unittest.TestCase):
         # Only Save writes; the back button is Cancel and never writes.
         save = s[s.index('createSettingsButton(Strings.t("Save"))'):]
         self.assertLess(save.index('AetherLinkStore.update('), save.index('closeSettingsLinkEditor()'))
-        self.assertNotIn('AetherLinkSettings.write(', s)
+        # 3.5.32: the only write is the one after Save for the selected card, so
+        # the main button connects with the fresh settings.
+        self.assertLess(save.index('AetherLinkStore.update('), save.index('AetherLinkSettings.write('))
+        self.assertEqual(s.count('AetherLinkSettings.write('), 1)
 
     def test_card_uses_the_dns_three_icons(self):
         row = body('settingsLinkRow')
@@ -65,20 +68,23 @@ class SavedSettings(unittest.TestCase):
         self.assertNotIn('linkAction', SRC)
         self.assertNotIn('Share current settings', SRC)
 
-    def test_handshake_dropdown_is_only_auto_and_applied(self):
+    def test_handshake_dropdown_is_always_visible_only_auto_and_real(self):
         s = body('editSettingsLink')
-        self.assertIn('masterDnsDropdown(listOf(Strings.t("Auto")), 0) { }', s)
+        self.assertIn('masterDnsDropdown(listOf(Strings.t("Auto")), 0)', s)
         self.assertNotIn('getISOCountries', s)
-        self.assertIn('handshakeHost.visibility = if (draft.handshakeAuto && draft.method == AetherLink.Method.MASQUE)', s)
-        self.assertIn('val handshakeAuto = draft.handshakeAuto', s)
+        # 3.5.32: the row is never hidden and picking Auto really sets FOREIGN.
+        self.assertIn('handshakeHost.visibility = View.VISIBLE', s)
+        self.assertNotIn('handshakeHost.visibility = if', s)
+        self.assertIn('foreignChoice = true', s)
+        self.assertIn('AetherLinkSettings.plan(candidate, foreignChoice)', s)
         self.assertIn('if (key == "handshake_via") continue', s)
-        self.assertIn('val handshakeAuto: Boolean = false', LINK)
-        self.assertIn('if (settings.handshakeAuto) query["handshake_via"] = "auto"', LINK)
-        self.assertIn('val handshakeAuto = extras.remove("handshake_via")?.trim().isNullOrEmpty().not()', LINK)
-        self.assertIn('rows += Row("handshake_via", "auto", true)', LINK)
+        # A country reference is the only thing a link can use to turn FOREIGN on.
+        self.assertIn('val foreign: Boolean get() = WarpParams.isCountry(handshakeVia)', LINK)
+        self.assertIn('settings.handshakeVia?.let { query["handshake_via"] = it }', LINK)
+        self.assertIn('val handshakeVia = extras.remove("handshake_via")?.trim()?.ifEmpty { null }', LINK)
         self.assertIn('CoreConfig.MasqueMode.FOREIGN', SETTINGS)
-        self.assertIn('val foreign = settings.handshakeAuto && settings.method == AetherLink.Method.MASQUE', SETTINGS)
-        self.assertIn('CoreConfig.MasqueMode.FOREIGN', SETTINGS)
+        self.assertIn('namedCountry = settings.foreign && settings.method == AetherLink.Method.MASQUE', SETTINGS)
+        self.assertIn('settings.handshakeVia != null -> null', SETTINGS)
         self.assertIn('skipped += settings.extras.keys', SETTINGS)
 
     def test_selection_reuses_existing_bar(self):
