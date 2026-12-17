@@ -5,6 +5,9 @@ import com.msnguard.vpn.shard.ShardOutboundBuilder
 import com.msnguard.vpn.shard.ShardProfile
 import com.msnguard.vpn.shard.ShardTcpUserTimeout
 import com.msnguard.vpn.shard.ShardType
+import com.msnguard.vpn.shard.ShardUtils
+import com.msnguard.vpn.shard.toShardNode
+import com.msnguard.vpn.shard.toShardProfile
 import com.msnguard.vpn.shard.TrojanFmt
 import com.msnguard.vpn.shard.VlessFmt
 import org.json.JSONObject
@@ -178,8 +181,8 @@ class ShardParityTest {
     @Test
     fun parsedNodeKeepsItsProfileIntact() {
         val p = VlessFmt.parse(vlessLink())!!
-        val n = com.msnguard.vpn.shard.toShardNode(p)
-        val back = com.msnguard.vpn.shard.toShardProfile(n)
+        val n = p.toShardNode()
+        val back = n.toShardProfile()
         assertEquals("oob.0,32", back.dialMode)
         assertEquals(30000, back.tcpUserTimeout)
         assertEquals("X25519,P256", back.curvePreferences)
