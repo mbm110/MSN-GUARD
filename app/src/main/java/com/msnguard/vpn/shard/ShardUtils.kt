@@ -1,6 +1,5 @@
 package com.msnguard.vpn.shard
 
-import android.util.Base64
 import java.net.IDN
 import java.net.URI
 import java.net.URLDecoder
@@ -13,15 +12,19 @@ internal object ShardUtils {
 
     private fun tryDecodeBase64(text: String?): String? {
         if (text.isNullOrEmpty()) return null
-        try { return Base64.decode(text, Base64.NO_WRAP).toString(Charsets.UTF_8) } catch (_: Exception) {}
-        try { return Base64.decode(text, Base64.NO_WRAP or Base64.URL_SAFE).toString(Charsets.UTF_8) } catch (_: Exception) {}
+        val compact = text.filterNot { it == '\n' || it == '\r' || it == ' ' || it == '\t' }
+        if (compact.isEmpty()) return null
+        val rem = compact.length % 4
+        if (rem == 1) return null
+        val padded = if (rem == 0) compact else compact + "=".repeat(4 - rem)
+        try { return java.util.Base64.getDecoder().decode(padded).toString(Charsets.UTF_8) } catch (_: Exception) {}
+        try { return java.util.Base64.getUrlDecoder().decode(padded).toString(Charsets.UTF_8) } catch (_: Exception) {}
         return null
     }
 
     fun encode(text: String, removePadding: Boolean = false): String = try {
-        var e = Base64.encodeToString(text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        if (removePadding) e = e.trimEnd('=')
-        e
+        val e = java.util.Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8))
+        if (removePadding) e.trimEnd('=') else e
     } catch (_: Exception) { "" }
 
     fun decodeURIComponent(url: String): String = try {

@@ -262,6 +262,9 @@ tasks.named("preBuild").configure { dependsOn(verifySlipNetSidecar) }
 
     dependencies {
     testImplementation("junit:junit:4.13.2")
+    // A real org.json for the SHARD outbound/import tests: android.jar's copy is
+    // only stubs under isReturnDefaultValues and would answer null to every call.
+    testImplementation("org.json:json:20240303")
     implementation("androidx.core:core-ktx:1.15.0")
     // Foxy transport (isolated package; nothing existing references these):
     // Firefox-account auth + control plane (OkHttp + EncryptedSharedPreferences),
