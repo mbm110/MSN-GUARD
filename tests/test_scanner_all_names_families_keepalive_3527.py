@@ -197,8 +197,8 @@ class Scanner(unittest.TestCase):
     # ---- version ----
 
     def test_version(self):
-        self.assertIn('versionCode = 637', GRADLE)
-        self.assertIn('versionName = "3.5.35"', GRADLE)
+        self.assertIn('versionCode = 638', GRADLE)
+        self.assertIn('versionName = "3.5.36"', GRADLE)
         # Built at runtime so a bulk version bump cannot rewrite the needle into
         # the new value and make this check flag every file that is right.
         old_name = 'versionName = "3.5.' + '26"'

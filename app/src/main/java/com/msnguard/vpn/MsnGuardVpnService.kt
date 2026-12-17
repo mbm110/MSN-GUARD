@@ -4163,7 +4163,13 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 sendStatus(STATUS_CONNECTING, Strings.t("Finding a fast node…"), 10)
                 ConnectionLog.record("SHARD: TUN ready — racing the pool")
 
-                if (!ShardManager.start(this, verboseShardLog(), onProgress = { pct, _ -> publishProgress(pct.coerceIn(10, 70)) })) {
+                if (!ShardManager.start(
+                        this,
+                        verboseShardLog(),
+                        onProgress = { pct, _ -> publishProgress(pct.coerceIn(10, 70)) },
+                        onDetail = { text -> sendStatus(STATUS_CONNECTING, text, connectProgress) },
+                    )
+                ) {
                     error(
                         ShardManager.lastError.ifBlank { "No public node could be reached" }
                     )

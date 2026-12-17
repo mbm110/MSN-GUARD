@@ -1,261 +1,294 @@
 package com.msnguard.vpn
 
+import android.content.Context
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Real Delay for SHARD — mo-be-mo PattNG RealPingWorkerService logic.
+ * Real delay for SHARD: a real HTTPS request through each config, measured
+ * through the pinned core's own outbound.
  *
- * Two modes exactly like PattNG:
- *  - onlyTcp=false (Test Real Delay): for each node, TCP fast-path 1s (socketConnectTime),
- *    then real HTTP probe through the node's own SOCKS inbound. Failure of fast-path => -1,
- *    exactly like PattNG startRealPing.
- *  - onlyTcp=true (Test TCP Ping): TCP connect only, no HTTP. PattNG startTcping predicate
- *    uses all-h3 check (split(',').all startsWith h3), while real-ping uses single startsWith.
+ * Rules taken from the reference probe (measureInstDelay in libv2ray_utils.go):
  *
- * Configs are taken verbatim — only TlsSettingsCheck.fixImportedAlpn (ws/httpUpgrade) at
- * ShardImport.parse time, nothing else touched.
+ *  * target `https://www.gstatic.com/generate_204` — the default delay-test URL;
+ *  * TLS handshake budget 6 s, the whole measurement 12 s;
+ *  * two attempts per config, the faster successful one is the result;
+ *  * HTTP 200 or 204 with the body read; anything else is a failure;
+ *  * concurrency 16 (the setting's default, clamped 1..128).
  *
- * Xray model: no gomobile libv2ray, so HTTP probe runs through the same probeConfig
- * (one inbound per node, one process) as ShardManager.race, but batched: one process
- * for the whole batch, each inbound timed individually → true per-node Real Delay.
+ * There is no TCP-only phase: a TCP connect says nothing about whether the
+ * config's credential, TLS or mask works, so it is not used at all.
+ *
+ * Xray model: no gomobile libv2ray here, so the probe is an xray process with
+ * one loopback SOCKS inbound per config (ShardConfigs.probeBatch) and the
+ * request is made through that inbound (ShardProbe) — the same dial the
+ * reference makes through an outbound tag.
  */
 object ShardRealDelayTester {
 
     const val UNTESTED = -1L
     const val DELAY_TEST_URL = "https://www.gstatic.com/generate_204"
-    const val DELAY_TEST_URL2 = "https://www.google.com/generate_204"
 
-    private const val TCP_TIMEOUT_MS = 1000
-    private const val CONCURRENCY = 16
-    private const val BATCH_BASE_PORT = 21400
-    private const val PROBE_TIMEOUT_MS = 5000
-    private const val PORT_WAIT_MS = 4000
+    /** Whole measurement budget per config, both attempts included. */
+    const val TIMEOUT_MS = 12_000
 
-    data class NodeResult(val node: ShardNode, val delayMs: Long)
+    /** Attempts per config; the faster success wins. */
+    const val ATTEMPTS = 2
 
-    fun measureOne(
-        context: android.content.Context,
-        node: ShardNode,
-        onlyTcp: Boolean,
-        testUrl: String = DELAY_TEST_URL,
-    ): Long {
-        val isHysteria = node.protocol == "hysteria2" || node.protocol == "hysteria"
-        val isWireguard = node.protocol == "wireguard"
-        val serverOk = node.address.isNotBlank()
-        val portOk = node.port in 1..65535
-        val allH3 = node.alpn.isNotEmpty() && node.alpn.split(",").all { it.trim().lowercase().startsWith("h3") }
-        val singleH3 = node.alpn.trim().lowercase().startsWith("h3")
+    /** Concurrent measurements; the reference's default setting. */
+    const val CONCURRENCY = 16
 
-        if (onlyTcp) {
-            if (!isHysteria && !isWireguard && !allH3 && serverOk && portOk) {
-                return SpeedtestManager.socketConnectTime(node.address, node.port, TCP_TIMEOUT_MS)
-            }
-            return UNTESTED
-        }
-        if (!isHysteria && !isWireguard && !singleH3 && serverOk && portOk) {
-            val tcp = SpeedtestManager.socketConnectTime(node.address, node.port, TCP_TIMEOUT_MS)
-            if (tcp <= -1L) return -1L
-        }
-        return httpProbeSingle(context, node)
+    private const val FIRST_PORT = 21400
+    private const val LAST_PORT = 60000
+    private const val PORT_WAIT_MS = 6_000
+    private val nextPort = AtomicInteger(FIRST_PORT)
+
+    data class NodeResult(val node: ShardNode, val delayMs: Long, val reason: String) {
+        val ok: Boolean get() = delayMs >= 0
     }
 
     /**
-     * Measure all nodes. For onlyTcp=false the HTTP phase is batched into one xray
-     * process (one inbound per candidate) — mo-be-mo PattNG MeasureOutboundDelayInBatch
-     * batch semantics, adapted to the exec-xray model.
+     * Measure every node, reporting each as it lands.
+     *
+     * @param cancelFlag checked between nodes, between attempts and while the
+     *   probe process is starting; a true ends the run and marks the rest
+     *   "cancelled" so no stale probe keeps running in the background.
      */
     fun measureAll(
-        context: android.content.Context,
+        context: Context,
         nodes: List<ShardNode>,
-        onlyTcp: Boolean = false,
-        testUrl: String = DELAY_TEST_URL,
-        concurrency: Int = CONCURRENCY.coerceIn(1, 128),
+        concurrency: Int = CONCURRENCY,
         cancelFlag: () -> Boolean = { false },
         onProgress: ((done: Int, total: Int) -> Unit)? = null,
         onResult: ((NodeResult) -> Unit)? = null,
     ): List<NodeResult> {
         if (nodes.isEmpty()) return emptyList()
-        if (onlyTcp) return measureAllTcpOnly(nodes, concurrency, cancelFlag, onProgress, onResult)
-        return measureAllRealDelay(context, nodes, concurrency, cancelFlag, onProgress, onResult)
+        val total = nodes.size
+        val results = arrayOfNulls<NodeResult>(total)
+        val done = AtomicInteger(0)
+        val lock = Any()
+
+        fun emit(index: Int, r: NodeResult) {
+            synchronized(lock) {
+                if (results[index] != null) return
+                results[index] = r
+            }
+            try { onResult?.invoke(r) } catch (_: Exception) {}
+            try { onProgress?.invoke(done.incrementAndGet(), total) } catch (_: Exception) {}
+        }
+
+        val working = nodes.indices.map { it to nodes[it] }
+        runBatch(context, working, concurrency.coerceIn(1, 128), cancelFlag, ::emit)
+
+        val out = ArrayList<NodeResult>(total)
+        nodes.indices.forEach { i ->
+            val r = synchronized(lock) { results[i] }
+            out.add(r ?: NodeResult(nodes[i], UNTESTED, "cancelled").also {
+                try { onProgress?.invoke(done.incrementAndGet(), total) } catch (_: Exception) {}
+            })
+        }
+        return out
     }
 
-    private fun measureAllTcpOnly(
-        nodes: List<ShardNode>,
+    // ------------------------------------------------------------ batching
+
+    private fun allocatePorts(count: Int): Int {
+        while (true) {
+            val start = nextPort.getAndAccumulate(count + 1) { cur, inc ->
+                if (cur + inc > LAST_PORT) FIRST_PORT else cur + inc
+            }
+            if (start + count <= LAST_PORT) return start
+        }
+    }
+
+    /**
+     * Probe a set of nodes in one xray process. If the core refuses the config
+     * (process dies, no inbound opens) the set is halved and retried, so one
+     * unrepresentable config cannot fail every other node in the batch.
+     */
+    private fun runBatch(
+        context: Context,
+        items: List<Pair<Int, ShardNode>>,
         concurrency: Int,
         cancelFlag: () -> Boolean,
-        onProgress: ((Int, Int) -> Unit)?,
-        onResult: ((NodeResult) -> Unit)?,
-    ): List<NodeResult> {
-        val results = java.util.Collections.synchronizedList(mutableListOf<NodeResult>())
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(concurrency)
-        val done = java.util.concurrent.atomic.AtomicInteger(0)
-        val latch = java.util.concurrent.CountDownLatch(nodes.size)
-        nodes.forEach { node ->
-            pool.execute {
-                try {
-                    if (cancelFlag()) return@execute
-                    val ms = measureOneTcp(node)
-                    val r = NodeResult(node, ms)
-                    results.add(r); onResult?.invoke(r)
-                } catch (_: Exception) {
-                    val r = NodeResult(node, UNTESTED); results.add(r); onResult?.invoke(r)
-                } finally { onProgress?.invoke(done.incrementAndGet(), nodes.size); latch.countDown() }
-            }
-        }
-        try { latch.await() } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
-        pool.shutdownNow()
-        return results.toList()
-    }
-
-    private fun measureOneTcp(node: ShardNode): Long {
-        val isHysteria = node.protocol == "hysteria2" || node.protocol == "hysteria"
-        val isWireguard = node.protocol == "wireguard"
-        val allH3 = node.alpn.isNotEmpty() && node.alpn.split(",").all { it.trim().lowercase().startsWith("h3") }
-        if (!isHysteria && !isWireguard && !allH3 && node.address.isNotBlank() && node.port in 1..65535) {
-            return SpeedtestManager.socketConnectTime(node.address, node.port, TCP_TIMEOUT_MS)
-        }
-        return UNTESTED
-    }
-
-    private fun measureAllRealDelay(
-        context: android.content.Context,
-        nodes: List<ShardNode>,
-        concurrency: Int,
-        cancelFlag: () -> Boolean,
-        onProgress: ((Int, Int) -> Unit)?,
-        onResult: ((NodeResult) -> Unit)?,
-    ): List<NodeResult> {
-        val results = java.util.Collections.synchronizedList(mutableListOf<NodeResult>())
-        val done = java.util.concurrent.atomic.AtomicInteger(0)
-        fun emit(r: NodeResult) { results.add(r); onResult?.invoke(r); onProgress?.invoke(done.incrementAndGet(), nodes.size) }
-
-        // Phase 1: TCP fast-path — same predicate as PattNG startRealPing single-h3
-        val needHttp = mutableListOf<ShardNode>()
-        val fastPool = java.util.concurrent.Executors.newFixedThreadPool(concurrency)
-        val fastLatch = java.util.concurrent.CountDownLatch(nodes.size)
-        // Track per-node tcp outcome to emit -1 immediately on tcp failure
-        val tcpFailed = java.util.Collections.synchronizedSet(mutableSetOf<ShardNode>())
-        nodes.forEach { node ->
-            fastPool.execute {
-                try {
-                    if (cancelFlag()) return@execute
-                    val isHysteria = node.protocol == "hysteria2" || node.protocol == "hysteria"
-                    val isWireguard = node.protocol == "wireguard"
-                    val singleH3 = node.alpn.trim().lowercase().startsWith("h3")
-                    val serverOk = node.address.isNotBlank()
-                    val portOk = node.port in 1..65535
-                    val gate = !isHysteria && !isWireguard && !singleH3 && serverOk && portOk
-                    if (gate) {
-                        val tcp = SpeedtestManager.socketConnectTime(node.address, node.port, TCP_TIMEOUT_MS)
-                        if (tcp <= -1L) {
-                            ShardHealth.recordFailure(context, node)
-                            emit(NodeResult(node, -1L)); tcpFailed.add(node)
-                        } else {
-                            synchronized(needHttp) { needHttp.add(node) }
-                        }
-                    } else {
-                        synchronized(needHttp) { needHttp.add(node) }
-                    }
-                } catch (_: Exception) {
-                    synchronized(needHttp) { needHttp.add(node) }
-                } finally { fastLatch.countDown() }
-            }
-        }
-        try { fastLatch.await() } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
-        fastPool.shutdownNow()
+        emit: (Int, NodeResult) -> Unit,
+    ) {
+        if (items.isEmpty()) return
         if (cancelFlag()) {
-            // Emit UNTESTED for anything not yet emitted
-            val emitted = results.map { it.node }.toSet() + tcpFailed
-            nodes.filter { it !in emitted }.forEach { emit(NodeResult(it, UNTESTED)) }
-            return results.toList()
+            items.forEach { (i, n) -> emit(i, NodeResult(n, UNTESTED, "cancelled")) }
+            return
         }
-        if (needHttp.isEmpty()) return results.toList()
+        val basePort = allocatePorts(items.size)
+        val batch = ShardConfigs.probeBatch(context, items.map { it.second }, basePort)
+        val runners = ArrayList<Triple<Int, ShardNode, Int>>(items.size)
+        items.forEachIndexed { pos, (index, node) ->
+            val err = batch.buildErrors[pos]
+            if (err != null) {
+                emit(index, NodeResult(node, UNTESTED, "config: $err"))
+            } else {
+                runners.add(Triple(index, node, batch.ports[pos]))
+            }
+        }
+        if (runners.isEmpty()) return
 
-        // Phase 2: batched HTTP probe — one xray process, N inbounds
-        val basePort = BATCH_BASE_PORT
-        val portOf = HashMap<ShardNode, Int>(needHttp.size * 2)
-        needHttp.forEachIndexed { i, n -> portOf[n] = basePort + i }
-
-        val config = ShardConfigs.probeConfig(context, needHttp, basePort)
-        val configFile = ShardConfigs.writeConfig(context, "real-delay-batch.json", config)
+        val configFile = ShardConfigs.writeConfig(context, "real-delay-batch.json", batch.config)
+        val tail = StringBuilder()
         var proc: Process? = null
         try {
-            proc = launchXray(context, configFile) ?: run {
-                needHttp.forEach { node ->
-                    if (node !in tcpFailed) { ShardHealth.recordFailure(context, node); emit(NodeResult(node, -1L)) }
+            proc = launch(context, configFile, tail)
+            if (proc == null) {
+                runners.forEach { (i, n, _) -> emit(i, NodeResult(n, UNTESTED, "xray binary missing")) }
+                return
+            }
+            val firstPort = runners.first().third
+            if (!awaitPort(firstPort, PORT_WAIT_MS, proc, cancelFlag)) {
+                // The core did not come up with this config at all: it rejected
+                // one of the outbounds. Split until the offender is alone.
+                if (runners.size > 1) {
+                    kill(proc)
+                    proc = null
+                    val half = runners.size / 2
+                    val left = runners.subList(0, half).map { it.first to it.second }
+                    val right = runners.subList(half, runners.size).map { it.first to it.second }
+                    runBatch(context, left, concurrency, cancelFlag, emit)
+                    runBatch(context, right, concurrency, cancelFlag, emit)
+                } else {
+                    val (index, node, _) = runners.first()
+                    val why = if (cancelFlag()) "cancelled" else "core refused the config${tailSuffix(tail)}"
+                    emit(index, NodeResult(node, UNTESTED, why))
                 }
-                return results.toList()
+                return
             }
-            if (!portAccepts(basePort, PORT_WAIT_MS) || cancelFlag()) {
-                needHttp.forEach { node -> ShardHealth.recordFailure(context, node); emit(NodeResult(node, -1L)) }
-                return results.toList()
-            }
-            val httpPool = java.util.concurrent.Executors.newFixedThreadPool(concurrency.coerceAtMost(needHttp.size))
-            val httpLatch = java.util.concurrent.CountDownLatch(needHttp.size)
-            needHttp.forEach { node ->
-                httpPool.execute {
+
+            // Cancelling must not wait for a 12 s probe to time out: watch the
+            // flag and kill the probe process as soon as it turns true.
+            val watched = proc
+            Thread({
+                try {
+                    while (watched.isAlive) {
+                        if (cancelFlag()) { kill(watched); return@Thread }
+                        Thread.sleep(150)
+                    }
+                } catch (_: InterruptedException) {
+                } catch (_: Exception) {
+                }
+            }, "real-delay-cancel").apply { isDaemon = true }.start()
+
+            val pool = Executors.newFixedThreadPool(concurrency.coerceAtMost(runners.size))
+            val latch = CountDownLatch(runners.size)
+            runners.forEach { (index, node, port) ->
+                if (cancelFlag()) {
+                    emit(index, NodeResult(node, UNTESTED, "cancelled"))
+                    latch.countDown()
+                    return@forEach
+                }
+                pool.execute {
                     try {
-                        if (cancelFlag()) { ShardHealth.recordFailure(context, node); emit(NodeResult(node, -1L)); return@execute }
-                        val port = portOf.getValue(node)
-                        val start = System.nanoTime()
-                        val ok = ShardProbe.check(port, PROBE_TIMEOUT_MS)
-                        val elapsed = (System.nanoTime() - start) / 1_000_000L
-                        val ms = if (ok) elapsed.coerceAtLeast(0L) else -1L
-                        if (ms >= 0) ShardHealth.recordSuccess(context, node, ms.toInt()) else ShardHealth.recordFailure(context, node)
-                        emit(NodeResult(node, ms))
-                    } catch (_: Exception) {
-                        ShardHealth.recordFailure(context, node); emit(NodeResult(node, -1L))
-                    } finally { httpLatch.countDown() }
+                        emit(index, measureNode(context, node, port, cancelFlag))
+                    } catch (e: Exception) {
+                        emit(index, NodeResult(node, UNTESTED, "error: ${e.javaClass.simpleName}"))
+                    } finally {
+                        latch.countDown()
+                    }
                 }
             }
-            try { httpLatch.await() } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
-            httpPool.shutdownNow()
+            try { latch.await() } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+            pool.shutdownNow()
         } finally {
-            try { proc?.destroy(); if (proc != null && !proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) proc.destroyForcibly() } catch (_: Exception) {}
-            // Drain thread is daemon, no need to join
+            if (proc != null) kill(proc)
             try { configFile.delete() } catch (_: Exception) {}
         }
-        return results.toList()
     }
 
-    private fun httpProbeSingle(context: android.content.Context, node: ShardNode): Long {
-        val port = BATCH_BASE_PORT + (Math.random() * 400).toInt()
-        val config = ShardConfigs.probeConfig(context, listOf(node), port)
-        val f = ShardConfigs.writeConfig(context, "real-delay-${node.key.hashCode()}.json", config)
-        var proc: Process? = null
-        try {
-            proc = launchXray(context, f) ?: return -1L
-            if (!portAccepts(port, PORT_WAIT_MS)) return -1L
-            val start = System.nanoTime()
-            val ok = ShardProbe.check(port, PROBE_TIMEOUT_MS)
-            return if (ok) ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(0L) else -1L
-        } finally {
-            try { proc?.destroy(); if (proc != null && !proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) proc.destroyForcibly() } catch (_: Exception) {}
-            try { f.delete() } catch (_: Exception) {}
+    /** A single node through its own inbound: up to [ATTEMPTS] attempts inside [TIMEOUT_MS]. */
+    private fun measureNode(
+        context: Context,
+        node: ShardNode,
+        port: Int,
+        cancelFlag: () -> Boolean,
+    ): NodeResult {
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        var best = UNTESTED
+        var lastReason = "timeout"
+        for (attempt in 0 until ATTEMPTS) {
+            if (cancelFlag()) return NodeResult(node, UNTESTED, "cancelled")
+            if (System.currentTimeMillis() >= deadline) break
+            val t = ShardProbe.timed(port, deadline)
+            if (t.ok) {
+                if (best < 0 || t.ms < best) best = t.ms
+            } else {
+                lastReason = t.reason
+            }
         }
+        val r = if (best >= 0) NodeResult(node, best, "ok") else NodeResult(node, UNTESTED, lastReason)
+        recordHealth(context, r)
+        return r
     }
 
-    private fun launchXray(context: android.content.Context, configFile: java.io.File): Process? {
-        val bin = java.io.File(context.applicationInfo.nativeLibraryDir, "libxray.so")
+    private fun recordHealth(context: Context, r: NodeResult) {
+        try {
+            if (r.ok) ShardHealth.recordSuccess(context, r.node, r.delayMs.toInt())
+            else ShardHealth.recordFailure(context, r.node)
+        } catch (_: Exception) {}
+    }
+
+    // ------------------------------------------------------------ process
+
+    private fun launch(context: Context, configFile: File, tail: StringBuilder): Process? {
+        val bin = File(context.applicationInfo.nativeLibraryDir, "libxray.so")
         if (!bin.exists()) return null
         val b = ProcessBuilder(bin.absolutePath, "run", "-c", configFile.absolutePath)
-        b.directory(configFile.parentFile); b.redirectErrorStream(true)
+        b.directory(configFile.parentFile)
+        b.redirectErrorStream(true)
         b.environment()["HOME"] = context.filesDir.absolutePath
         b.environment()["XRAY_LOCATION_ASSET"] = configFile.parent
         return try {
             val p = b.start()
-            Thread({ try { java.io.BufferedReader(java.io.InputStreamReader(p.inputStream)).forEachLine { _ -> } } catch (_: Exception) {} }, "real-delay-log").apply { isDaemon = true }.also { it.start() }
+            Thread({
+                try {
+                    BufferedReader(InputStreamReader(p.inputStream)).forEachLine { line ->
+                        synchronized(tail) {
+                            tail.append(line).append('\n')
+                            if (tail.length > 4000) tail.delete(0, tail.length - 4000)
+                        }
+                    }
+                } catch (_: Exception) {}
+            }, "real-delay-log").apply { isDaemon = true }.start()
             p
         } catch (_: Exception) { null }
     }
 
-    private fun portAccepts(port: Int, timeoutMs: Int): Boolean {
+    private fun kill(proc: Process) {
+        try {
+            proc.destroy()
+            if (!proc.waitFor(2, TimeUnit.SECONDS)) proc.destroyForcibly()
+        } catch (_: Exception) {}
+    }
+
+    private fun awaitPort(port: Int, timeoutMs: Int, proc: Process, cancelFlag: () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            try { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 300); return true } } catch (_: Exception) {}
-            Thread.sleep(100)
+            if (cancelFlag()) return false
+            if (!proc.isAlive) return false
+            try {
+                Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 300); return true }
+            } catch (_: Exception) {}
+            try { Thread.sleep(80) } catch (_: InterruptedException) { return false }
         }
         return false
+    }
+
+    private fun tailSuffix(tail: StringBuilder): String {
+        val text = synchronized(tail) { tail.toString() }
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val pick = lines.lastOrNull { it.contains("error", true) || it.contains("fail", true) } ?: lines.lastOrNull()
+        return if (pick == null) "" else ": ${pick.take(120)}"
     }
 }

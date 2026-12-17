@@ -3,86 +3,100 @@ package com.msnguard.vpn.shard
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Renders JSONObject outbounds exactly like reference CoreOutboundBuilder — no Gson, no V2rayConfig. */
+/**
+ * Renders the xray outbound for one profile, in the shape the pinned core
+ * (flat settings, per-outbound multiplex) accepts.
+ *
+ * The core refuses a legacy `settings.vnext` / `settings.servers` envelope with
+ * "… has been removed", and one rejected outbound takes the whole batch down
+ * with it, so every protocol here is written flat: `address`, `port` and the
+ * credential directly in `settings`.
+ */
 internal object ShardOutboundBuilder {
 
-    fun outbound(profile: ShardProfile, tag: String): JSONObject {
-        val settings = JSONObject()
-        when (profile.configType) {
-            ShardType.VLESS -> {
-                val user = JSONObject().apply {
-                    put("id", profile.password.orEmpty())
-                    put("encryption", profile.method ?: "none")
-                    if (!profile.flow.isNullOrBlank()) put("flow", profile.flow)
-                }
-                val vnext = JSONObject().apply {
-                    put("address", serverAddress(profile))
-                    put("port", profile.serverPort?.toIntOrNull() ?: 443)
-                    put("users", JSONArray().put(user))
-                }
-                settings.put("vnext", JSONArray().put(vnext))
-            }
-            ShardType.VMESS -> {
-                val user = JSONObject().apply {
-                    put("id", profile.password.orEmpty())
-                    put("alterId", profile.alterId ?: 0)
-                    put("security", profile.method ?: "auto")
-                }
-                val vnext = JSONObject().apply {
-                    put("address", serverAddress(profile))
-                    put("port", profile.serverPort?.toIntOrNull() ?: 443)
-                    put("users", JSONArray().put(user))
-                }
-                settings.put("vnext", JSONArray().put(vnext))
-            }
-            ShardType.TROJAN -> {
-                val srv = JSONObject().apply {
-                    put("address", serverAddress(profile)); put("port", profile.serverPort?.toIntOrNull() ?: 443)
-                    put("password", profile.password.orEmpty())
-                    if (!profile.flow.isNullOrBlank()) put("flow", profile.flow)
-                }
-                settings.put("servers", JSONArray().put(srv))
-            }
-            ShardType.SHADOWSOCKS -> {
-                val srv = JSONObject().apply {
-                    put("address", serverAddress(profile)); put("port", profile.serverPort?.toIntOrNull() ?: 443)
-                    put("method", profile.method.orEmpty()); put("password", profile.password.orEmpty())
-                }
-                settings.put("servers", JSONArray().put(srv))
-            }
-            ShardType.SOCKS -> {
-                val srv = JSONObject().apply {
-                    put("address", serverAddress(profile)); put("port", profile.serverPort?.toIntOrNull() ?: 1080)
-                    if (!profile.username.isNullOrEmpty()) {
-                        put("users", JSONArray().put(JSONObject().apply { put("user", profile.username); put("pass", profile.password) }))
-                    }
-                }
-                // SOCKS outbound has no streamSettings — return early with settings only
-                return JSONObject().apply { put("tag", tag); put("protocol", "socks"); put("settings", srv) }
-            }
-            ShardType.HYSTERIA2 -> {
-                settings.put("address", serverAddress(profile))
-                settings.put("port", profile.serverPort?.toIntOrNull() ?: 443)
-                settings.put("version", 2)
-            }
-            else -> {}
-        }
+    /** Keys the pinned core rejects outright, with the reason it gives. */
+    class Unsupported(message: String) : Exception(message)
 
+    fun outbound(profile: ShardProfile, tag: String): JSONObject {
+        val settings = flatSettings(profile)
         val stream = JSONObject()
         val sni = populateTransportSettings(stream, profile)
         populateTlsSettings(stream, profile, sni)
-
-        // finalMask is handled inside populateTransportSettings (merged there); keep fallback
-        // but reference does: finalMask?.let { parsed -> stream.finalmask = parsed } inside transport
-        // So nothing extra here — transport already applied it.
-
-        return JSONObject().apply {
+        applySockopt(stream, profile)
+        val out = JSONObject().apply {
             put("tag", tag)
             put("protocol", protoName(profile))
             put("settings", settings)
             put("streamSettings", stream)
         }
+        profile.targetStrategy?.trim()?.takeIf { it.isNotEmpty() }?.let { out.put("targetStrategy", it) }
+        return out
     }
+
+    /**
+     * What could not be carried into the outbound for this profile, in words.
+     *
+     * Every entry is a parameter the link asked for that the pinned core has no
+     * equivalent for. Callers log these per node so a dropped parameter is never
+     * silent.
+     */
+    fun notes(p: ShardProfile): List<String> {
+        val out = ArrayList<String>()
+        if (p.insecure == true && p.pinnedCA256.isNullOrBlank()) {
+            out.add("insecure: the core removed allowInsecure; verification stays on (use pcs/vcn)")
+        }
+        if (p.configType == ShardType.VMESS && (p.alterId ?: 0) != 0) {
+            out.add("aid=${p.alterId}: the core's VMess has no alterId; ignored")
+        }
+        val net = p.network?.lowercase().orEmpty()
+        if (net == "h2" || net == "http" || net == "quic") {
+            out.add("network=$net: the core removed the HTTP/QUIC transports")
+        }
+        return out
+    }
+
+    // ---- settings (flat) ----
+
+    private fun flatSettings(p: ShardProfile): JSONObject = JSONObject().apply {
+        put("address", p.server.orEmpty())
+        when (p.configType) {
+            ShardType.VLESS -> {
+                put("port", port(p, 443))
+                put("id", p.password.orEmpty())
+                put("encryption", p.method?.takeIf { it.isNotBlank() } ?: "none")
+                if (!p.flow.isNullOrBlank()) put("flow", p.flow)
+            }
+            ShardType.VMESS -> {
+                put("port", port(p, 443))
+                put("id", p.password.orEmpty())
+                put("security", p.method?.takeIf { it.isNotBlank() } ?: "auto")
+            }
+            ShardType.TROJAN -> {
+                put("port", port(p, 443))
+                put("password", p.password.orEmpty())
+                if (!p.flow.isNullOrBlank()) put("flow", p.flow)
+            }
+            ShardType.SHADOWSOCKS -> {
+                put("port", port(p, 443))
+                put("method", p.method.orEmpty())
+                put("password", p.password.orEmpty())
+            }
+            ShardType.SOCKS -> {
+                put("port", port(p, 1080))
+                if (!p.username.isNullOrEmpty()) {
+                    put("user", p.username)
+                    put("pass", p.password.orEmpty())
+                }
+            }
+            ShardType.HYSTERIA2 -> {
+                put("port", port(p, 443))
+                put("version", 2)
+            }
+            else -> put("port", port(p, 443))
+        }
+    }
+
+    private fun port(p: ShardProfile, default: Int): Int = p.serverPort?.toIntOrNull() ?: default
 
     private fun protoName(p: ShardProfile): String = when (p.configType) {
         ShardType.VLESS -> "vless"; ShardType.VMESS -> "vmess"; ShardType.TROJAN -> "trojan"
@@ -90,12 +104,13 @@ internal object ShardOutboundBuilder {
         ShardType.SOCKS -> "socks"; ShardType.HYSTERIA2 -> "hysteria"; else -> p.configType.name.lowercase()
     }
 
-    private fun serverAddress(p: ShardProfile): String = p.server.orEmpty()
-
     // ---- transport ----
 
     fun populateTransportSettings(stream: JSONObject, p: ShardProfile): String? {
         val net = p.network?.lowercase().orEmpty().ifEmpty { ShardNetwork.TCP }
+        if (net == "h2" || net == "http" || net == "quic") {
+            throw Unsupported("network=$net: the core removed the HTTP/QUIC transports")
+        }
         stream.put("network", net)
         var sni: String? = null
         when (net) {
@@ -140,14 +155,6 @@ internal object ShardOutboundBuilder {
                 }
                 stream.put("xhttpSettings", x); sni = p.host
             }
-            ShardNetwork.H2 -> {
-                val hosts = p.host.orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                stream.put("http2Settings", JSONObject().apply {
-                    put("host", JSONArray().apply { if (hosts.isEmpty()) put("") else hosts.forEach { put(it) } })
-                    put("path", p.path ?: "/")
-                })
-                sni = hosts.firstOrNull()
-            }
             ShardNetwork.GRPC -> {
                 stream.put("grpcSettings", JSONObject().apply {
                     put("multiMode", p.mode == "multi")
@@ -157,13 +164,26 @@ internal object ShardOutboundBuilder {
                 })
                 sni = p.authority
             }
+            ShardNetwork.KCP -> {
+                val k = JSONObject().apply {
+                    p.kcpMtu?.let { put("mtu", it) }
+                    p.kcpTti?.let { put("tti", it) }
+                    if (!p.seed.isNullOrBlank()) put("seed", p.seed)
+                    val header = JSONObject().put("type", p.headerType ?: "none")
+                    if (p.headerType == "dns") {
+                        header.put("domain", p.host.orEmpty())
+                        p.path?.takeIf { it.isNotBlank() }?.let { header.put("path", it) }
+                    }
+                    put("header", header)
+                }
+                stream.put("kcpSettings", k)
+            }
             ShardNetwork.HYSTERIA -> {
-                val h = JSONObject().apply { put("version", 2); put("auth", p.password.orEmpty()) }
-                stream.put("hysteriaSettings", h)
-                // brutal/quicParams handled via finalMask json if present — same as reference
+                stream.put("hysteriaSettings", JSONObject().apply { put("version", 2); put("auth", p.password.orEmpty()) })
             }
         }
-        // finalMask overlay — exactly like reference: parse JSON and stash as JSONObject
+        // finalmask is copied verbatim: the publisher's masks are numerically
+        // interlocked with cipherSuites and fingerprint (see ShardConfigs doc).
         p.finalMask?.takeIf { it.isNotBlank() }?.let { fm ->
             try { stream.put("finalmask", JSONObject(fm)) } catch (_: Exception) {}
         }
@@ -173,11 +193,19 @@ internal object ShardOutboundBuilder {
     private fun alpnProtocols(alpn: String?): List<String> =
         alpn?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
 
+    // ---- sockopt (dialMode, tcpUserTimeout) ----
+
+    private fun applySockopt(stream: JSONObject, p: ShardProfile) {
+        val sock = JSONObject()
+        p.dialMode?.trim()?.takeIf { it.isNotEmpty() }?.let { sock.put("dialMode", it) }
+        ShardTcpUserTimeout.valueOf(p)?.let { sock.put("tcpUserTimeout", it) }
+        if (sock.length() > 0) stream.put("sockopt", sock)
+    }
+
     // ---- TLS / Reality ----
 
     fun populateTlsSettings(stream: JSONObject, p: ShardProfile, sniExt: String?) {
         val sec = p.security.orEmpty()
-        val allowInsecure = p.insecure == true && p.pinnedCA256.isNullOrEmpty()
         val sni = if (p.sni.isNullOrEmpty()) {
             when {
                 !sniExt.isNullOrEmpty() && ShardUtils.isDomainName(sniExt) -> sniExt
@@ -190,12 +218,16 @@ internal object ShardOutboundBuilder {
         if (sec != "tls" && sec != "reality") return
 
         val tls = JSONObject().apply {
-            put("allowInsecure", allowInsecure)
+            // allowInsecure is gone from the core (it refuses the config); the
+            // replacement it names is pinnedPeerCertSha256 / verifyPeerCertByName.
             if (!sni.isNullOrBlank()) put("serverName", sni)
             if (!p.fingerPrint.isNullOrBlank()) put("fingerprint", p.fingerPrint)
             val alpnList = alpnProtocols(p.alpn)
             if (alpnList.isNotEmpty()) put("alpn", JSONArray().apply { alpnList.forEach { put(it) } })
             if (!p.cipherSuites.isNullOrBlank()) put("cipherSuites", p.cipherSuites)
+            val curves = alpnProtocols(p.curvePreferences)
+            if (curves.isNotEmpty()) put("curvePreferences", JSONArray().apply { curves.forEach { put(it) } })
+            if (p.enableSessionResumption == true) put("enableSessionResumption", true)
             if (!p.echConfigList.isNullOrBlank()) put("echConfigList", p.echConfigList)
             if (!p.verifyPeerCertByName.isNullOrBlank()) put("verifyPeerCertByName", p.verifyPeerCertByName)
             if (!p.pinnedCA256.isNullOrBlank()) put("pinnedPeerCertSha256", p.pinnedCA256)
@@ -211,4 +243,21 @@ internal object ShardOutboundBuilder {
             stream.put("realitySettings", tls)
         }
     }
+
+    /**
+     * Per-outbound multiplex in the shape the pinned core reads
+     * (`settings.multiplex`); the outbound-level `mux` object is ignored.
+     *
+     * @param maxInnerConns streams per inner connection (plain TCP flows)
+     * @param xudpMaxInnerConns the same for XUDP flows (UDP needs its own pool,
+     *   or DNS over the node does not resolve — see ShardConfigs.muxFor)
+     * @param xudpProxyUDP443 "skip" sends UDP/443 down the plain path instead of
+     *   dropping it; the core's default is "reject".
+     */
+    fun multiplex(maxInnerConns: Int, xudpMaxInnerConns: Int, xudpProxyUDP443: String): JSONObject =
+        JSONObject().apply {
+            put("maxInnerConns", maxInnerConns)
+            put("xudpMaxInnerConns", xudpMaxInnerConns)
+            put("xudpProxyUDP443", xudpProxyUDP443)
+        }
 }

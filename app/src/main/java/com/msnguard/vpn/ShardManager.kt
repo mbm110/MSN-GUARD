@@ -63,45 +63,8 @@ object ShardManager {
     var listenPort: Int = SOCKS_PORT
         private set
 
-    /**
-     * First port of the probe block. The race binds one inbound per candidate,
-     * `PROBE_BASE_PORT + i`, and they exist only while the race runs.
-     */
-    private const val PROBE_BASE_PORT = 21100
-
-    /**
-     * How many nodes race at once.
-     *
-     * Not the whole pool: 45 simultaneous TLS handshakes on a phone is a
-     * self-inflicted congestion problem. 24 balances covering more of the 728-pool
-     * per slice against socket pressure — measured safe on this device at 24.
-     * The peer's edge list expansion means a 12-wide race would spend 60 slices
-     * scanning 728 paths; 24 halves the slices and the wall-clock time.
-
-     */
-    private const val RACE_WIDTH = 24
-
-    /**
-     * Per-probe deadline in ms.
-     *
-     * Working nodes in the live pool measured 727–5735 ms, with the bulk under
-     * 3.6 s. 5 s admits nearly all of them while cutting off the ones that would
-     * make the connect feel broken; a node slower than that is better replaced.
-     */
+    /** Per-probe deadline in ms for the live tunnel's health probe. */
     private const val PROBE_TIMEOUT_MS = 5_000
-
-    /** Overall budget for the race, after which we take whatever we have. */
-    private const val RACE_BUDGET_MS = 12_000L
-
-    /**
-     * How many [RACE_WIDTH]-sized slices a connect will try before giving up.
-     *
-     * Three, i.e. up to 36 paths and a worst case of ~36 s before the connect
-     * reports failure. Two was enough when the pool was 28 entries; with the edge
-     * expansion it is 100+, and the whole point of those extra paths is that a
-     * blocked edge can be raced past rather than fallen at.
-     */
-    private const val MAX_RACE_SLICES = 3
 
     private val running = AtomicBoolean(false)
 
@@ -109,11 +72,11 @@ object ShardManager {
      * Signals [start] to abandon the connect at its next checkpoint, without
      * needing the lock [start] holds.
      *
-     * The user can hit Disconnect while the race is mid-slice, and the disconnect
-     * path runs on the MAIN thread — waiting for [start]'s synchronized block to
-     * finish is an ANR of up to MAX_RACE_SLICES × (RACE_BUDGET_MS + listener wait)
-     * ≈ 40+ s. stop() latches this flag and kills any live process lock-free;
-     * start() checks it between slices and before every launch, then exits early.
+     * The user can hit Disconnect while the delay test is running, and the
+     * disconnect path runs on the MAIN thread — waiting for [start]'s
+     * synchronized block to finish would be an ANR for as long as the test runs.
+     * stop() latches this flag and kills any live process lock-free; start() and
+     * the tester check it between nodes and before every launch, then exit early.
      */
     @Volatile
     private var stopRequestedDuringStart = false
@@ -129,6 +92,15 @@ object ShardManager {
     var activeNode: ShardNode? = null
         private set
 
+    /**
+     * Healthy configs of the last real-delay test, fastest first, and the one
+     * being connected now. A failure walks to the next entry without re-testing:
+     * the set was measured moments ago and only the current entry is known bad.
+     */
+    private var healthyQueue: List<ShardNode> = emptyList()
+    private var healthyDelays: List<Long> = emptyList()
+    private var queueIndex: Int = 0
+
     /** Last error, so the service can report something specific. */
     @Volatile
     var lastError: String = ""
@@ -139,6 +111,40 @@ object ShardManager {
 
     private fun binary(context: Context): File =
         File(context.applicationInfo.nativeLibraryDir, "libxray.so")
+
+    @Volatile
+    private var coreVersionLogged = false
+
+    /**
+     * Print the core's real version once per process, straight from the binary
+     * that is about to carry traffic — not the version a release note claims.
+     */
+    private fun logCoreVersion(context: Context) {
+        if (coreVersionLogged) return
+        coreVersionLogged = true
+        try {
+            val bin = binary(context)
+            if (!bin.exists()) {
+                ConnectionLog.record("$TAG core: binary missing at ${bin.absolutePath}")
+                return
+            }
+            val p = ProcessBuilder(bin.absolutePath, "version").redirectErrorStream(true).start()
+            val finished = p.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            val text = p.inputStream.bufferedReader().use { r ->
+                val sb = StringBuilder()
+                while (sb.length < 300) {
+                    val line = r.readLine() ?: break
+                    sb.append(line).append('\n')
+                }
+                sb.toString()
+            }
+            if (!finished) p.destroy()
+            val first = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+            ConnectionLog.record("$TAG core: ${first?.take(120) ?: "(no version output)"}")
+        } catch (e: Exception) {
+            ConnectionLog.record("$TAG core version unavailable: ${e.message}")
+        }
+    }
 
     /**
      * Launch xray with [configFile].
@@ -377,149 +383,230 @@ object ShardManager {
      * regardless would send every non-sanctioned site down a direct path the censor
      * closes — a working tunnel turned into a broken one by an optimisation.
      */
+    /** True while a real-delay test or connect walk is in progress. */
+    private val testing = AtomicBoolean(false)
+    val isTesting: Boolean get() = testing.get()
+
+    /**
+     * Cancel a running Shard test/connect without touching any other transport.
+     *
+     * Used when the user picks another method mid-test: the walk stops at its
+     * next checkpoint, the probe process is killed as the tester unwinds, and
+     * the other method's connect is left alone.
+     */
+    fun cancelTest(reason: String = "method switch") {
+        if (!testing.get()) return
+        stopRequestedDuringStart = true
+        ConnectionLog.record("$TAG Shard test cancelled ($reason)")
+    }
+
     @Synchronized
     fun start(
         context: Context,
         verboseLog: Boolean = false,
         port: Int = SOCKS_PORT,
         onProgress: ((Int, Int) -> Unit)? = null,
+        onDetail: ((String) -> Unit)? = null,
     ): Boolean {
-        // A stop may have latched while this start waited for the lock. That stop
-        // was aimed at the PREVIOUS session, not at this fresh connect — and
-        // startTunnel() has already verified the user asked to connect again.
-        // Clearing here (not returning false) is what makes Connect work right
-        // after a mid-Connecting Disconnect; returning false would poison every
-        // later connect with a stale latch.
+        testing.set(true)
+        try {
+            return startLocked(context, verboseLog, port, onProgress, onDetail)
+        } finally {
+            testing.set(false)
+        }
+    }
+
+    private fun startLocked(
+        context: Context,
+        verboseLog: Boolean = false,
+        port: Int = SOCKS_PORT,
+        onProgress: ((Int, Int) -> Unit)? = null,
+        onDetail: ((String) -> Unit)? = null,
+    ): Boolean {
+        // A stop may have latched while this start waited for the lock; it was
+        // aimed at the previous session, not this fresh connect.
         stopRequestedDuringStart = false
         lastError = ""
         listenPort = port
+        logCoreVersion(context)
 
-        // Direct sub — no Edge expansion, no PINNED (2026-10-15): use raw IP from each config as-is.
-        // Revert to edge-expanded: replace next line with ShardEdges.expand(context, ShardSubscription.nodes(context)).
-        // PINNED single-node for revert: vless://e6df2095-a73c-4043-8693-8d5a03686870@188.114.97.6:443?path=%2Fcart%2Fdocs%2Fwww%2Fproxyip%3D108.160.132.132%3Fed%23Telegram---PLANB_NET---PLANB_NET---PLANB_NET---PLANB_NET&security=tls&alpn=http%2F1.1&encryption=none&insecure=0&host=lucasjow.us.ci&fp=chrome&ech=cloudflare-ech.com%2Budp%3A%2F%2F1.1.1.1&type=ws&allowInsecure=0&sni=lucasjow.us.ci#%40DeltaKroneckerGithub%20%7C%2036a4be
+        // 1) Refresh the list before reading it. Short budget: if the network or
+        // the mirror does not answer, the stored list is what we work from and
+        // the log says so — a failed refresh never strands the connect.
+        val refresh = ShardSubscription.refreshForConnect(context)
+        if (refresh.ok) {
+            ConnectionLog.record(
+                "$TAG refresh ok — ${refresh.count} configs · ${refresh.rawLines} raw lines · ${refresh.source}"
+            )
+        } else {
+            ConnectionLog.record("$TAG refresh failed (${refresh.reason}) — using the stored list")
+        }
+
         val pool: List<ShardNode> = ShardSubscription.nodes(context)
         if (pool.isEmpty()) {
             lastError = "no nodes available"
-            ConnectionLog.record("$TAG pool empty — cache and seed both unusable")
+            ConnectionLog.record("$TAG pool empty — refresh failed and the stored list is unusable")
             return false
         }
-        ShardHealth.prune(context, pool)
-        run {
-            val rawLines = ShardSubscription.rawLineCount(context)
-            val parsed = ShardSubscription.cachedCount(context)
-            val cacheAge = ShardSubscription.lastCheckMillis(context).let { if (it <= 0L) "never" else "${(System.currentTimeMillis() - it) / 1000}s ago" }
-            val seedFallback = if (parsed == 0 && rawLines == 0) " — seed fallback" else ""
-            ConnectionLog.record("$TAG pool ${pool.size} nodes · raw $rawLines lines · parsed $parsed · cache $cacheAge$seedFallback, edges ${ShardEdges.edges(context).size} edges")
+        val counts = ShardSubscription.lastCounts(context)
+        ConnectionLog.record(
+            "$TAG pool: ${pool.size} configs read" +
+                (counts?.let { " (raw ${it.rawLines}, headers ${it.headers}, exact duplicates ${it.exactDuplicates}, invalid ${it.invalid})" } ?: "")
+        )
+        // A parameter the pinned core cannot carry is named once per node here,
+        // not dropped in silence.
+        pool.forEach { node ->
+            node.unsupported.forEach { note ->
+                ConnectionLog.record("$TAG ${LogRedactor.nodeTag(node.key)} unsupported: $note")
+            }
         }
 
-        // Ranked, then sliced: the race is over the nodes most likely to work, in
-        // the order most likely to be fast. Diversified so one endpoint's variants
-        // cannot occupy the whole slice — see [diversify].
-        val ranked = diversify(ShardHealth.rank(context, pool))
-        // Nothing in a slice answering is not a failed connect: on a bad day the
-        // known-good nodes may all be saturated while an untried one is fine, and
-        // since the pool is now edge-expanded there are several times more slices
-        // available than before. Bounded at [MAX_RACE_SLICES] so a genuinely dead
-        // network fails in a predictable time rather than grinding through
-        // everything — each slice costs up to RACE_BUDGET_MS.
-        if (ranked.isEmpty()) ConnectionLog.record("$TAG ranked pool empty before slicing — health may have pruned everything")
-        // Full sweep: every node gets a chance, then the fastest success wins.
-        // This is what the user expects when the sub holds 200+ nodes — not
-        // "12 tried, gave up", but a live progress line per slice and a final
-        // least-ping winner. Bounded by pool size, not by 3 slices, so a healthy
-        // node buried at index 180 is still found — it just takes longer.
-        ConnectionLog.record("$TAG extracted ${ShardSubscription.cachedCount(context)} configs from sub — total pool ${pool.size} paths after edge expand")
-        val allSuccess = mutableListOf<Pair<ShardNode, Int>>()
-        var tested = 0
-        var sliceIdx = 0
-        var slicedWinner: ShardNode? = null
-        var bestLatency = Int.MAX_VALUE
-        val totalSlices = (ranked.size + RACE_WIDTH - 1) / RACE_WIDTH
-        while (sliceIdx * RACE_WIDTH < ranked.size) {
-            if (stopRequestedDuringStart) {
-                lastError = "connect cancelled"
-                ConnectionLog.record("$TAG connect cancelled between race slices")
-                return false
-            }
-            val candidates = ranked.drop(sliceIdx * RACE_WIDTH).take(RACE_WIDTH)
-            if (candidates.isEmpty()) break
-            ConnectionLog.record("$TAG scanning slice ${sliceIdx + 1}/$totalSlices — ${tested + 1}..${tested + candidates.size} of ${ranked.size}")
-            val before = System.currentTimeMillis()
-            val sliceWinner = race(context, candidates)
-            val sliceElapsed = (System.currentTimeMillis() - before).toInt()
-            tested += candidates.size
-            try {
-                val _pct = ((tested * 100) / ranked.size.coerceAtLeast(1)).coerceIn(10, 95)
-                val _step = (_pct / 5) * 5
-                onProgress?.invoke(_step.coerceAtLeast(10), 100)
-            } catch (_: Exception) {}
-            if (sliceWinner != null) {
-                allSuccess.add(sliceWinner to sliceElapsed)
-                if (sliceElapsed < bestLatency) { bestLatency = sliceElapsed; slicedWinner = sliceWinner }
-                ConnectionLog.record("$TAG slice ${sliceIdx + 1}: found ${sliceWinner.key.take(12)} in ${sliceElapsed}ms — best so far ${bestLatency}ms; tested $tested/${ranked.size} (${allSuccess.size} ok, ${tested - allSuccess.size} dead)")
-            } else {
-                ConnectionLog.record("$TAG slice ${sliceIdx + 1}: no answer — tested $tested/${ranked.size} (${allSuccess.size} ok, ${tested - allSuccess.size} dead)")
-            }
-            sliceIdx++
-            // Early exit: once we have at least one success, keep scanning only if user wants exhaustive?
-            // For responsiveness, stop after 30s or 5 successes: the sub has many duplicates, first few successes already give least-ping among top tier.
-            if (allSuccess.size >= 5 && (tested >= 60 || bestLatency < 800)) break
-        }
-        if (allSuccess.isEmpty()) {
-            lastError = "no node answered after $tested tried"
-            ConnectionLog.record("$TAG sweep done — no node answered after $tested/${ranked.size} — tried ${tested} — best none")
-            return false
-        }
-        // Pick the fastest among all successes (least ping)
-        val winner = allSuccess.minByOrNull { it.second }!!.first
-        ConnectionLog.record("$TAG winner least-ping ${LogRedactor.nodeTag(winner.key)} in ${allSuccess.minOf { it.second }}ms among ${allSuccess.size} successes of $tested tested")
+        // 2) Real delay test of every config — no TCP-only shortcut.
+        val total = pool.size
+        var lastPct = -1
+        var fastestSoFar = ShardRealDelayTester.UNTESTED
+        var healthySoFar = 0
+        val results = ShardRealDelayTester.measureAll(
+            context,
+            pool,
+            concurrency = ShardRealDelayTester.CONCURRENCY,
+            cancelFlag = { stopRequestedDuringStart },
+            onProgress = { done, tot ->
+                val pct = 10 + (done * 55) / tot.coerceAtLeast(1)
+                if (pct != lastPct) {
+                    lastPct = pct
+                    try { onProgress?.invoke(pct, 100) } catch (_: Exception) {}
+                }
+                val fastest = if (fastestSoFar >= 0) "${fastestSoFar} ms" else "—"
+                try {
+                    onDetail?.invoke(
+                        Strings.tf("تست %s از %s کانفیگ… سالم %s · سریعترین %s", done, tot, healthySoFar, fastest)
+                    )
+                } catch (_: Exception) {}
+            },
+            onResult = { r ->
+                if (r.ok) {
+                    healthySoFar++
+                    if (fastestSoFar < 0 || r.delayMs < fastestSoFar) fastestSoFar = r.delayMs
+                    ConnectionLog.record("$TAG test ${LogRedactor.nodeTag(r.node.key)}: ${r.delayMs} ms")
+                } else {
+                    ConnectionLog.record("$TAG test ${LogRedactor.nodeTag(r.node.key)}: unhealthy — ${r.reason}")
+                }
+            },
+        )
         if (stopRequestedDuringStart) {
             lastError = "connect cancelled"
+            ConnectionLog.record("$TAG connect cancelled during the delay test")
             return false
         }
 
-        // Wildcard only when the user asked for LAN sharing. The port is fixed
-        // either way: unlike the Rust core and Psiphon, SHARD's listener is also
-        // what tun2socks dials, so it cannot move to a user-chosen port.
+        // 3) Healthy configs, fastest first; a tie keeps the list order so the
+        // pick does not change between two connects with the same numbers.
+        val ordered = results.withIndex()
+            .filter { it.value.ok }
+            .sortedWith(compareBy({ it.value.delayMs }, { it.index }))
+            .map { it.value }
+        ConnectionLog.record(
+            "$TAG test done: ${ordered.size}/$total healthy" +
+                (ordered.firstOrNull()?.let { " · fastest ${it.delayMs} ms ${LogRedactor.nodeTag(it.node.key)}" } ?: "")
+        )
+        if (ordered.isEmpty()) {
+            lastError = "no healthy config in the list"
+            ConnectionLog.record("$TAG no healthy config among $total — nothing to connect")
+            return false
+        }
+
+        healthyQueue = ordered.map { it.node }
+        healthyDelays = ordered.map { it.delayMs }
+        queueIndex = 0
+        try { onProgress?.invoke(70, 100) } catch (_: Exception) {}
+        return connectFromQueue(context, verboseLog, port, onDetail)
+    }
+
+    /**
+     * Walk [healthyQueue] from [queueIndex]: connect to the fastest still-untried
+     * healthy config, and when it fails fall to the next one without re-testing
+     * anything. Only a cancel or a spent queue ends the walk.
+     */
+    private fun connectFromQueue(
+        context: Context,
+        verboseLog: Boolean,
+        port: Int,
+        onDetail: ((String) -> Unit)? = null,
+    ): Boolean {
+        while (queueIndex < healthyQueue.size) {
+            if (stopRequestedDuringStart) {
+                lastError = "connect cancelled"
+                ConnectionLog.record("$TAG connect cancelled between healthy configs")
+                return false
+            }
+            val node = healthyQueue[queueIndex]
+            val measured = healthyDelays.getOrElse(queueIndex) { -1L }
+            try {
+                onDetail?.invoke(
+                    Strings.tf("اتصال به کانفیگ سالم %s از %s…", queueIndex + 1, healthyQueue.size)
+                )
+            } catch (_: Exception) {}
+            ConnectionLog.record(
+                "$TAG connecting to ${LogRedactor.nodeTag(node.key)} (${queueIndex + 1}/${healthyQueue.size}, measured ${measured} ms)"
+            )
+            if (connectOne(context, node, verboseLog, port)) {
+                ConnectionLog.record("$TAG up on $port via ${LogRedactor.nodeTag(node.key)}")
+                return true
+            }
+            ConnectionLog.record(
+                "$TAG ${LogRedactor.nodeTag(node.key)} could not connect (${lastError.ifBlank { "unknown" }}) — next healthy config"
+            )
+            queueIndex++
+        }
+        lastError = "no healthy config could be connected"
+        ConnectionLog.record("$TAG every healthy config failed (${healthyQueue.size} tried)")
+        return false
+    }
+
+    /**
+     * Bring the tunnel up on one node: Smart Split when it is on and works,
+     * otherwise the node-only config. Leaves the process running and
+     * [running]/[activeNode] set only on success.
+     */
+    private fun connectOne(
+        context: Context,
+        node: ShardNode,
+        verboseLog: Boolean,
+        port: Int,
+    ): Boolean {
         val listenHost = if (CoreConfig.lanSharingEnabled(context)) "0.0.0.0" else "127.0.0.1"
         val logLevel = if (verboseLog) "info" else "warning"
 
-        // Smart Split, when the user has it on: bring the tunnel up with a fragment
-        // profile and keep the first one that carries a blocked SNI. Returns true
-        // when the tunnel is up and split; false means fall through to node-only.
-        if (startSmartSplit(context, winner, listenHost, port, logLevel)) return true
-
-        val config = ShardConfigs.tunnelConfig(
-            context,
-            winner,
-            listenHost,
-            port,
-            logLevel,
-        )
-        val configFile = ShardConfigs.writeConfig(context, "tunnel.json", config)
-        // Last checkpoint before committing the winner: stop() may have killed the
-        // probe process moments ago, and launching the live tunnel into a cancelled
-        // session would just leave another process for the next stop to clean up.
+        if (startSmartSplit(context, node, listenHost, port, logLevel)) {
+            running.set(true)
+            activeNode = node
+            return true
+        }
         if (stopRequestedDuringStart) {
             lastError = "connect cancelled"
-            ConnectionLog.record("$TAG connect cancelled before tunnel launch")
             return false
         }
-        if (!launch(context, configFile, TAG)) return false
 
-        // Wait for the listener rather than assume it. Reporting CONNECTED before
-        // the port accepts would let tun2socks start into a closed port, which the
-        // user experiences as a tunnel that connects and passes nothing.
+        val config = ShardConfigs.tunnelConfig(context, node, listenHost, port, logLevel)
+        val configFile = ShardConfigs.writeConfig(context, "tunnel.json", config)
+        if (stopRequestedDuringStart) {
+            lastError = "connect cancelled"
+            return false
+        }
+        if (!launch(context, configFile, TAG)) {
+            lastError = "xray could not be started"
+            return false
+        }
         if (awaitListener(port)) {
             running.set(true)
-            activeNode = winner
-            ConnectionLog.record("$TAG up on $port via ${LogRedactor.nodeTag(winner.key)}")
+            activeNode = node
             logLanSharing(context, listenHost, port)
             return true
         }
         lastError = "tunnel listener never came up"
         ConnectionLog.record("$TAG tunnel port $port never opened")
-        stop()
+        killProcess()
         return false
     }
 
@@ -582,7 +669,7 @@ object ShardManager {
             val splitFile = ShardConfigs.writeConfig(context, "tunnel.json", splitConfig)
             if (!launch(context, splitFile, TAG)) continue
             if (!awaitListener(port)) {
-                stop()
+                killProcess()
                 continue
             }
             // The measurement: a real fragmented TLS handshake to a host the censor
@@ -599,7 +686,7 @@ object ShardManager {
                 return true
             }
             ConnectionLog.record("$TAG Smart Split: ${profile.attempt} did not carry a blocked site")
-            stop()
+            killProcess()
         }
         // No profile worked: remembered, so the next connect on this network
         // does not pay every probe budget again.
@@ -634,62 +721,6 @@ object ShardManager {
     }
 
     /**
-     * Reorder a ranked pool so consecutive entries are different endpoints.
-     *
-     * Necessary because [ShardEdges] turns one endpoint into several entries that
-     * share a credential and differ only by edge IP. Their health scores are
-     * naturally similar, so a plain ranking clusters them — and a 12-wide race
-     * would then spend all twelve slots on two or three endpoints. If those
-     * endpoints are dead (a revoked UUID, a deleted worker), every slot is wasted
-     * and the connect fails with a pool that had dozens of live alternatives.
-     *
-     * Round-robins by endpoint identity instead: the best variant of endpoint A,
-     * then of B, then of C, and only after every endpoint has had a turn does the
-     * second variant of A appear. Relative order within an endpoint is preserved,
-     * so the health memory still decides which edge is tried first for it.
-     */
-    private fun diversify(ranked: List<ShardNode>): List<ShardNode> {
-        // Identity excludes the address deliberately — that is what varies between
-        // variants of the same endpoint. Port is included because 443 and 8080 on
-        // one host are genuinely different paths through the CDN.
-        val groups = LinkedHashMap<String, MutableList<ShardNode>>()
-        ranked.forEach { node ->
-            val identity = "${node.protocol}|${node.credential}|${node.host}|${node.path}|${node.port}"
-            groups.getOrPut(identity) { mutableListOf() }.add(node)
-        }
-        // Fast variants first within each endpoint: fm (fragmented) handshakes cost
-        // ~1 s extra (110 one-byte fragments x 1 ms delay) and the probe budget is
-        // only 5 s, so putting all fm variants in the first three slices would fill
-        // the entire race with the slowest path. PattNG does not fragment before the
-        // handshake completes, which is why the same subscription succeeded there
-        // while every slice here timed out with `read timeout after 5000ms`.
-        // For Iran, fm (fragment) bypasses the SNI filter locally without any DNS lookup; ECH variants need a
-        // 5 s UDP DNS query to 1.1.1.1:53 over the carrier link, which is blocked on many ISPs (i/o timeout ->
-        // malformed ECHConfigList -> handshake fail). So fm must be tried first; ech/bare are the fallback slice.
-        groups.values.forEach { variants ->
-            variants.sortWith(compareBy(
-                { if (it.finalMask.isNotEmpty()) 0 else 1 },
-                { if (it.echConfigList.isNotEmpty()) 0 else 1 },
-            ))
-        }
-        val out = ArrayList<ShardNode>(ranked.size)
-        var round = 0
-        while (out.size < ranked.size) {
-            var addedThisRound = false
-            groups.values.forEach { variants ->
-                variants.getOrNull(round)?.let {
-                    out.add(it)
-                    addedThisRound = true
-                }
-            }
-            // Guards against an infinite loop if the accounting is ever wrong.
-            if (!addedThisRound) break
-            round++
-        }
-        return out
-    }
-
-    /**
      * Switch to another node without tearing the VPN down.
      *
      * Called by the service's watchdog when the current node stops answering. The
@@ -707,10 +738,25 @@ object ShardManager {
         val port = listenPort
         previous?.let { ShardHealth.recordFailure(context, it) }
         ConnectionLog.record("$TAG rotating away from ${previous?.let { LogRedactor.nodeTag(it.key) } ?: "unknown"}")
-        // start() re-ranks, and the failure just recorded pushes the dead node
-        // down, so the same node is not chosen again immediately. The port is
-        // carried over explicitly: it must not silently revert to the default
-        // under a proxy-mode session whose clients are pointed at another one.
+        // The node that just failed is the current queue entry; the next healthy
+        // config from the same measurement is tried without testing the whole
+        // list again. Only when the queue is spent does a fresh start() run.
+        if (healthyQueue.isNotEmpty() && queueIndex + 1 < healthyQueue.size) {
+            queueIndex++
+            val next = healthyQueue[queueIndex]
+            ConnectionLog.record(
+                "$TAG rotating to next healthy config ${LogRedactor.nodeTag(next.key)} (${queueIndex + 1}/${healthyQueue.size}, measured ${healthyDelays.getOrElse(queueIndex) { -1L }} ms)"
+            )
+            stopRequestedDuringStart = false
+            killProcess()
+            if (connectOne(context, next, verboseLog, port)) {
+                ConnectionLog.record("$TAG up on $port via ${LogRedactor.nodeTag(next.key)}")
+                return true
+            }
+            ConnectionLog.record("$TAG ${LogRedactor.nodeTag(next.key)} could not connect (${lastError.ifBlank { "unknown" }})")
+            return connectFromQueue(context, verboseLog, port)
+        }
+        ConnectionLog.record("$TAG healthy list spent — testing afresh")
         return start(context, verboseLog, port)
     }
 
@@ -723,145 +769,4 @@ object ShardManager {
      */
     fun isHealthy(): Boolean = isRunning && ShardProbe.check(listenPort, PROBE_TIMEOUT_MS)
 
-    /**
-     * Race [candidates] and return the first node that carries a real request.
-     *
-     * This is the Hiddify-style behaviour the user asked for: it does not wait for
-     * every node to report a delay, it takes the first success and abandons the
-     * rest. Measured on the live pool — a winner in 760–864 ms across three runs,
-     * against 82 s to probe all 28 nodes sequentially.
-     *
-     * One xray process binds every candidate's inbound at once, one routing
-     * rule per inbound, on a contiguous port block ([PROBE_BASE_PORT]) — so a
-     * slice costs one process, not one per node.
-     *
-     * The probe is a real HTTP request through the node's own SOCKS inbound, not
-     * a TCP ping. TCP ping was measured to be useless here: every node in the
-     * pool resolves to the same Cloudflare edge, so `connect()` always succeeds
-     * and tells us nothing about whether the node's worker and UUID still work.
-     *
-     * @return the winner, or null if nothing answered inside the budget.
-     */
-    private fun race(context: Context, candidates: List<ShardNode>): ShardNode? {
-        // Defence in depth. Nothing can build an anytls node today — the
-        // importer refuses the scheme and the seed holds none — so this filter
-        // normally drops nothing. It is here so that a future seed or parser
-        // change cannot feed one to the xray config, which would render it as a
-        // VLESS outbound that can never work. One node is dropped; the race is
-        // not abandoned and nothing is thrown.
-        val raceable = candidates.filter { node ->
-            val supported = node.protocol != "anytls"
-            if (!supported) {
-                ConnectionLog.record("$TAG dropping unsupported anytls node ${LogRedactor.nodeTag(node.key)}")
-            }
-            supported
-        }
-        if (raceable.isEmpty()) return null
-
-        // One contiguous port space, matching probeConfig's own numbering.
-        val portOf = HashMap<ShardNode, Int>(raceable.size * 2)
-        raceable.forEachIndexed { index, node -> portOf[node] = PROBE_BASE_PORT + index }
-
-        val probeLaunched = run {
-            val config = ShardConfigs.probeConfig(context, raceable, PROBE_BASE_PORT)
-            val configFile = ShardConfigs.writeConfig(context, "probe.json", config)
-            launch(context, configFile, "$TAG/probe")
-        }
-
-        if (!probeLaunched) {
-            lastError = "no probe process could start"
-            return null
-        }
-
-        try {
-            // The listeners bind a moment after exec. Waiting for the FIRST port
-            // keeps a fast device fast.
-            if (!awaitPortUp(PROBE_BASE_PORT)) {
-                lastError = "probe listener never came up"
-                ConnectionLog.record("$TAG probe listeners did not bind")
-                return null
-            }
-            ConnectionLog.record("$TAG racing ${raceable.size} nodes — budget ${RACE_BUDGET_MS}ms, per-node ${PROBE_TIMEOUT_MS}ms")
-
-            val winner = java.util.concurrent.atomic.AtomicReference<ShardNode?>(null)
-            val winnerLatency = java.util.concurrent.atomic.AtomicInteger(0)
-            val latch = java.util.concurrent.CountDownLatch(1)
-            val failureSamples = java.util.Collections.synchronizedList(mutableListOf<String>())
-            val pool = java.util.concurrent.Executors.newFixedThreadPool(
-                raceable.size.coerceAtMost(RACE_WIDTH)
-            )
-
-            raceable.forEach { node ->
-                pool.execute {
-                    // Once someone has won, the remaining probes are pointless
-                    // work on a metered link — stop rather than finish politely.
-                    if (winner.get() != null) return@execute
-                    // A stop during the race abandons every probe immediately;
-                    // ShardProbe.check blocks up to PROBE_TIMEOUT_MS and the
-                    // user is already waiting on this connect being over.
-                    if (stopRequestedDuringStart) return@execute
-                    val started = System.currentTimeMillis()
-                    val (ok, reason) = ShardProbe.checkDetailed(portOf.getValue(node), PROBE_TIMEOUT_MS)
-                    val elapsed = (System.currentTimeMillis() - started).toInt()
-                    if (ok) {
-                        ShardHealth.recordSuccess(context, node, elapsed)
-                        // compareAndSet, so the genuinely first success wins even
-                        // when two finish in the same millisecond.
-                        if (winner.compareAndSet(null, node)) {
-                            winnerLatency.set(elapsed)
-                            latch.countDown()
-                        }
-                    } else {
-                        ShardHealth.recordFailure(context, node)
-                        // Keep a sample of why probes failed — throttled to 3 so the
-                        // log stays useful without flooding. These names contain no
-                        // addresses/ports (rewritten by the redactor) and no publisher
-                        // strings; they are stage labels like "socks reply 0x05".
-                        if (failureSamples.size < 3) {
-                            synchronized(failureSamples) {
-                                if (failureSamples.size < 3) failureSamples.add(reason)
-                            }
-                        }
-                    }
-                }
-            }
-
-            latch.await(RACE_BUDGET_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
-            pool.shutdownNow()
-
-            val chosen = winner.get()
-            if (chosen == null) {
-                lastError = "no node answered"
-                val sample = synchronized(failureSamples) { failureSamples.toList() }
-                val hint = if (sample.isNotEmpty()) " — e.g. ${sample.joinToString("; ")}" else ""
-                ConnectionLog.record("$TAG race found nothing in ${RACE_BUDGET_MS}ms — tried ${raceable.size} nodes$hint")
-            } else {
-                ConnectionLog.record("$TAG winner ${LogRedactor.nodeTag(chosen.key)} in ${winnerLatency.get()}ms")
-            }
-            return chosen
-        } catch (e: Exception) {
-            lastError = "race failed: ${e.message}"
-            ConnectionLog.record("$TAG race error: ${e.message}")
-            return null
-        } finally {
-            // The probe processes must die before the tunnel process starts: they
-            // would otherwise fight over nothing, but it is 45 idle outbounds worth
-            // of memory for no reason. killProcess() and NOT stop(): stop() latches
-            // stopRequestedDuringStart, and this finally runs on every normal,
-            // successful slice too — latching here would cancel the connect that
-            // was about to launch its winner.
-            killProcess()
-        }
-    }
-
-    /** Wait up to 4 s for [port] to accept a connection. */
-    private fun awaitPortUp(port: Int): Boolean {
-        val deadline = System.currentTimeMillis() + 4000
-        while (System.currentTimeMillis() < deadline) {
-            if (stopRequestedDuringStart) return false
-            if (portAccepts(port, 300)) return true
-            Thread.sleep(100)
-        }
-        return false
-    }
 }

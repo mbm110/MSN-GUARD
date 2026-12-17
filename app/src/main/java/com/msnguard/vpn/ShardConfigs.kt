@@ -116,6 +116,21 @@ data class ShardNode(
     val method: String = "",
     /** vmess `aid`. 0 for every other protocol. */
     val alterId: Int = 0,
+    /**
+     * The profile this node was parsed from, verbatim.
+     *
+     * Kept so rendering the outbound never goes through a lossy field-by-field
+     * copy: every parameter the link carried (dialMode, tut, curvePreferences,
+     * kcp mtu/tti, targetStrategy, …) is still there when [toShardProfile] runs.
+     * Never null for a parsed node.
+     */
+    val source: com.msnguard.vpn.shard.ShardProfile? = null,
+    /**
+     * Parameters this link asked for that the pinned core cannot carry, in
+     * words (see ShardOutboundBuilder.notes). Logged once per node when the
+     * pool is built — a dropped parameter is never silent.
+     */
+    val unsupported: List<String> = emptyList(),
 ) {
     /**
      * Stable identity, used as the health-memory key and for dedupe.
@@ -256,18 +271,30 @@ object ShardConfigs {
      * subscription is a third-party file; one bad entry must not cost the user
      * every other node in it.
      */
-    fun parse(body: String): List<ShardNode> {
-        val profiles = com.msnguard.vpn.shard.ShardImport.parseBatch(body)
-        val seen = LinkedHashSet<String>()
+    fun parse(body: String): List<ShardNode> = parseCounted(body).first
+
+    /**
+     * Parse and report what the body actually held.
+     *
+     * Every line that is a config stays: two links that differ in one fragment
+     * mask, cipher-suite list or path are different nodes, and the old key-based
+     * dedupe threw one of them away. Only a line that is byte-for-byte identical
+     * to an earlier one is dropped (see ShardImport), which is what the publisher
+     * means by a duplicate. [ShardImport.Counts] lets the caller log raw lines
+     * against what was read, so the two numbers can be checked to add up.
+     */
+    fun parseCounted(body: String): Pair<List<ShardNode>, com.msnguard.vpn.shard.ShardImport.Counts> {
+        val batch = com.msnguard.vpn.shard.ShardImport.parseBatchCounted(body)
         val out = mutableListOf<ShardNode>()
-        for (pr in profiles) {
+        for (pr in batch.profiles) {
             val node = pr.toShardNode()
-            // keep original dedupe + drop ipv6 bracket + port check via ShardNode key
+            // An IPv6 literal in brackets or a port outside the range cannot be
+            // dialled by the core in this shape; counted by ShardImport as read.
             if (node.address.contains("[") || node.address.contains("]")) continue
             if (node.port !in 1..65535) continue
-            if (seen.add(node.key)) out.add(node)
+            out.add(node.copy(unsupported = com.msnguard.vpn.shard.ShardOutboundBuilder.notes(pr)))
         }
-        return out
+        return out to batch.counts
     }
 
     private fun parseOne(line: String): ShardNode? = try {
@@ -321,11 +348,11 @@ object ShardConfigs {
             echConfigList = com.msnguard.vpn.EchEndpointRoster.substitutePair(context, echConfigList).takeIf { it.isNotBlank() }
         }
         val out = com.msnguard.vpn.shard.ShardOutboundBuilder.outbound(profile, tag)
-        // Apply mux only when requested and protocol is vless (same gate as before)
+        // Multiplex lives in settings in the pinned core: the outbound-level
+        // "mux" object is ignored with a warning, so it is written where the
+        // core reads it (VLESS/VMess only — see [muxFor]).
         if (mux) {
-            muxFor(node)?.let { out.put("mux", it) }
-        } else {
-            // Ensure no mux when race (probe) — builder has no mux by itself
+            muxFor(node)?.let { out.getJSONObject("settings").put("multiplex", it) }
         }
         // Preserve xhttp alpn h2 default when empty (builder already does tls, but old code added h2 for xhttp none)
         // ShardOutboundBuilder handles tls alpn via profile, but keeps xhttp none -> builder adds finalMask only;
@@ -400,29 +427,12 @@ object ShardConfigs {
      * a tunnel that cannot resolve names.
      */
     private fun muxFor(node: ShardNode): JSONObject? {
-        if (node.protocol != "vless") return null
-        return JSONObject().apply {
-            put("enabled", true)
-            // 8 streams per connection: enough that a page's flows share one
-            // handshake, low enough that one stalled stream cannot hold the
-            // whole page. Above this xray opens a second connection anyway.
-            put("concurrency", MUX_CONCURRENCY)
-            put("xudpConcurrency", XUDP_CONCURRENCY)
-            // Not optional, and the default is actively harmful here. Read from
-            // the pinned fork: an empty value becomes "reject"
-            // (infra/conf/xray.go MuxConfig.Build), and then every UDP flow to
-            // port 443 that reaches a mux-enabled outbound is killed inside the
-            // mux layer — `XUDP rejected UDP/443 traffic`,
-            // app/proxyman/outbound/handler.go. On this transport that is not a
-            // niche case: without Smart Split every packet goes through the node,
-            // so all QUIC would be silently dropped and the apps using it would
-            // stall until they gave up and fell back to TCP.
-            //
-            // "skip" sends those flows down the plain (non-multiplexed) node path
-            // instead of dropping them. "allow" would push them through XUDP,
-            // which is the weaker path — see the xudpConcurrency note above.
-            put("xudpProxyUDP443", "skip")
-        }
+        if (node.protocol != "vless" && node.protocol != "vmess") return null
+        return com.msnguard.vpn.shard.ShardOutboundBuilder.multiplex(
+            maxInnerConns = MUX_CONCURRENCY,
+            xudpMaxInnerConns = XUDP_CONCURRENCY,
+            xudpProxyUDP443 = "skip",
+        )
     }
 
     /**
@@ -439,7 +449,26 @@ object ShardConfigs {
      * carrier link and being counted as a success. Free-Configs' own health check
      * does the same thing, and for the same reason.
      */
-    fun probeConfig(context: Context, nodes: List<ShardNode>, basePort: Int): String {
+    fun probeConfig(context: Context, nodes: List<ShardNode>, basePort: Int): String =
+        probeBatch(context, nodes, basePort).config
+
+    /**
+     * The probe config plus what could not be built for each node.
+     *
+     * A node whose outbound cannot be represented in the pinned core's shape is
+     * left out (its inbound is not created, and [ProbeBatch.buildErrors] says
+     * why) instead of breaking the whole config: one bad line in a subscription
+     * must not cost the test of every other node.
+     */
+    class ProbeBatch(
+        val config: String,
+        /** Loopback port per input index, or -1 when the node was left out. */
+        val ports: IntArray,
+        /** Reason per input index for nodes left out of the config. */
+        val buildErrors: Map<Int, String>,
+    )
+
+    fun probeBatch(context: Context, nodes: List<ShardNode>, basePort: Int): ProbeBatch {
         val inbounds = JSONArray()
         val outbounds = JSONArray().put(
             JSONObject().apply {
@@ -448,8 +477,18 @@ object ShardConfigs {
             }
         )
         val rules = JSONArray()
+        val ports = IntArray(nodes.size) { -1 }
+        val buildErrors = HashMap<Int, String>()
         nodes.forEachIndexed { index, node ->
             val tag = "out-$index"
+            val outboundJson = try {
+                outbound(context, node, tag, mux = false)
+            } catch (e: Exception) {
+                buildErrors[index] = e.message ?: e.javaClass.simpleName
+                null
+            }
+            if (outboundJson == null) return@forEachIndexed
+            ports[index] = basePort + index
             inbounds.put(
                 JSONObject().apply {
                     put("tag", "in-$index")
@@ -467,10 +506,10 @@ object ShardConfigs {
                     )
                 }
             )
-            // No mux during the race: the probe is a single short flow, so a
-            // multiplexed connection would add its own setup for no benefit, and
-            // the number being measured must be the node's own latency.
-            outbounds.put(outbound(context, node, tag, mux = false))
+            // No mux during the probe: it is a short request, so a multiplexed
+            // connection would add setup for no benefit, and the number being
+            // measured must be the node's own latency.
+            outbounds.put(outboundJson)
             rules.put(
                 JSONObject().apply {
                     put("type", "field")
@@ -479,11 +518,11 @@ object ShardConfigs {
                 }
             )
         }
-        return JSONObject().apply {
-            // "warning" during the race: a few dozen extra lines bought by real
-            // failure causes (TLS alert, ECH fallback, transport write). Kept low
-            // enough not to drown the ConnectionLog.
-            // "none" would hide the very lines that explain why every nd timed out.
+        val config = JSONObject().apply {
+            // "warning": a few dozen extra lines bought by real failure causes
+            // (TLS alert, ECH fallback, transport write). Kept low enough not to
+            // drown the ConnectionLog; "none" would hide the lines that explain
+            // why every node timed out.
             put("log", JSONObject().apply {
                 put("loglevel", "warning")
                 put("access", "none")
@@ -492,6 +531,7 @@ object ShardConfigs {
             put("outbounds", outbounds)
             put("routing", JSONObject().put("rules", rules))
         }.toString()
+        return ProbeBatch(config, ports, buildErrors)
     }
 
     /**

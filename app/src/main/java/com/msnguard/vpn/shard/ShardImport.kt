@@ -1,31 +1,62 @@
 package com.msnguard.vpn.shard
 
-/** Batch import — mirrors AngConfigManager.parseBatchConfig order exactly. */
+/** Batch import — mirrors the reference's parseBatchConfig order and counting. */
 internal object ShardImport {
 
-    fun parseBatch(body: String?): List<ShardProfile> {
-        if (body.isNullOrEmpty()) return emptyList()
-        // Try decoded then raw — exactly like importBatchConfig
-        var list = tryParse(ShardUtils.decode(body))
-        if (list.isNotEmpty()) return list
-        list = tryParse(body)
-        return list
+    /** What one subscription body actually contained, line by line. */
+    data class Counts(
+        val rawLines: Int,
+        val headers: Int,
+        val exactDuplicates: Int,
+        val invalid: Int,
+        val parsed: Int,
+    )
+
+    data class Batch(val profiles: List<ShardProfile>, val counts: Counts)
+
+    fun parseBatch(body: String?): List<ShardProfile> = parseBatchCounted(body).profiles
+
+    /**
+     * Decodes (base64 when the body is encoded), then reads every line once.
+     *
+     * Only a line that is byte-for-byte identical to an earlier one is dropped;
+     * two links that merely look alike (same server, different fragment mask or
+     * cipher suites) both stay. Comment lines (`#…`), blank lines and the
+     * `name: value` subscription headers are counted as headers, not configs;
+     * anything with a scheme that failed to parse is counted as invalid.
+     */
+    fun parseBatchCounted(body: String?): Batch {
+        if (body.isNullOrEmpty()) return Batch(emptyList(), Counts(0, 0, 0, 0, 0))
+        val decoded = ShardUtils.decode(body)
+        val first = if (decoded.isNotEmpty()) tryParse(decoded) else null
+        if (first != null && first.first.isNotEmpty()) return Batch(first.first, first.second)
+        val raw = tryParse(body)
+        return Batch(raw.first, raw.second)
     }
 
-    private fun tryParse(text: String?): List<ShardProfile> {
-        if (text.isNullOrEmpty()) return emptyList()
+    private fun tryParse(text: String?): Pair<List<ShardProfile>, Counts>? {
+        if (text.isNullOrEmpty()) return null
         val profiles = mutableListOf<ShardProfile>()
-        val distinctReversed = text.lines().distinct().reversed()
-        for (raw in distinctReversed) {
+        val seen = HashSet<String>()
+        var headers = 0
+        var dups = 0
+        var invalid = 0
+        val lines = text.lines()
+        for (raw in lines) {
             val line = raw.trim()
-            if (line.isEmpty() || line.startsWith("#")) continue
-            // Skip vmess json lines — not in SHARD pool
-            if (line.startsWith("vmess://", ignoreCase = true)) continue // vmess not in SHARD pool
-            val p = parseOne(line) ?: continue
+            if (line.isEmpty() || line.startsWith("#")) { headers++; continue }
+            // Subscription metadata lines ("STATUS=…", "remarks:…") carry no
+            // scheme; they are headers even when they are not comments.
+            if (!line.contains("://")) { headers++; continue }
+            if (!seen.add(line)) { dups++; continue }
+            // vmess json lines are not part of the SHARD pool
+            if (line.startsWith("vmess://", ignoreCase = true)) { invalid++; continue }
+            val p = parseOne(line)
+            if (p == null) { invalid++; continue }
             TlsSettingsCheck.fixImportedAlpn(p)
             profiles.add(p)
         }
-        return profiles
+        return profiles to Counts(lines.size, headers, dups, invalid, profiles.size)
     }
 
     fun parseOne(line: String): ShardProfile? = try {

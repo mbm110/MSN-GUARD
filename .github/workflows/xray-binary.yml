@@ -199,8 +199,30 @@ jobs:
           echo "$OUTPUT"
           grep -q "Configuration OK" <<< "$OUTPUT" \
             || { echo "ERROR: no 'Configuration OK'"; exit 1; }
-          echo "OK: both node shapes parse — tls+finalmask+cipherSuites+unsafe,"
-          echo "    and the security=none port-8080 form"
+          echo "OK: every emitted shape parses — tls+finalmask+cipherSuites+unsafe,"
+          echo "    the flat settings form, xhttp, and the smart-split direct mask"
+
+      # Gate the core's identity, not just that it builds: the APK ships this
+      # file, so a successful run of an old tree has to fail here.
+      - name: Core version and shape gates
+        run: |
+          set -euo pipefail
+          echo "== core version =="
+          /tmp/xray-host version || true
+          BIN=out/arm64-v8a/libxray.so
+          echo "== build info =="
+          strings -n 6 "$BIN" | grep -E 'vcs\.revision=|vcs\.time=' | sort -u || true
+          # Flat settings: the nested envelope must be rejected, and the new
+          # per-outbound multiplex / sockopt keys must exist.
+          for s in 'VLESS outbound \"settings.vnext\"' 'maxInnerConns' 'xudpMaxInnerConns' 'xudpProxyUDP443' 'dialMode' 'tcpUserTimeout' 'sockopt.fallback'; do
+            if ! strings -n 6 "$BIN" | grep -qF -- "$s"; then
+              echo "ERROR: $s missing from the built core"; exit 1
+            fi
+            echo "  found: $s"
+          done
+          strings -n 6 "$BIN" | grep -qF 'finalmask' || { echo "ERROR: finalmask missing"; exit 1; }
+          strings -n 6 "$BIN" | grep -qF 'curvePreferences' || { echo "ERROR: curvePreferences missing"; exit 1; }
+          echo "OK: flat-settings core with finalmask, multiplex and sockopt"
 
       - name: Upload libxray.so
         uses: actions/upload-artifact@v4

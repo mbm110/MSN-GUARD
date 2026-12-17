@@ -17,6 +17,10 @@ data class ShardProfile(
     var host: String? = null,
     var path: String? = null,
     var seed: String? = null,
+    var kcpMtu: Int? = null,
+    var kcpTti: Int? = null,
+    var quicSecurity: String? = null,
+    var quicKey: String? = null,
     var mode: String? = null,
     var serviceName: String? = null,
     var authority: String? = null,
@@ -24,11 +28,15 @@ data class ShardProfile(
     var xhttpExtra: String? = null,
     var finalMask: String? = null,
     var dialMode: String? = null,
+    var tcpUserTimeout: Int? = null,
+    var targetStrategy: String? = null,
     var security: String? = null,
     var sni: String? = null,
     var alpn: String? = null,
     var fingerPrint: String? = null,
     var cipherSuites: String? = null,
+    var curvePreferences: String? = null,
+    var enableSessionResumption: Boolean? = null,
     var insecure: Boolean? = null,
     var echConfigList: String? = null,
     var echOutbound: String? = null,
@@ -68,6 +76,7 @@ object ShardNetwork {
     const val GRPC = "grpc"
     const val HYSTERIA = "hysteria"
     const val H2 = "h2"
+    const val KCP = "kcp"
     fun fromString(t: String?): String = when (t?.lowercase(Locale.US)) {
         "ws" -> WS
         "httpupgrade" -> HTTP_UPGRADE
@@ -75,6 +84,7 @@ object ShardNetwork {
         "grpc" -> GRPC
         "h2", "http2" -> H2
         "hysteria" -> HYSTERIA
+        "kcp", "mkcp" -> KCP
         "tcp" -> TCP
         else -> t?.lowercase(Locale.US) ?: TCP
     }

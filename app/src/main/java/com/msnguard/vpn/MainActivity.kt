@@ -16093,6 +16093,9 @@ class MainActivity : Activity() {
 
     private fun updateConnectionMode(protocol: Protocol) {
         if (selectedProtocol == protocol) return
+        // Picking another method while a Shard delay test is running stops that
+        // test here and leaves the new method's connect alone.
+        if (protocol != Protocol.SHARD) ShardManager.cancelTest("method switched")
         selectedProtocol = protocol
         // Remember the last MAIN pick separately from the active transport. The
         // DNS page writes MASTERDNS here when a card is tapped, so this key is the

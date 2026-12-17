@@ -33,9 +33,20 @@ internal fun ShardProfile.toShardNode(): ShardNode = ShardNode(
     label = remarks,
     method = method.orEmpty(),
     alterId = alterId ?: 0,
+    source = this,
 )
 
 internal fun ShardNode.toShardProfile(): ShardProfile {
+    // A parsed node carries its exact profile; only the fields the pool itself
+    // changes (which edge address it dials, the label) are laid on top, so no
+    // parameter the subscription carried can be lost on the way to the outbound.
+    source?.let { src ->
+        return src.copy(
+            server = address,
+            serverPort = port.toString(),
+            remarks = label,
+        )
+    }
     val ct = when (protocol) {
         "vless" -> ShardType.VLESS; "trojan" -> ShardType.TROJAN; "shadowsocks" -> ShardType.SHADOWSOCKS
         "socks" -> ShardType.SOCKS; "hysteria2","hysteria" -> ShardType.HYSTERIA2

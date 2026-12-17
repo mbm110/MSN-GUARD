@@ -18,6 +18,10 @@ internal open class ShardFmtBase {
         config.host = qp["host"]
         config.path = qp["path"]
         config.seed = qp["seed"]
+        config.kcpMtu = qp["mtu"]?.toIntOrNull()
+        config.kcpTti = qp["tti"]?.toIntOrNull()
+        config.quicSecurity = qp["quicSecurity"]
+        config.quicKey = qp["key"]
         config.mode = qp["mode"]
         config.serviceName = qp["serviceName"]
         config.authority = qp["authority"]
@@ -25,6 +29,8 @@ internal open class ShardFmtBase {
         config.xhttpExtra = qp["extra"]
         config.finalMask = qp["fm"]
         config.dialMode = qp["dialMode"]
+        config.targetStrategy = qp["targetStrategy"] ?: qp["ts"]
+        config.tcpUserTimeout = ShardTcpUserTimeout.parse(qp["tut"])
         config.security = qp["security"]
         if (config.security != "tls" && config.security != "reality") config.security = null
         val allowKeys = arrayOf("insecure", "allowInsecure", "allow_insecure")
@@ -37,6 +43,8 @@ internal open class ShardFmtBase {
         config.fingerPrint = qp["fp"]
         config.alpn = qp["alpn"]
         config.cipherSuites = qp["cs"]
+        config.curvePreferences = qp["cp"]
+        config.enableSessionResumption = qp["esr"] == "1"
         config.echConfigList = qp["ech"]
         config.echOutbound = qp["echOutbound"]
         config.verifyPeerCertByName = qp["vcn"]

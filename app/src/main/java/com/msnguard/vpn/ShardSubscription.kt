@@ -69,6 +69,29 @@ object ShardSubscription {
     /** Guards against two refreshes racing to write the same cache file. */
     private val refreshing = AtomicBoolean(false)
 
+    /** The bot-maintained mirror of the same list; fallback when the publisher is unreachable. */
+    private const val MIRROR_URL =
+        "https://raw.githubusercontent.com/mbm110/MSN-GUARD/master/remote/shard-nodes.txt"
+
+    /** Budget for the refresh-before-connect: short, so a dead network does not hold the button. */
+    private const val FAST_CONNECT_TIMEOUT_MS = 2_500
+    private const val FAST_READ_TIMEOUT_MS = 3_500
+
+    @Volatile
+    private var lastCountsValue: com.msnguard.vpn.shard.ShardImport.Counts? = null
+
+    /** Line counts of the list the last parse read (raw lines, headers, duplicates, invalid, parsed). */
+    fun lastCounts(context: Context): com.msnguard.vpn.shard.ShardImport.Counts? = lastCountsValue
+
+    /** Outcome of the refresh made just before a connect. */
+    data class ConnectRefresh(
+        val ok: Boolean,
+        val count: Int,
+        val rawLines: Int,
+        val source: String,
+        val reason: String = "",
+    )
+
     private fun prefs(context: Context) =
         context.profiled()
 
@@ -125,7 +148,8 @@ object ShardSubscription {
     fun nodes(context: Context): List<ShardNode> {
         val cached = cacheFile(context).takeIf { it.exists() }?.readText().orEmpty()
         if (cached.isNotBlank()) {
-            val parsed = ShardConfigs.parse(cached)
+            val (parsed, counts) = ShardConfigs.parseCounted(cached)
+            lastCountsValue = counts
             if (parsed.isNotEmpty()) return parsed
         }
         return seedNodes(context)
@@ -208,9 +232,12 @@ object ShardSubscription {
             }
 
             val body = connection.inputStream.bufferedReader().use { it.readText() }
-            val rawLines = body.lines().count { it.trim().isNotEmpty() && !it.trim().startsWith("#") }
-            val parsed = ShardConfigs.parse(body)
-            ConnectionLog.record("$TAG extracted $rawLines lines · parsed ${parsed.size} configs from sub")
+            val (parsed, counts) = ShardConfigs.parseCounted(body)
+            lastCountsValue = counts
+            ConnectionLog.record(
+                "$TAG extracted ${counts.rawLines} raw lines: headers ${counts.headers}, exact duplicates ${counts.exactDuplicates}, " +
+                    "invalid ${counts.invalid} · parsed ${counts.parsed} configs from sub"
+            )
             // Refuse to replace a working cache with something that yields nothing.
             // A truncated response or a publisher mistake must not disarm the
             // button — the user would see a transport that worked yesterday and
@@ -231,6 +258,99 @@ object ShardSubscription {
                     "${parsed.size * ShardEdges.pathsPerNode(context)} paths",
             )
             return parsed.size
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /**
+     * Quick list refresh made right before a connect (and before the delay test).
+     *
+     * The list the publisher serves changes often and yesterday's entries stop
+     * answering, so the app asks for it again every time the user connects.
+     * Short timeouts and two sources (the publisher, then the GitHub mirror the
+     * sync bot keeps fresh) keep this from holding the button; if neither
+     * answers — or nothing parses — the stored list stands and the caller logs
+     * that the refresh failed and the previous list was used.
+     */
+    fun refreshForConnect(context: Context): ConnectRefresh {
+        var reason = "no answer"
+        for ((url, source) in listOf(SUBSCRIPTION_URL to "subscription", MIRROR_URL to "mirror")) {
+            try {
+                val r = fetchBlocking(context, url, FAST_CONNECT_TIMEOUT_MS, FAST_READ_TIMEOUT_MS)
+                if (r != null) {
+                    return ConnectRefresh(
+                        ok = true,
+                        count = cachedCount(context),
+                        rawLines = r.rawLines,
+                        source = source,
+                    )
+                }
+                reason = lastFetchError
+            } catch (e: Exception) {
+                reason = e.message ?: e.javaClass.simpleName
+            }
+            if (refreshing.get()) break // a background refresh is already on it
+        }
+        return ConnectRefresh(false, cachedCount(context), rawLineCount(context), "cache", reason)
+    }
+
+    private var lastFetchError: String = "no answer"
+
+    /**
+     * One conditional GET. Returns the parse counts when the body was fetched and
+     * parsed, null when not modified (cache already current) or on failure.
+     */
+    private fun fetchBlocking(context: Context, url: String, connectTimeout: Int, readTimeout: Int): com.msnguard.vpn.shard.ShardImport.Counts? {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = connectTimeout
+            connection.readTimeout = readTimeout
+            connection.requestMethod = "GET"
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("User-Agent", "Mozilla/5.0")
+            connection.setRequestProperty("Accept", "text/plain")
+            connection.setRequestProperty("Connection", "close")
+            prefs(context).getString(ETAG_PREF, null)
+                ?.takeIf { it.isNotBlank() && cacheFile(context).exists() }
+                ?.let { connection.setRequestProperty("If-None-Match", it) }
+
+            val status = connection.responseCode
+            if (status == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                prefs(context).edit().putLong(LAST_CHECK_PREF, System.currentTimeMillis()).apply()
+                ConnectionLog.record("$TAG unchanged (304)")
+                val cached = cacheFile(context).takeIf { it.exists() }?.readText().orEmpty()
+                val (_, counts) = ShardConfigs.parseCounted(cached)
+                lastCountsValue = counts
+                return counts
+            }
+            if (status != HttpURLConnection.HTTP_OK) {
+                lastFetchError = "HTTP $status"
+                ConnectionLog.record("$TAG HTTP $status")
+                return null
+            }
+            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            val (parsed, counts) = ShardConfigs.parseCounted(body)
+            lastCountsValue = counts
+            ConnectionLog.record(
+                "$TAG read ${counts.rawLines} raw lines: headers ${counts.headers}, exact duplicates ${counts.exactDuplicates}, " +
+                    "invalid ${counts.invalid}, parsed ${counts.parsed}"
+            )
+            if (parsed.isEmpty()) {
+                lastFetchError = "parsed to 0 nodes"
+                ConnectionLog.record("$TAG response parsed to 0 nodes — keeping previous cache")
+                return null
+            }
+            cacheFile(context).writeText(body)
+            prefs(context).edit()
+                .putString(ETAG_PREF, connection.getHeaderField("ETag").orEmpty())
+                .putLong(LAST_CHECK_PREF, System.currentTimeMillis())
+                .putInt(LAST_COUNT_PREF, parsed.size)
+                .apply()
+            return counts
+        } catch (e: Exception) {
+            lastFetchError = e.message?.take(60) ?: e.javaClass.simpleName
+            return null
         } finally {
             connection.disconnect()
         }
