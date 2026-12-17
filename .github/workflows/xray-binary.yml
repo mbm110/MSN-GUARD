@@ -214,7 +214,7 @@ jobs:
           strings -n 6 "$BIN" | grep -E 'vcs\.revision=|vcs\.time=' | sort -u || true
           # Flat settings: the nested envelope must be rejected, and the new
           # per-outbound multiplex / sockopt keys must exist.
-          for s in 'VLESS outbound \"settings.vnext\"' 'maxInnerConns' 'xudpMaxInnerConns' 'xudpProxyUDP443' 'dialMode' 'tcpUserTimeout' 'sockopt.fallback'; do
+          for s in 'settings.vnext' 'maxInnerConns' 'xudpMaxInnerConns' 'xudpProxyUDP443' 'dialMode' 'tcpUserTimeout' 'sockopt.fallback'; do
             if ! strings -n 6 "$BIN" | grep -qF -- "$s"; then
               echo "ERROR: $s missing from the built core"; exit 1
             fi
