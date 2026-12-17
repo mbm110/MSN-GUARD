@@ -1,7 +1,6 @@
 package com.msnguard.vpn
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
@@ -64,19 +63,32 @@ class ObfuscationDefaultContractTest {
     }
 
     @Test
-    fun masqueSendsNoObfuscationValueAtAll() {
-        assertNull(
-            "MASQUE over H2 is UDP-only and must not receive AETHER_NOIZE",
+    fun masqueCarriesTheProfileInsteadOfAMissingValue() {
+        // 3.5.32: the engine reads AETHER_NOIZE on the masque path too, so a
+        // missing value only meant the core's own hidden default decided.
+        assertEquals(
+            "a user's pick reaches the core on MASQUE",
+            "aggressive",
+            CoreConfig.obfuscationForEnv(
+                storedProfile = "aggressive",
+                protocol = "masque",
+                isMasqueForEnv = true,
+            ),
+        )
+        assertEquals(
+            "with nothing stored the default is named, never left to the core",
+            "balanced",
             CoreConfig.obfuscationForEnv(
                 storedProfile = "",
                 protocol = "masque",
                 isMasqueForEnv = true,
             ),
         )
-        assertNull(
+        assertEquals(
             "MIM inherits the MASQUE rule",
+            "balanced",
             CoreConfig.obfuscationForEnv(
-                storedProfile = "aggressive",
+                storedProfile = "",
                 protocol = CoreConfig.MIM_PROTOCOL,
                 isMasqueForEnv = true,
             ),
