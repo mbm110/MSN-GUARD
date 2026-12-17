@@ -58,6 +58,26 @@
         "auth": "noauth",
         "udp": false
       }
+    },
+    {
+      "tag": "in-4",
+      "listen": "127.0.0.1",
+      "port": 21104,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": false
+      }
+    },
+    {
+      "tag": "in-5",
+      "listen": "127.0.0.1",
+      "port": 21105,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": false
+      }
     }
   ],
   "outbounds": [
@@ -384,6 +404,68 @@
           }
         }
       }
+    },
+    {
+      "_comment": [
+        "Warp Over V2ray shape (ShardConfigs.tunnelConfig with dialViaPort):",
+        "the node outbound with sockopt.dialerProxy at the local WARP socks outbound,",
+        "whose settings are flat now — the nested servers envelope is refused."
+      ],
+      "tag": "out-4",
+      "protocol": "vless",
+      "settings": {
+        "address": "104.21.70.21",
+        "port": 443,
+        "id": "00000000-0000-0000-0000-000000000004",
+        "encryption": "none"
+      },
+      "streamSettings": {
+        "network": "ws",
+        "security": "tls",
+        "tlsSettings": {
+          "serverName": "example.com",
+          "fingerprint": "unsafe"
+        },
+        "wsSettings": {
+          "path": "/",
+          "host": "example.com"
+        },
+        "sockopt": {
+          "dialerProxy": "warp-upstream"
+        }
+      }
+    },
+    {
+      "tag": "warp-upstream",
+      "protocol": "socks",
+      "settings": {
+        "address": "127.0.0.1",
+        "port": 1819
+      }
+    },
+    {
+      "_comment": [
+        "A WireGuard exit node as the WARP-side outbound (flat wireguard settings)."
+      ],
+      "tag": "out-5",
+      "protocol": "wireguard",
+      "settings": {
+        "secretKey": "c2VjcmV0",
+        "address": [
+          "172.16.0.2/32"
+        ],
+        "mtu": 1280,
+        "peers": [
+          {
+            "publicKey": "d5OQ=",
+            "endpoint": "engage.cloudflareclient.com:2408",
+            "allowedIPs": [
+              "0.0.0.0/0",
+              "::/0"
+            ]
+          }
+        ]
+      }
     }
   ],
   "routing": {
@@ -435,6 +517,20 @@
           "domain:aparat.com"
         ],
         "outboundTag": "direct-frag"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "in-4"
+        ],
+        "outboundTag": "out-4"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "in-5"
+        ],
+        "outboundTag": "out-5"
       }
     ]
   }

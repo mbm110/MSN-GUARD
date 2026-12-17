@@ -593,11 +593,11 @@ object ShardConfigs {
                 if (dialViaPort != null && !reverseChain) put(JSONObject().apply {
                     put("tag", "warp-upstream")
                     put("protocol", "socks")
+                    // Flat SOCKS settings: the pinned core removed the nested
+                    // "servers" envelope and refuses the whole config with it.
                     put("settings", JSONObject().apply {
-                        put("servers", JSONArray().put(JSONObject().apply {
-                            put("address", "127.0.0.1")
-                            put("port", dialViaPort)
-                        }))
+                        put("address", "127.0.0.1")
+                        put("port", dialViaPort)
                     })
                 })
             }

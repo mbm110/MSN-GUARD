@@ -77,6 +77,12 @@ class Parameters(unittest.TestCase):
                       'put("sockopt"'):
             self.assertIn(token, BUILDER, token)
 
+    def test_warp_chain_socks_outbound_is_flat_too(self):
+        tunnel = CONFIGS.split("fun tunnelConfig")[1].split("private fun fragmentedDirect")[0]
+        self.assertNotIn('"servers"', tunnel)
+        self.assertIn('put("address", "127.0.0.1")', tunnel)
+        self.assertIn('put("port", dialViaPort)', tunnel)
+
     def test_multiplex_goes_into_settings(self):
         self.assertIn('out.getJSONObject("settings").put("multiplex"', CONFIGS)
         self.assertIn("maxInnerConns", BUILDER)
