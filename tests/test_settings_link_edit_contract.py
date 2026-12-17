@@ -68,23 +68,23 @@ class SavedSettings(unittest.TestCase):
         self.assertNotIn('linkAction', SRC)
         self.assertNotIn('Share current settings', SRC)
 
-    def test_handshake_dropdown_is_always_visible_only_auto_and_real(self):
+    def test_handshake_dropdown_is_direct_and_foreign_ip_and_real(self):
         s = body('editSettingsLink')
-        self.assertIn('masterDnsDropdown(listOf(Strings.t("Auto")), 0)', s)
-        self.assertNotIn('getISOCountries', s)
-        # 3.5.32: the row is never hidden and picking Auto really sets FOREIGN.
-        self.assertIn('handshakeHost.visibility = View.VISIBLE', s)
-        self.assertNotIn('handshakeHost.visibility = if', s)
-        self.assertIn('foreignChoice = true', s)
-        self.assertIn('AetherLinkSettings.plan(candidate, foreignChoice)', s)
+        # 3.5.33: the row is never hidden; Direct is always offered and
+        # Foreign IP only on Masque over H3.
+        self.assertNotIn('Strings.t("Auto")', s)
+        self.assertIn('listOf(Strings.t("Direct"), Strings.t("Foreign IP"))', s)
+        self.assertIn('foreignChoice = canForeign && pos == 1', s)
+        self.assertIn('AetherLinkSettings.plan(candidate, appliedForeign)', s)
         self.assertIn('if (key == "handshake_via") continue', s)
-        # A country reference is the only thing a link can use to turn FOREIGN on.
-        self.assertIn('val foreign: Boolean get() = WarpParams.isCountry(handshakeVia)', LINK)
+        self.assertNotIn('getISOCountries', s)
+        # A country or an explicit Foreign reference turns FOREIGN on.
+        self.assertIn('val foreign: Boolean get() = WarpParams.isForeignRef(handshakeVia)', LINK)
         self.assertIn('settings.handshakeVia?.let { query["handshake_via"] = it }', LINK)
         self.assertIn('val handshakeVia = extras.remove("handshake_via")?.trim()?.ifEmpty { null }', LINK)
         self.assertIn('CoreConfig.MasqueMode.FOREIGN', SETTINGS)
-        self.assertIn('namedCountry = settings.foreign && settings.method == AetherLink.Method.MASQUE', SETTINGS)
-        self.assertIn('settings.handshakeVia != null -> null', SETTINGS)
+        self.assertIn('val wantsForeign = (foreignOverride ?: settings.foreign) && settings.method.masque', SETTINGS)
+        self.assertIn('val foreign = wantsForeign', SETTINGS)
         self.assertIn('skipped += settings.extras.keys', SETTINGS)
 
     def test_selection_reuses_existing_bar(self):

@@ -871,17 +871,27 @@ object CoreConfig {
         val foreignExit = effectiveProtocol == "masque" &&
             prefs.getBoolean(FOREIGN_IP_PREF, false) &&
             listenOverride == null && socksProxyForCore.isBlank()
+        // 3.5.33: the handshake route is stated every connect, in words.
+        if (effectiveProtocol == "masque") {
+            ConnectionLog.record(
+                if (foreignExit) "WARP handshake: Foreign IP (Psiphon helper, no country pinned)"
+                else "WARP handshake: Direct (no Psiphon helper, FOREIGN off)",
+            )
+        }
 
         // Obfuscation (aethernoize). off/light/balanced/aggressive/firewall/gfw;
         // the engine defaults wireguard to "firewall" and masque to "balanced".
         // PattNG parity: MASQUE over H2 takes no obfuscation at all (UDP-only).
         // MSN hardcodes masque to H2, so skip NOIZE for masque/mim.
-        obfuscationForEnv(
+        val noizeRule = WarpParams.noize(
             storedProfile = text("obfuscation_profile"),
             protocol = originalProtocol,
-            isMasqueForEnv = isMasqueForEnv,
+            isMasque = isMasqueForEnv,
             chainedOuterLeg = listenOverride != null,
-        )?.let { out["AETHER_NOIZE"] = it }
+        )
+        noizeRule.value?.let { out["AETHER_NOIZE"] = it }
+        // 3.5.33: the log names the profile AND where it came from.
+        ConnectionLog.record("WARP obfuscation profile: ${noizeRule.value} (${noizeRule.note})")
 
         // Manual obfuscation overrides. 2.3.0 exposes only the profile through
         // AETHER_NOIZE; the jc/jmin/jmax knobs the old JSON config carried are
@@ -1124,12 +1134,15 @@ object CoreConfig {
             stringOfPref(prefs, WarpParams.FRAGMENT_DELAY_PREF, ""),
         )
         if (isMasqueForEnv) {
-            out["AETHER_MASQUE_H2_FRAGMENT"] = if (fragOn) "1" else "0"
+            out["AETHER_MASQUE_H2_FRAGMENT"] = if (fragOn && fragRule.applied) "1" else "0"
             if (fragOn) {
-                fragRule.size?.let { out["AETHER_MASQUE_H2_FRAGMENT_SIZE"] = it }
-                fragRule.delay?.let { out["AETHER_MASQUE_H2_FRAGMENT_DELAY"] = it }
-                if (fragRule.note.isNotEmpty()) {
-                    ConnectionLog.record("WARP fragmentation: ${fragRule.note}")
+                if (fragRule.applied) {
+                    fragRule.size?.let { out["AETHER_MASQUE_H2_FRAGMENT_SIZE"] = it }
+                    fragRule.delay?.let { out["AETHER_MASQUE_H2_FRAGMENT_DELAY"] = it }
+                } else {
+                    // 3.5.33: the h3 wire reads no fragment knob — say so instead
+                    // of handing the core a switch that has no effect.
+                    ConnectionLog.record("WARP fragmentation: not applied (${fragRule.note})")
                 }
             }
             if (bool("mixed_case_sni", false)) {

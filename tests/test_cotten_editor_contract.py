@@ -235,16 +235,16 @@ class SevenStringKeys(unittest.TestCase):
 
     def test_russian_pin_matches_the_real_table(self):
         keys = re.findall(LITERAL + r"\s+to\s+Triple\(", STRINGS)
-        self.assertEqual(len(keys), 1231)
-        self.assertEqual(len(set(keys)), 1231, "duplicate string key")
-        self.assertIn("len(keys), 1231", read("tests/test_russian_strings.py"))
+        self.assertEqual(len(keys), 1237)
+        self.assertEqual(len(set(keys)), 1237, "duplicate string key")
+        self.assertIn("len(keys), 1237", read("tests/test_russian_strings.py"))
 
 
 class Scope(unittest.TestCase):
     def test_version(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 634", gradle)
-        self.assertIn('versionName = "3.5.32"', gradle)
+        self.assertIn("versionCode = 635", gradle)
+        self.assertIn('versionName = "3.5.33"', gradle)
 
     def test_no_new_dependency(self):
         gradle = read("app/build.gradle.kts")

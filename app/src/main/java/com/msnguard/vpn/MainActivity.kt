@@ -6791,12 +6791,14 @@ class MainActivity : Activity() {
                 Strings.tf("Method stays %s", target.label), 13f, palette.muted,
             ))
         }
+        // 3.5.33: a row the core will not take is SHOWN, marked not applied,
+        // with the reason — hiding it was the silent drop this replaces.
         for (row in AetherLink.preview(settings)) {
-            if (!row.applied) continue
             body.addView(label(
                 readableLabel(row.field) + ": " + displayToken(row.field, row.value) +
+                    (if (row.applied) "" else "  — " + Strings.t("not applied")) +
                     (if (row.note.isNotEmpty()) "  (" + row.note + ")" else ""),
-                13f, palette.ink,
+                13f, if (row.applied) palette.ink else palette.muted,
             ).apply {
                 setPadding(0, dp(4), 0, 0)
             })
@@ -6873,11 +6875,11 @@ class MainActivity : Activity() {
             "transport" -> "Transport"
             "ip" -> "IP version"
             "scan" -> "Scan mode"
-            "sni" -> "Server name"
-            // 3.5.31: the server name's mode/value pair and the readable names of
-            // the keys the editor and preview used to print raw.
-            "masque_sni_mode" -> "Server name mode"
-            "masque_sni" -> "Server name"
+            "sni" -> "Sni"
+            // 3.5.31: the mode/value pair and the readable names of the keys the
+            // editor and preview used to print raw. 3.5.33: the caption is Sni.
+            "masque_sni_mode" -> "Sni mode"
+            "masque_sni" -> "Sni"
             "fingerprint" -> "TLS fingerprint"
             "opener" -> "Opener"
             "gateway" -> "Gateway"
@@ -6957,7 +6959,7 @@ class MainActivity : Activity() {
             else -> value
         }
         "sni" -> if (value == "auto") "Auto" else value
-        "handshake_via" -> if (value.equals("auto", ignoreCase = true)) "Auto" else value
+        "handshake_via" -> if (WarpParams.isForeignRef(value)) "Foreign IP" else "Direct"
         else -> value
     }
 
@@ -7092,18 +7094,61 @@ class MainActivity : Activity() {
 
         // ---- Basic tab ----
 
-        // Only a MASQUE draft shows the Handshake row below: it is the one
-        // shape whose foreign-exit state that row stands for.
+        // 3.5.33: Name leads the tab — the first item above every other control.
+        val name = field("name", current.label, basicBody)
+
+        // 3.5.33: the link's own country / Foreign reference puts Handshake via
+        // on Foreign IP and lifts Transport to H3 (the only transport that can
+        // hand a QUIC connection over); a direct link starts on Direct.
+        var foreignChoice = draft.foreign && draft.method.masque
+        if (foreignChoice) {
+            if (draft.transport != AetherLink.Transport.H3) {
+                ConnectionLog.record("WARP transport: ${draft.transport.token} -> h3 (Foreign IP runs H3 only)")
+            }
+            draft = draft.copy(transport = AetherLink.Transport.H3, transportStated = true)
+        }
         var refreshHandshake: () -> Unit = {}
         val methodTokens = AetherLink.Method.entries.map { it.token }
-        choice("method", methodTokens.map { displayToken("method", it) }, original.method.ordinal, basicBody) {
+        choice("method", methodTokens.map { displayToken("method", it) }, draft.method.ordinal, basicBody) {
             draft = draft.copy(method = AetherLink.Method.entries[it])
             refreshHandshake()
         }
         val gateway = field("gateway", original.gateway, basicBody)
         val transportTokens = AetherLink.Transport.entries.map { it.token }
-        choice("transport", transportTokens.map { displayToken("transport", it) }, original.transport.ordinal, basicBody) {
-            draft = draft.copy(transport = AetherLink.Transport.entries[it])
+        choice("transport", transportTokens.map { displayToken("transport", it) }, draft.transport.ordinal, basicBody) {
+            draft = draft.copy(transport = AetherLink.Transport.entries[it], transportStated = true)
+            // 3.5.33: on H2 Foreign IP is not offered at all; the pick falls back
+            // to Direct (never left stale) and says so in the log.
+            if (draft.transport != AetherLink.Transport.H3 && foreignChoice) {
+                foreignChoice = false
+                ConnectionLog.record("WARP handshake: Foreign IP is not available on H2 — set to Direct")
+            }
+            refreshHandshake()
+        }
+        // 3.5.33: Handshake via lives in Basic Setting. Its two real choices:
+        // Direct (no Psiphon helper, FOREIGN off) and Foreign IP (Psiphon helper,
+        // no country pinned). Foreign IP exists only on Masque over H3.
+        val handshakeHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        basicBody.addView(handshakeHost)
+        refreshHandshake = {
+            handshakeHost.removeAllViews()
+            val canForeign = draft.method == AetherLink.Method.MASQUE &&
+                draft.transport == AetherLink.Transport.H3
+            val labels = if (canForeign) listOf(Strings.t("Direct"), Strings.t("Foreign IP"))
+                else listOf(Strings.t("Direct"))
+            val pick = if (canForeign && foreignChoice) 1 else 0
+            val dropdown = masterDnsDropdown(labels, pick) { pos ->
+                foreignChoice = canForeign && pos == 1
+                refreshHandshake()
+            }
+            handshakeHost.addView(group(readableLabel("handshake_via"), dropdown))
+            handshakeHost.addView(label(when {
+                draft.method != AetherLink.Method.MASQUE && draft.method != AetherLink.Method.MASQUE_IN_MASQUE ->
+                    Strings.t("Direct — Foreign IP is Masque only")
+                !canForeign -> Strings.t("Direct — Foreign IP needs H3")
+                foreignChoice -> Strings.t("Applied: Foreign IP, Psiphon picks the country, no pin")
+                else -> Strings.t("Applied: Direct, no Psiphon helper")
+            }, 12f, palette.muted))
         }
         val ipTokens = AetherLink.IpMode.entries.map { it.token }
         choice("ip", ipTokens.map { displayToken("ip", it) }, original.ip.ordinal, basicBody) {
@@ -7153,7 +7198,6 @@ class MainActivity : Activity() {
         choice("opener", openerTokens.map { displayToken("opener", it) }, original.opener.ordinal, basicBody) {
             draft = draft.copy(opener = AetherLink.Opener.entries[it])
         }
-        val name = field("name", current.label, basicBody)
 
         // ---- Advance tab ----
 
@@ -7174,31 +7218,8 @@ class MainActivity : Activity() {
         val echDns = field("ech_dns", original.echDns, advanceBody)
         val echDomain = field("ech_domain", original.echDomain, advanceBody)
 
-        // The handshake route: one option, Auto, shown only when the link named
-        // a handshake route — a plain link has no row at all, so nothing here
-        // is decorative. Auto is applied for real: MASQUE's FOREIGN state,
-        // whose Psiphon helper runs unpinned and logs the exit it really gets.
-        // The country the link named is never pinned and never offered.
-        var foreignChoice = draft.foreign
-        val handshakeHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        advanceBody.addView(handshakeHost)
-        val handshakeDropdown = masterDnsDropdown(listOf(Strings.t("Auto")), 0) {
-            // Picking Auto is the FOREIGN state for real: Psiphon picks the
-            // country on its own, nothing is pinned.
-            foreignChoice = true
-            refreshHandshake()
-        }
-        val handshakeHint = label("", 12f, palette.muted)
-        handshakeHost.addView(group(readableLabel("handshake_via"), handshakeDropdown))
-        handshakeHost.addView(handshakeHint)
-        refreshHandshake = {
-            handshakeHost.visibility = View.VISIBLE
-            handshakeHint.text = if (foreignChoice) {
-                Strings.t("Applied: Psiphon picks the country, no pin")
-            } else {
-                Strings.t("Not applied: pick Auto to turn the assisted handshake on")
-            }
-        }
+        // 3.5.33: the Handshake via row lives in Basic Setting now; this
+        // refreshes its choice after the Advance fields are built.
         refreshHandshake()
 
         // Keys this app keeps for the link's own sake travel with the link
@@ -7225,9 +7246,12 @@ class MainActivity : Activity() {
             }
             val extras = LinkedHashMap<String, String>()
             for ((key, edit) in extraEdits) value(edit)?.let { extras[key] = it }
-            // 3.5.32: handshake_via is kept raw; a real country reference is
-            // what turns FOREIGN on, and the editor's Auto pick writes the
-            // FOREIGN preference (never a pinned country).
+            // 3.5.33: the editor writes the two real handshake choices — and a
+            // Foreign IP pick always carries H3, the one transport it runs on.
+            // Foreign IP exists only on Masque over H3, so the saved state
+            // carries exactly what the dropdown offered.
+            val appliedForeign = foreignChoice && draft.method == AetherLink.Method.MASQUE &&
+                draft.transport == AetherLink.Transport.H3
             val candidate = draft.copy(
                 label = value(name) ?: AetherLink.DEFAULT_LABEL,
                 gateway = value(gateway), sni = typedSni,
@@ -7236,7 +7260,9 @@ class MainActivity : Activity() {
                 noize = value(noize), echDns = value(echDns), echDomain = value(echDomain),
                 fragmentSize = value(fragmentSize), fragmentDelay = value(fragmentDelay),
                 extras = extras,
-                handshakeVia = draft.handshakeVia,
+                handshakeVia = if (appliedForeign) WarpParams.HANDSHAKE_FOREIGN else WarpParams.HANDSHAKE_DIRECT,
+                transport = if (appliedForeign) AetherLink.Transport.H3 else draft.transport,
+                transportStated = draft.transportStated || appliedForeign,
             )
             val link = AetherLink.build(candidate)
             val checked = AetherLink.parse(link) as? AetherLink.Outcome.Ok
@@ -7252,10 +7278,15 @@ class MainActivity : Activity() {
                 toastShort(Strings.t("Another saved setting already holds these values"))
                 return@createSettingsButton
             }
+            ConnectionLog.record(
+                if (appliedForeign) "WARP handshake: Foreign IP (Psiphon helper, no country pinned)"
+                else "WARP handshake: Direct (no Psiphon helper, FOREIGN off)",
+            )
             // 3.5.32: a saved edit is live at once for the main button, not
-            // only after the card is re-picked.
+            // only after the card is re-picked. 3.5.33: the handshake choice is
+            // applied as a real Boolean, so Direct really clears FOREIGN.
             if (selectedSettingsLink()?.id == current.id && !TunnelStatus.isActive()) {
-                AetherLinkSettings.write(this, AetherLinkSettings.plan(candidate, foreignChoice))
+                AetherLinkSettings.write(this, AetherLinkSettings.plan(candidate, appliedForeign))
             }
             rebuildMasterDnsCards()
             closeSettingsLinkEditor()
@@ -14768,10 +14799,11 @@ class MainActivity : Activity() {
             ),
         )
 
+        // 3.5.33: one spelling for every option — first letter capital, full name.
         fun ipLabel(value: String): String = when (value) {
-            "v6" -> Strings.t("IPv6")
-            "both" -> Strings.t("Both")
-            else -> Strings.t("IPv4")
+            "v6" -> "Ipv6"
+            "both" -> "Both"
+            else -> "Ipv4"
         }
         var ipStored = CoreConfig.warpIpVersion(this)
         // Untouched row: the field shows what THIS rail sends today, so the first

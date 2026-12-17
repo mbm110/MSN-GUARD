@@ -4,9 +4,9 @@ Four rules the user restated for this build, each checked against the Kotlin
 source and the engine it feeds:
 
 1. Scan mode `verified` is offered (not dropped) and the engine parses it.
-2. `handshake_via=auto` alone is not a country reference and turns no FOREIGN
-   on; a real two-letter country does, with Psiphon choosing the country and
-   nothing pinned. The Handshake dropdown is always visible and only Auto.
+2. 3.5.33: `handshake_via=auto` alone is not a country reference and is Direct;
+   a real two-letter country (or an explicit Foreign) is Foreign IP, with
+   Psiphon choosing the country and nothing pinned.
 3. The Warp Setting menus are boxed with the chevron inside, like the DNS
    section's dropdowns (the DNS section itself is not touched).
 4. Exit location: a named country is enforced by the core's exit check; FOREIGN
@@ -67,10 +67,10 @@ class Handshake(unittest.TestCase):
     def test_auto_alone_is_not_a_country_reference(self):
         self.assertIn('fun isCountry(raw: String?): Boolean', PARAMS)
         self.assertIn('return v.length == 2 && v.all { it in \'A\'..\'Z\' || it in \'a\'..\'z\' }', PARAMS)
-        self.assertIn('val foreign: Boolean get() = WarpParams.isCountry(handshakeVia)', LINK)
+        self.assertIn('val foreign: Boolean get() = WarpParams.isForeignRef(handshakeVia)', LINK)
 
     def test_a_country_turns_foreign_on_and_nothing_is_pinned(self):
-        self.assertIn('namedCountry = settings.foreign && settings.method == AetherLink.Method.MASQUE', SETTINGS)
+        self.assertIn('val wantsForeign = (foreignOverride ?: settings.foreign) && settings.method.masque', SETTINGS)
         self.assertIn('if (settings.handshakeVia != null) query["handshake_via"] = it', LINK.replace(
             'settings.handshakeVia?.let { query["handshake_via"] = it }',
             'if (settings.handshakeVia != null) query["handshake_via"] = it'))
@@ -80,17 +80,21 @@ class Handshake(unittest.TestCase):
         # the helper is never told a country to pin
         self.assertNotRegex(ACTIVITY, r'handshake_via\s*=\s*"DE"')
 
-    def test_the_dropdown_is_always_visible_and_only_auto(self):
+    def test_the_dropdown_offers_direct_and_foreign_ip(self):
+        # 3.5.33: Auto is gone; Direct is always offered and Foreign IP only on
+        # Masque over H3. The pick is a real Boolean and is applied on Save.
         s = body(ACTIVITY, 'editSettingsLink')
-        self.assertIn('masterDnsDropdown(listOf(Strings.t("Auto")), 0)', s)
-        self.assertIn('handshakeHost.visibility = View.VISIBLE', s)
-        self.assertNotIn('handshakeHost.visibility = if', s)
-        self.assertIn('foreignChoice = true', s)
-        self.assertIn('AetherLinkSettings.plan(candidate, foreignChoice)', s)
+        self.assertNotIn('Strings.t("Auto")', s)
+        self.assertIn('listOf(Strings.t("Direct"), Strings.t("Foreign IP"))', s)
+        self.assertIn('listOf(Strings.t("Direct"))', s)
+        self.assertIn('foreignChoice = canForeign && pos == 1', s)
+        self.assertIn('AetherLinkSettings.plan(candidate, appliedForeign)', s)
 
-    def test_auto_keeps_the_device_state_instead_of_clearing_it(self):
-        self.assertIn('settings.handshakeVia != null -> null', SETTINGS)
-        self.assertIn('method == "masque" -> false', SETTINGS)
+    def test_direct_clears_foreign_instead_of_leaving_it_alone(self):
+        # 3.5.33: there is no null (leave alone) state any more.
+        self.assertNotIn('handshakeVia != null -> null', SETTINGS)
+        self.assertIn('val foreign = wantsForeign', SETTINGS)
+        self.assertIn('foreign = foreign,', SETTINGS)
 
     def test_engine_reads_the_assisted_handshake(self):
         src = (ENGINE / 'handoff.rs').read_text()
@@ -171,10 +175,10 @@ class CoreReach(unittest.TestCase):
         self.assertIn('out["AETHER_DNS"] = it', CORE)
         self.assertIn('forced_inner_peer', CORE)
 
-    def test_version_is_3_5_32(self):
+    def test_version_is_3_5_33(self):
         gradle = (ROOT / 'app/build.gradle.kts').read_text()
-        self.assertIn('versionCode = 634', gradle)
-        self.assertIn('versionName = "3.5.32"', gradle)
+        self.assertIn('versionCode = 635', gradle)
+        self.assertIn('versionName = "3.5.33"', gradle)
 
 
 if __name__ == '__main__':

@@ -119,13 +119,13 @@ object AetherLink {
         /** Keys the format carries and this app has no place for, kept verbatim
          *  and in the order they arrived. */
         val extras: Map<String, String> = emptyMap(),
-        /** 3.5.32: the raw `handshake_via` value, kept for the link. Only a real
-         *  two-letter country turns FOREIGN on ([foreign]); the word "auto" is
-         *  kept for round-trips and applies nothing. */
+        /** 3.5.33: the raw `handshake_via` value, kept for the link. A real
+         *  two-letter country or an explicit Foreign reference means Foreign IP
+         *  ([foreign]); "auto" is the old spelling and means Direct. */
         val handshakeVia: String? = null,
     ) {
-        /** 3.5.32: FOREIGN is on exactly when the link names a real country. */
-        val foreign: Boolean get() = WarpParams.isCountry(handshakeVia)
+        /** 3.5.33: Foreign IP when the link names a real country or Foreign. */
+        val foreign: Boolean get() = WarpParams.isForeignRef(handshakeVia)
     }
 
     /** Why a value did not become a setting. Codes, so the caller owns the words. */

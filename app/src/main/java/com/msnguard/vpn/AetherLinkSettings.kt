@@ -111,26 +111,20 @@ object AetherLinkSettings {
         val scan = settings.scan.token.takeIf { it in SCANS }
         if (scan == null) skipped += "scan"
 
-        // 3.5.32: FOREIGN is on when the link names a real country, or when the
-        // editor's Auto pick says so ([foreignOverride]). The word "auto" in a
-        // link is not a country reference: it neither turns FOREIGN on nor
-        // clears a FOREIGN state this device already runs (null = leave alone).
-        val namedCountry = settings.foreign && settings.method == AetherLink.Method.MASQUE
-        val foreignState: Boolean? = when {
-            foreignOverride == true -> settings.method.masque
-            namedCountry -> true
-            settings.handshakeVia != null -> null
-            method == "masque" -> false
-            else -> null
-        }
-        val foreign = foreignState == true
-        if (settings.handshakeVia != null && !namedCountry) skipped += "handshake_via"
+        // 3.5.33: FOREIGN is explicit and never left to the previous device
+        // state: Foreign IP on Masque turns it on, Direct (or the old "auto", or
+        // no route at all) turns it off. The editor's own choice overrides the
+        // link through [foreignOverride].
+        val wantsForeign = (foreignOverride ?: settings.foreign) && settings.method.masque
+        val foreign = wantsForeign
+        if (settings.handshakeVia != null && settings.foreign && !wantsForeign) skipped += "handshake_via"
 
-        // Transport: an explicit pick is applied; absent keeps this device's
-        // setting. FOREIGN runs h3 only (handoff.rs) and says so.
+        // 3.5.33: Foreign IP runs on H3 only (QUIC Connection Migration), so the
+        // transport is lifted to h3 and the preview says why. Otherwise an
+        // explicit pick is applied and absent keeps this device's setting.
         val transport: String? = when {
             foreign -> WarpParams.transport(settings.transport.token, true).value
-            settings.transportStated -> settings.transport.token
+            settings.transportStated -> WarpParams.transport(settings.transport.token, false).value
             else -> null
         }
         val ip = WarpParams.ip(settings.ip.token, foreign).value ?: settings.ip.token
@@ -149,7 +143,7 @@ object AetherLinkSettings {
         return Plan(
             method = method,
             masqueChained = chained,
-            foreign = foreignState,
+            foreign = foreign,
             wow = wow,
             nat64 = if (settings.method == AetherLink.Method.WIREGUARD_IN_MASQUE) nat64 else null,
             transport = transport,
@@ -246,8 +240,8 @@ object AetherLinkSettings {
             ech = prefs.getString(ECH_PREF, null)?.lowercase() in setOf("auto", "1", "true"),
             echDns = prefs.getString(WarpParams.ECH_DNS_PREF, null)?.ifBlank { null },
             echDomain = prefs.getString(WarpParams.ECH_DOMAIN_PREF, null)?.ifBlank { null },
-            // An export names FOREIGN only in the state that really runs it.
-            handshakeVia = if (foreign) "auto" else null,
+            // 3.5.33: an export names the two real choices.
+            handshakeVia = if (foreign) WarpParams.HANDSHAKE_FOREIGN else WarpParams.HANDSHAKE_DIRECT,
             label = "MSN-GUARD",
         )
     }
