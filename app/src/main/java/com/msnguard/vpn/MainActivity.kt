@@ -7100,11 +7100,15 @@ class MainActivity : Activity() {
         // 3.5.33: the link's own country / Foreign reference puts Handshake via
         // on Foreign IP and lifts Transport to H3 (the only transport that can
         // hand a QUIC connection over); a direct link starts on Direct.
-        // 3.5.34: the link's Foreign is honoured only where the engine runs it —
-        // plain MASQUE over H3. A chained link that names a country stays Direct
-        // here (never lifted to H3 on a shape that cannot use Foreign).
-        var foreignChoice = draft.foreign && WarpParams.foreignSupported(draft.method, draft.transport.token)
+        // 3.5.35: a plain MASQUE link that names a country (or Foreign) starts on
+        // Foreign IP and is lifted to H3, even when the link wrote h2 — H3 is the
+        // only transport that hands the connection over. The lift is stated. A
+        // chained link keeps Direct and its own transport (3.5.34's decision).
+        var foreignChoice = draft.foreign && WarpParams.foreignCapable(draft.method)
         if (foreignChoice) {
+            if (draft.transport != AetherLink.Transport.H3) {
+                ConnectionLog.record("WARP transport: ${draft.transport.token} -> h3 (Foreign IP runs H3 only)")
+            }
             draft = draft.copy(transport = AetherLink.Transport.H3, transportStated = true)
         }
         var refreshHandshake: () -> Unit = {}
@@ -7113,7 +7117,7 @@ class MainActivity : Activity() {
             draft = draft.copy(method = AetherLink.Method.entries[it])
             // 3.5.34: a method that cannot run Foreign drops the pick, so the
             // dropdown never shows a value the Save path would refuse.
-            if (!WarpParams.foreignSupported(draft.method, draft.transport.token)) foreignChoice = false
+            if (!WarpParams.foreignCapable(draft.method)) foreignChoice = false
             refreshHandshake()
         }
         val gateway = field("gateway", original.gateway, basicBody)
@@ -7135,10 +7139,10 @@ class MainActivity : Activity() {
         basicBody.addView(handshakeHost)
         refreshHandshake = {
             handshakeHost.removeAllViews()
-            // 3.5.34: the one rule ([WarpParams.foreignSupported]) decides the
-            // option, the same rule the plan and the preview ask. Chained Masque
-            // Over Masque / Wireguard Over Masque stop offering a choice the
-            // engine would not apply.
+            // 3.5.35: the OPTION is [WarpParams.foreignSupported] (capable method
+            // AND h3), so the user's own H2 pick drops it — while APPLYING asks
+            // [WarpParams.foreignCapable] (plain Masque) and lifts the link's
+            // country to H3. Chained shapes never offer it.
             val canForeign = WarpParams.foreignSupported(draft.method, draft.transport.token)
             val labels = if (canForeign) listOf(Strings.t("Direct"), Strings.t("Foreign IP"))
                 else listOf(Strings.t("Direct"))
@@ -7258,10 +7262,9 @@ class MainActivity : Activity() {
             // Foreign IP pick always carries H3, the one transport it runs on.
             // Foreign IP exists only on Masque over H3, so the saved state
             // carries exactly what the dropdown offered.
-            // 3.5.34: the same rule as the editor's option, the plan and the
-            // preview — a chained method never saves Foreign.
-            val appliedForeign = foreignChoice &&
-                WarpParams.foreignSupported(draft.method, draft.transport.token)
+            // 3.5.35: same rule as the plan and the preview ([foreignCapable]):
+            // a chained method never saves Foreign, a plain Masque link does.
+            val appliedForeign = foreignChoice && WarpParams.foreignCapable(draft.method)
             val candidate = draft.copy(
                 label = value(name) ?: AetherLink.DEFAULT_LABEL,
                 gateway = value(gateway), sni = typedSni,

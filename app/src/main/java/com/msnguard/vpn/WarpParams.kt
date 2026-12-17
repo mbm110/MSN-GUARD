@@ -70,15 +70,26 @@ object WarpParams {
     }
 
     /**
-     * 3.5.34: Foreign IP exists on exactly ONE shape — plain MASQUE over H3. The
-     * engine's foreign exit reads `effectiveProtocol == "masque"` (CoreConfig,
-     * the FOREIGN_IP_PREF guard), so a chained Masque Over Masque or Wireguard
-     * Over Masque run carries its own second hop and never runs the assisted
-     * handshake. The editor, the plan and the preview all ask this one question,
-     * so no path can offer a choice that another path will not apply.
+     * 3.5.35: can this METHOD run Foreign IP at all? The engine's foreign exit
+     * reads `effectiveProtocol == "masque"` (CoreConfig, the FOREIGN_IP_PREF
+     * guard), so a chained Masque Over Masque or Wireguard Over Masque run
+     * carries its own second hop and never runs the assisted handshake: those
+     * stay Direct, with their own transport.
+     *
+     * Plain MASQUE is capable whatever the link says: a link that names a country
+     * or Foreign is lifted to H3 when it is applied (H3 is the only transport
+     * that hands the connection over), never demoted to Direct because the link
+     * happened to write h2.
+     */
+    fun foreignCapable(method: AetherLink.Method): Boolean =
+        method == AetherLink.Method.MASQUE
+
+    /**
+     * 3.5.34: does the CURRENT shape allow Foreign IP? Capable method AND h3 —
+     * this gates the user's own H2 pick, which drops the option and sets Direct.
      */
     fun foreignSupported(method: AetherLink.Method, transport: String): Boolean =
-        method == AetherLink.Method.MASQUE && transport == "h3"
+        foreignCapable(method) && transport == "h3"
 
     /**
      * 3.5.33: Handshake via. Foreign IP needs plain MASQUE over H3 (Connection
@@ -179,11 +190,12 @@ object WarpParams {
     fun fates(s: AetherLink.Settings): List<AetherLink.Row> {
         val rows = mutableListOf<AetherLink.Row>()
         val masque = s.method.masque
-        // 3.5.34: one rule for every method — a shape that cannot run Foreign IP
-        // keeps its own transport (no silent h3 lift) and the row is marked not
-        // applied, exactly as the editor stops offering it.
-        val supported = foreignSupported(s.method, s.transport.token)
-        val transportRule = transport(s.transport.token, supported && s.foreign)
+        // 3.5.35: the method decides the lift, not the transport the link wrote:
+        // a plain MASQUE link that names a country is lifted to h3 (the row says
+        // so) and the handshake row reads Foreign IP; a chained shape keeps its
+        // own transport and reads Direct with the reason.
+        val capable = foreignCapable(s.method)
+        val transportRule = transport(s.transport.token, capable && s.foreign)
         val transport = transportRule.value ?: "h2"
         rows += AetherLink.Row("method", s.method.token, true)
         if (masque) rows += AetherLink.Row("transport", transport, true, transportRule.note)

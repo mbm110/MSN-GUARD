@@ -84,7 +84,7 @@ class SavedSettings(unittest.TestCase):
         self.assertIn('val handshakeVia = extras.remove("handshake_via")?.trim()?.ifEmpty { null }', LINK)
         self.assertIn('CoreConfig.MasqueMode.FOREIGN', SETTINGS)
         self.assertIn('val wantsForeign = (foreignOverride ?: settings.foreign) &&', SETTINGS)
-        self.assertIn('WarpParams.foreignSupported(settings.method, settings.transport.token)', SETTINGS)
+        self.assertIn('WarpParams.foreignCapable(settings.method)', SETTINGS)
         self.assertIn('val foreign = wantsForeign', SETTINGS)
         self.assertIn('skipped += settings.extras.keys', SETTINGS)
 

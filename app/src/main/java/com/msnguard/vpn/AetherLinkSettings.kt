@@ -111,13 +111,14 @@ object AetherLinkSettings {
         val scan = settings.scan.token.takeIf { it in SCANS }
         if (scan == null) skipped += "scan"
 
-        // 3.5.34: FOREIGN is explicit AND shape-checked: it is on only for plain
-        // MASQUE over H3 ([WarpParams.foreignSupported]) — the one shape the
-        // engine's FOREIGN_IP_PREF guard runs. A chained Masque Over Masque or
-        // Wireguard Over Masque link that asks for Foreign stays Direct here and
-        // says so, never half-applied. Direct always clears a previous FOREIGN.
+        // 3.5.35: FOREIGN is explicit AND method-checked: plain MASQUE is the only
+        // shape the engine's FOREIGN_IP_PREF guard runs, and it is capable even
+        // when the link wrote h2 — the transport below is lifted to h3 for it. A
+        // chained Masque Over Masque or Wireguard Over Masque link that asks for
+        // Foreign stays Direct here, with its own transport, and says so: never
+        // half-applied. Direct always clears a previous FOREIGN.
         val wantsForeign = (foreignOverride ?: settings.foreign) &&
-            WarpParams.foreignSupported(settings.method, settings.transport.token)
+            WarpParams.foreignCapable(settings.method)
         val foreign = wantsForeign
         if (settings.handshakeVia != null && settings.foreign && !wantsForeign) skipped += "handshake_via"
 
@@ -229,8 +230,11 @@ object AetherLinkSettings {
                 methodCoreName == "gool" -> AetherLink.Method.WARP_IN_WARP
                 else -> AetherLink.Method.WIREGUARD
             },
-            transport = AetherLink.Transport.of(prefs.getString(TRANSPORT_PREF, "h2")),
-            transportStated = prefs.getString(TRANSPORT_PREF, null) != null,
+            // 3.5.35: an armed FOREIGN ships H3 in the shared link even if the
+            // stored transport still says h2 — the same lift every other path does.
+            transport = if (foreign) AetherLink.Transport.H3
+                else AetherLink.Transport.of(prefs.getString(TRANSPORT_PREF, "h2")),
+            transportStated = if (foreign) true else prefs.getString(TRANSPORT_PREF, null) != null,
             ip = AetherLink.IpMode.of(prefs.getString(IP_PREF, "v4")),
             scan = AetherLink.Scan.of(prefs.getString(SCAN_PREF, "balanced")),
             sni = AetherLink.sniOf(sni),

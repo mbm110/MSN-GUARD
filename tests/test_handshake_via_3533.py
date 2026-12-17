@@ -73,9 +73,10 @@ class H3Rule(unittest.TestCase):
         self.assertIn('fun foreignSupported(method: AetherLink.Method, transport: String): Boolean', PARAMS)
         self.assertIn('foreign -> WarpParams.transport(settings.transport.token, true).value', SETTINGS)
         # The editor lifts the link's transport when the link points to Foreign.
-        # 3.5.34: the editor no longer lifts a link to H3 by itself; the lift
-        # lives in the plan's transport rule, for the supported shape only.
-        self.assertIn('var foreignChoice = draft.foreign && WarpParams.foreignSupported(draft.method, draft.transport.token)', editor())
+        # 3.5.35: the METHOD decides (foreignCapable), so a plain Masque link that
+        # wrote h2 is lifted to h3; a chained shape never is.
+        self.assertIn('var foreignChoice = draft.foreign && WarpParams.foreignCapable(draft.method)', editor())
+        self.assertIn('fun foreignCapable(method: AetherLink.Method): Boolean', PARAMS)
         self.assertIn('foreign -> WarpParams.transport(settings.transport.token, true).value', SETTINGS)
 
 
@@ -98,7 +99,7 @@ class Options(unittest.TestCase):
 
     def test_initial_value_from_the_link(self):
         s = editor()
-        self.assertIn('var foreignChoice = draft.foreign && WarpParams.foreignSupported(draft.method, draft.transport.token)', s)
+        self.assertIn('var foreignChoice = draft.foreign && WarpParams.foreignCapable(draft.method)', s)
         self.assertIn('val foreign: Boolean get() = WarpParams.isForeignRef(handshakeVia)', LINK)
         # A country (any) and an explicit Foreign reference are Foreign IP.
         self.assertIn('return isCountry(raw)', PARAMS)
@@ -109,7 +110,7 @@ class Options(unittest.TestCase):
 
     def test_plan_writes_a_real_boolean_not_leave_state(self):
         self.assertIn('val wantsForeign = (foreignOverride ?: settings.foreign) &&', SETTINGS)
-        self.assertIn('WarpParams.foreignSupported(settings.method, settings.transport.token)', SETTINGS)
+        self.assertIn('WarpParams.foreignCapable(settings.method)', SETTINGS)
         self.assertIn('val foreign = wantsForeign', SETTINGS)
         self.assertIn('foreign = foreign,', SETTINGS)
         self.assertNotIn('foreignState', SETTINGS)
@@ -120,7 +121,7 @@ class Options(unittest.TestCase):
     def test_save_records_the_pick_and_export_names_it(self):
         s = editor()
         self.assertIn('val appliedForeign = foreignChoice &&', s)
-        self.assertIn('WarpParams.foreignSupported(draft.method, draft.transport.token)', s)
+        self.assertIn('WarpParams.foreignCapable(draft.method)', s)
         self.assertIn('handshakeVia = if (appliedForeign) WarpParams.HANDSHAKE_FOREIGN else WarpParams.HANDSHAKE_DIRECT', s)
         self.assertIn('WARP handshake: Foreign IP (Psiphon helper, no country pinned)', s)
         self.assertIn('WARP handshake: Direct (no Psiphon helper, FOREIGN off)', s)
@@ -205,8 +206,8 @@ class Layout(unittest.TestCase):
 class Version(unittest.TestCase):
     def test_version_is_3_5_33_code_635(self):
         gradle = (ROOT / 'app/build.gradle.kts').read_text()
-        self.assertIn('versionCode = 636', gradle)
-        self.assertIn('versionName = "3.5.34"', gradle)
+        self.assertIn('versionCode = 637', gradle)
+        self.assertIn('versionName = "3.5.35"', gradle)
 
 
 if __name__ == '__main__':
