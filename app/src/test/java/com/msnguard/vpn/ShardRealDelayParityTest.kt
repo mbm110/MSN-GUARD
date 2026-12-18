@@ -147,9 +147,10 @@ class ShardRealDelayParityTest {
         assertFalse(sub.contains("ETag"))
         assertTrue(sub.contains("setRequestProperty(\"Cache-Control\", \"no-cache, no-store, max-age=0\")"))
         assertTrue(sub.contains("connection must stop, no previous list"))
-        assertTrue(manager.contains("no previous list, no automatic retry"))
-        // The manager never keeps a previous list as a fallback.
+        // The manager never keeps a previous list as a fallback, and its failure
+        // line says out loud that there is no automatic retry.
         val manager = managerSource()
+        assertTrue(manager.contains("no previous list, no automatic retry"))
         assertTrue(manager.contains("healthyQueue = emptyList()"))
         assertTrue(manager.contains("subscription update failed"))
         assertFalse(manager.contains("previous list as fallback") && !manager.contains("never a fallback"))
