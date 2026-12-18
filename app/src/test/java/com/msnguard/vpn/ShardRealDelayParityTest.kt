@@ -81,7 +81,13 @@ class ShardRealDelayParityTest {
         val gateFromRoot = File("app/src/main/java/com/msnguard/vpn/ShardWebProbe.kt")
         assertFalse(gate.isFile || gateFromRoot.isFile)
         val config = configSource()
-        assertFalse(config.contains("github.com"))
+        // The github.com rule lived only inside browserProxyRules; the stale
+        // comment naming github elsewhere in the file is not a routing rule.
+        val rulesFn = config.substringAfter("private fun browserProxyRules")
+            .substringBefore("\n    }\n", missingDelimiterValue = "")
+        assertFalse(rulesFn.contains("github.com"))
+        assertFalse(rulesFn.contains("put(\"domain\""))
+        assertFalse(config.contains("full:github.com"))
         assertFalse(config.contains("ShardWebProbe"))
         // The DNS-over-TCP rule that makes in-tunnel name resolution work stays.
         assertTrue(config.contains("put(\"port\", 53)"))
