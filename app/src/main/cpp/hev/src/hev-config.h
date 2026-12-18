@@ -34,6 +34,7 @@ const char *hev_config_get_tunnel_guid (void);
 unsigned int hev_config_get_tunnel_mtu (void);
 int hev_config_get_tunnel_multi_queue (void);
 int hev_config_get_tunnel_icmp (void);
+int hev_config_get_tunnel_reject_udp443 (void);
 
 const char *hev_config_get_tunnel_ipv4_address (void);
 const char *hev_config_get_tunnel_ipv6_address (void);

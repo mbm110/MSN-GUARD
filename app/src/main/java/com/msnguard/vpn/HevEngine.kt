@@ -85,7 +85,14 @@ object HevEngine : TunEngine {
         }
     }
 
-    override fun start(fd: ParcelFileDescriptor, socksPort: Int, mtu: Int, dnsOnly: Boolean): Boolean {
+    /** SHARD only: reject QUIC locally so browsers can immediately try TCP. */
+    fun startShard(fd: ParcelFileDescriptor, socksPort: Int, mtu: Int): Boolean =
+        startConfigured(fd, socksPort, mtu, false, rejectUdp443 = true)
+
+    override fun start(fd: ParcelFileDescriptor, socksPort: Int, mtu: Int, dnsOnly: Boolean): Boolean =
+        startConfigured(fd, socksPort, mtu, dnsOnly)
+
+    private fun startConfigured(fd: ParcelFileDescriptor, socksPort: Int, mtu: Int, dnsOnly: Boolean, rejectUdp443: Boolean = false): Boolean {
         if (isRunning) {
             // The native Hev thread is process-wide: if FOXY's own engine owns
             // it right now, we must NOT pretend we started it — our stop()
@@ -133,6 +140,7 @@ object HevEngine : TunEngine {
             // Hev requires an ipv6 or it defaults to fd00::1; keep it simple.
             appendLine("  ipv6: \"fd00::1/64\"")
             appendLine("  multi-queue: false")
+            if (rejectUdp443) appendLine("  reject-udp443: true")
             appendLine("socks5:")
             appendLine("  address: 127.0.0.1")
             appendLine("  port: $socksPort")

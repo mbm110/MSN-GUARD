@@ -22,6 +22,7 @@ static char tun_guid[64];
 static unsigned int tun_mtu;
 static int multi_queue;
 static int icmp;
+static int reject_udp443;
 
 static char tun_ipv4_address[16];
 static char tun_ipv6_address[64];
@@ -156,6 +157,8 @@ hev_config_parse_tunnel (yaml_document_t *doc, yaml_node_t *base)
                 strncpy (tun_ipv4_address, value, 16 - 1);
             else if (0 == strcmp (key, "ipv6"))
                 strncpy (tun_ipv6_address, value, 64 - 1);
+            else if (0 == strcmp (key, "reject-udp443"))
+                reject_udp443 = !strcasecmp (value, "true");
             else if (0 == strcmp (key, "icmp"))
                 icmp = !strcasecmp (value, "reply");
             else if (0 == strcmp (key, "post-up-script"))
@@ -473,6 +476,7 @@ hev_config_reset (void)
     tun_mtu = 8500;
     multi_queue = 0;
     icmp = 0;
+    reject_udp443 = 0;
 
     mapdns_address = 0;
     mapdns_port = 0;
@@ -584,6 +588,12 @@ int
 hev_config_get_tunnel_multi_queue (void)
 {
     return multi_queue;
+}
+
+int
+hev_config_get_tunnel_reject_udp443 (void)
+{
+    return reject_udp443;
 }
 
 int

@@ -135,21 +135,27 @@ class Lines(unittest.TestCase):
 class RefreshBeforeConnect(unittest.TestCase):
     def test_start_refreshes_before_reading(self):
         order = MANAGER.split("fun startLocked")[1]
-        self.assertLess(order.index("refreshForConnect(context)"),
-                        order.index("ShardSubscription.nodes(context)"))
+        # Fresh-response ownership replaces the old cache reader.
+        self.assertLess(order.index("refreshForConnect(context)"), order.index("val pool = refresh.nodes"))
+        self.assertNotIn("ShardSubscription.nodes(context)", order)
 
-    def test_failed_refresh_falls_back_to_the_stored_list(self):
-        self.assertIn("refresh failed (${refresh.reason}) — using the stored list", MANAGER)
+    def test_failed_refresh_stops_without_a_stored_list(self):
+        # No-cache requirement explicitly supersedes stored-list fallback.
+        gate = MANAGER.split("if (!refresh.ok)", 1)[1].split("val pool = refresh.nodes", 1)[0]
+        self.assertIn("subscription update failed:", gate)
+        self.assertIn("return false", gate)
+        self.assertNotIn("using the stored list", MANAGER)
 
-    def test_fast_refresh_has_short_timeouts_and_a_mirror(self):
-        self.assertIn("FAST_CONNECT_TIMEOUT_MS = 2_500", SUBSCRIPTION)
-        self.assertIn("FAST_READ_TIMEOUT_MS = 3_500", SUBSCRIPTION)
-        self.assertIn("MIRROR_URL", SUBSCRIPTION)
+    def test_fresh_fetch_keeps_original_full_download_budgets_without_mirror(self):
+        self.assertIn("CONNECT_TIMEOUT_MS = 12_000", SUBSCRIPTION)
+        self.assertIn("READ_TIMEOUT_MS = 20_000", SUBSCRIPTION)
+        self.assertNotIn("MIRROR_URL", SUBSCRIPTION)
 
 
 class RealDelay(unittest.TestCase):
     def test_rules_match_the_reference_probe(self):
-        self.assertIn("https://www.gstatic.com/generate_204", TESTER)
+        self.assertIn("https://github.com/robots.txt", TESTER)
+        self.assertIn("ShardWebProbe.check(port, left)", TESTER)
         self.assertIn("TIMEOUT_MS = 12_000", TESTER)
         self.assertIn("CONCURRENCY = 16", TESTER)
         self.assertIn("ATTEMPTS = 2", TESTER)
@@ -180,7 +186,7 @@ class RealDelay(unittest.TestCase):
         self.assertNotIn("measureAll", rotate)
 
     def test_every_result_is_logged_with_name_delay_or_reason(self):
-        self.assertIn('${r.delayMs} ms"', MANAGER)
+        self.assertIn('${r.delayMs} ms · gateway=$gatewayFamily · ${r.reason}', MANAGER)
         self.assertIn("unhealthy — ${r.reason}", MANAGER)
 
     def test_unbuildable_config_does_not_break_the_batch(self):
@@ -243,8 +249,8 @@ class Hysteria(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version_is_3_5_38(self):
-        self.assertIn("versionCode = 640", GRADLE)
-        self.assertIn('versionName = "3.5.38"', GRADLE)
+        self.assertIn("versionCode = 641", GRADLE)
+        self.assertIn('versionName = "3.5.39"', GRADLE)
 
     def test_unit_tests_for_the_shard_exist(self):
         self.assertTrue((ROOT / "app/src/test/java/com/msnguard/vpn/ShardParityTest.kt").exists())

@@ -315,7 +315,13 @@ icmp6_send_response(struct pbuf *p, u8_t code, u32_t data, u8_t type)
   reply_dest = ip6_current_src_addr();
 
   /* Select an address to use as source. */
-  reply_src = ip_2_ip6(ip6_select_source_address(netif, reply_dest));
+  if (netif_is_flag_set(netif, NETIF_FLAG_REJECT_UDP443) &&
+      type == ICMP6_TYPE_DUR && code == ICMP6_DUR_PORT) {
+    /* SHARD's transparent netif has only ::1, not the app's TUN address. */
+    reply_src = ip6_current_dest_addr();
+  } else {
+    reply_src = ip_2_ip6(ip6_select_source_address(netif, reply_dest));
+  }
   if (reply_src == NULL) {
     ICMP6_STATS_INC(icmp6.rterr);
     return;

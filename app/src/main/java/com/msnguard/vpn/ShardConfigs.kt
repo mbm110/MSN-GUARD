@@ -577,6 +577,8 @@ object ShardConfigs {
         dialViaPort: Int? = null,
         reverseChain: Boolean = false,
         reverseUdp: Boolean = false,
+        // SHARD browser DNS and web-gate traffic must test the node, not FakeDNS/direct.
+        browserDnsTcp: Boolean = false,
     ): String {
         // Keep the Exit outbound un-muxed. WireGuard's UDP handshake needs the
         // plain VLESS transport here; mux can reuse the wrong TLS/SNI session and
@@ -601,13 +603,18 @@ object ShardConfigs {
                     })
                 })
             }
-            .put(
-                JSONObject().apply {
-                    put("tag", "dns-out")
-                    put("protocol", "dns")
-                    put("settings", JSONObject().apply { put("userLevel", 1) })
-                }
-            )
+            .apply {
+                // Smart Split appends its own dns-out with nonIPQuery=drop below.
+                // Xray rejects duplicate outbound tags; keep the shared legacy shape
+                // unchanged and remove the duplicate only for SHARD's browser path.
+                if (!browserDnsTcp || smartSplit == null) put(
+                    JSONObject().apply {
+                        put("tag", "dns-out")
+                        put("protocol", "dns")
+                        put("settings", JSONObject().apply { put("userLevel", 1) })
+                    }
+                )
+            }
             .put(
                 JSONObject().apply {
                     put("tag", "blackhole")
@@ -759,7 +766,7 @@ object ShardConfigs {
                     "routing",
                     JSONObject().put(
                         "rules",
-                        JSONArray().put(
+                        browserProxyRules(browserDnsTcp).put(
                             JSONObject().apply {
                                 put("type", "field")
                                 put("port", 53)
@@ -782,9 +789,32 @@ object ShardConfigs {
             }
             if (smartSplit != null) {
                 put("dns", smartSplitDns(context))
-                put("routing", JSONObject().put("rules", smartSplitRules(context)))
+                put("routing", JSONObject().put("rules", smartSplitRules(context, browserDnsTcp)))
             }
         }.toString()
+    }
+
+    /**
+     * Only SHARD opts in: DNS TCP must reach a real resolver instead of FakeDNS,
+     * and the HTTPS web gate must test the node rather than Smart Split's direct leg.
+     * UDP/53 and every other resolver keep the existing DNS rule and reverse map.
+     */
+    private fun browserProxyRules(enabled: Boolean): JSONArray = JSONArray().apply {
+        if (!enabled) return@apply
+        put(JSONObject().apply {
+            put("type", "field")
+            put("network", "tcp")
+            put("ip", JSONArray().put("1.1.1.1").put("8.8.8.8"))
+            put("port", 53)
+            put("outboundTag", "proxy")
+        })
+        put(JSONObject().apply {
+            put("type", "field")
+            put("network", "tcp")
+            put("domain", JSONArray().put("full:github.com"))
+            put("port", 443)
+            put("outboundTag", "proxy")
+        })
     }
 
     /**
@@ -1271,12 +1301,12 @@ object ShardConfigs {
      *   is not a browser: a default-deny would break every app whose protocol the
      *   sniffer does not recognise, and this config is carrying the whole device.
      */
-    private fun smartSplitRules(context: Context): JSONArray {
+    private fun smartSplitRules(context: Context, browserDnsTcp: Boolean = false): JSONArray {
         fun rule(build: JSONObject.() -> Unit) = JSONObject().apply {
             put("type", "field")
             build()
         }
-        return JSONArray()
+        return browserProxyRules(browserDnsTcp)
             // 1. The DoH resolver's own TLS, back through the fragmenter.
             .put(rule {
                 put("inboundTag", JSONArray().put("doh"))

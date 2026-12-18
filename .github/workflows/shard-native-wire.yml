@@ -1,0 +1,28 @@
+name: SHARD native QUIC packet regression
+
+on:
+  pull_request:
+    paths:
+      - 'app/src/main/cpp/hev/**'
+      - 'tests/native/shard_quic_lwip.c'
+      - 'tests/test_shard_native_wire_ci.py'
+      - '.github/workflows/shard-native-wire.yml'
+  push:
+    branches: [master, shard-rewrite, feature/lantern-prototype, header-toggle]
+    paths:
+      - 'app/src/main/cpp/hev/**'
+      - 'tests/native/shard_quic_lwip.c'
+      - 'tests/test_shard_native_wire_ci.py'
+      - '.github/workflows/shard-native-wire.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wire:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Real lwIP packet ingress and ICMP wire bytes
+        run: python3 -m unittest discover -s tests -p 'test_shard_native_wire_ci.py' -v

@@ -376,6 +376,36 @@ again:
 #endif /* CHECKSUM_CHECK_UDP */
   }
 
+  /* SHARD's SOCKS front is TCP-only. Reject QUIC before creating a pretend
+   * PCB/session. IP reassembly and extension-header parsing have run here,
+   * and (unlike before ip_input) ICMPv6's current-netif/address context exists.
+   * Restore the original IP header, quote it, then free once.
+   * DNS and every other UDP destination retain their existing path. */
+  if (netif_is_flag_set(inp, NETIF_FLAG_REJECT_UDP443) && dest == 443 &&
+      ip_current_header_proto() != IP_PROTO_UDPLITE && !broadcast &&
+      !ip_addr_ismulticast(ip_current_dest_addr()) &&
+      !ip_addr_isany(ip_current_src_addr()) &&
+      !ip_addr_ismulticast(ip_current_src_addr())) {
+    /* The production TUN port disables CHECKSUM_CHECK_UDP globally. Validate
+     * only this opt-in error path; never emit an ICMP for corrupt input. The
+     * IPv6 base next-header may be an extension, not UDP (already parsed). */
+    if (lwip_ntohs(udphdr->len) != p->tot_len ||
+        (ip_current_is_v6() && udphdr->chksum == 0) ||
+        (udphdr->chksum != 0 &&
+         ip_chksum_pseudo(p, IP_PROTO_UDP, p->tot_len,
+                          ip_current_src_addr(), ip_current_dest_addr()) != 0)) {
+      pbuf_free(p);
+      goto end;
+    }
+#if LWIP_ICMP || LWIP_ICMP6
+    pbuf_header_force(p, (s16_t)ip_current_header_tot_len());
+    icmp_port_unreach(ip_current_is_v6(), p);
+#endif
+    UDP_STATS_INC(udp.drop);
+    pbuf_free(p);
+    goto end;
+  }
+
   if (for_us) {
     if (pbuf_remove_header(p, UDP_HLEN)) {
       /* Can we cope with this failing? Just assert for now */

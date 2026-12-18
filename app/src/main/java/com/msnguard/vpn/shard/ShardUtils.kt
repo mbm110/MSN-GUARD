@@ -45,8 +45,11 @@ internal object ShardUtils {
     fun isPureIpAddress(value: String): Boolean {
         if (value.isEmpty()) return false
         val v = value.removeSurrounding("[", "]")
-        return v.matches(Regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$")) ||
-            v.contains(":") && v.matches(Regex("^[0-9a-fA-F:]+$"))
+        if (v.matches(Regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$"))) return true
+        if (!v.contains(":")) return false
+        // URI validates the literal without DNS. A hex-only check misses valid
+        // IPv4-embedded forms (::ffff:192.0.2.1) and treats them as TLS names.
+        return try { URI("http://[$v]").host != null } catch (_: Exception) { false }
     }
 
     fun isDomainName(input: String?): Boolean {

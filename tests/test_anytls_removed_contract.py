@@ -104,8 +104,10 @@ class Wiring(unittest.TestCase):
             with self.subTest(token=gone):
                 self.assertNotIn(gone, SHARD_MANAGER)
         self.assertIn("get() = running.get() && process?.isAlive == true", SHARD_MANAGER)
-        self.assertIn("fun isHealthy(): Boolean = isRunning && ShardProbe.check(listenPort, PROBE_TIMEOUT_MS)",
-                      SHARD_MANAGER)
+        # Website-aware health replaces 204-only health; still no second engine.
+        health = SHARD_MANAGER.split("fun isHealthy(): Boolean", 1)[1]
+        self.assertIn("if (!isRunning) return false", health)
+        self.assertIn("ShardWebProbe.check(listenPort, PROBE_TIMEOUT_MS)", health)
 
     def test_codebook_mirrors_are_both_clean(self):
         for source in (REDACTOR, DECODER):

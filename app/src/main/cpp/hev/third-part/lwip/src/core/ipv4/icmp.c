@@ -350,8 +350,15 @@ icmp_send_response(struct pbuf *p, u8_t type, u8_t code)
   /* increase number of messages attempted to send */
   MIB2_STATS_INC(mib2.icmpoutmsgs);
 
-  /* Keep IP header + up to 8 bytes */
+  /* Keep the legacy quote size unless SHARD explicitly opts in. IPv4
+   * options are part of the original header, not the 8 transport bytes. */
+  iphdr = (struct ip_hdr *)p->payload;
   response_pkt_len = IP_HLEN + ICMP_DEST_UNREACH_DATASIZE;
+  if (ip_current_netif() != NULL &&
+      netif_is_flag_set(ip_current_netif(), NETIF_FLAG_REJECT_UDP443) &&
+      type == ICMP_DUR && code == ICMP_DUR_PORT) {
+    response_pkt_len = IPH_HL_BYTES(iphdr) + ICMP_DEST_UNREACH_DATASIZE;
+  }
   if (p->tot_len < response_pkt_len) {
     response_pkt_len = p->tot_len;
   }
@@ -366,7 +373,6 @@ icmp_send_response(struct pbuf *p, u8_t type, u8_t code)
   LWIP_ASSERT("check that first pbuf can hold icmp message",
               (q->len >= (sizeof(struct icmp_hdr) + response_pkt_len)));
 
-  iphdr = (struct ip_hdr *)p->payload;
   LWIP_DEBUGF(ICMP_DEBUG, ("icmp_send_response: Sending ICMP type %02X for packet from ", type));
   ip4_addr_debug_print_val(ICMP_DEBUG, iphdr->src);
   LWIP_DEBUGF(ICMP_DEBUG, (" to "));
@@ -400,7 +406,16 @@ icmp_send_response(struct pbuf *p, u8_t type, u8_t code)
     }
 #endif
     ICMP_STATS_INC(icmp.xmit);
-    ip4_output_if(q, NULL, &iphdr_src, ICMP_TTL, 0, IP_PROTO_ICMP, netif);
+    /* This transparent netif owns only 127.0.0.1. A loopback source on a
+     * TUN reply is rejected by Android; impersonate the QUIC destination. */
+    if (netif_is_flag_set(netif, NETIF_FLAG_REJECT_UDP443) &&
+        type == ICMP_DUR && code == ICMP_DUR_PORT) {
+      ip4_addr_t reply_src;
+      ip4_addr_copy(reply_src, iphdr->dest);
+      ip4_output_if(q, &reply_src, &iphdr_src, ICMP_TTL, 0, IP_PROTO_ICMP, netif);
+    } else {
+      ip4_output_if(q, NULL, &iphdr_src, ICMP_TTL, 0, IP_PROTO_ICMP, netif);
+    }
   }
   pbuf_free(q);
 }

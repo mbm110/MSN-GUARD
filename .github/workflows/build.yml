@@ -6,13 +6,24 @@ on:
   pull_request:
     branches: [ master ]
   workflow_dispatch:
+    inputs:
+      deliver_apk:
+        description: 'Publish verified ARM64 installer to apk snapshot branch (no Release)'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Verify SHARD native packet fallback
+        run: python3 -m unittest discover -s tests -p 'test_shard_native_wire_ci.py' -v
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -228,3 +239,15 @@ jobs:
           name: arm64-v8a-apk-v${{ env.APP_VERSION }}
           path: dist/MSN-GUARD-v${{ env.APP_VERSION }}-arm64-v8a.apk
           if-no-files-found: error
+
+      - name: Preserve unit-test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-evidence-${{ github.sha }}
+          path: app/build/test-results/testReleaseUnitTest/*.xml
+          if-no-files-found: ignore
+
+      - name: Deliver verified ARM64 snapshot (explicit opt-in only)
+        if: github.event_name == 'workflow_dispatch' && inputs.deliver_apk && github.ref == 'refs/heads/dns-buttons-pingng'
+        run: python3 scripts/publish-apk-snapshot.py

@@ -114,6 +114,8 @@ extern "C" {
 /** If set, the netif to pretend that every host for ICMP packets.
  * Set by the user. */
 #define NETIF_FLAG_PRETEND_ICMP 0x200U
+/** Opt-in TCP-only SHARD path: send port-unreachable for UDP/443. */
+#define NETIF_FLAG_REJECT_UDP443 0x400U
 
 /* If set, the netif to pretend that every host for TCP/UDP and ICMP packets. */
 #define NETIF_FLAG_PRETEND (NETIF_FLAG_PRETEND_TCP | NETIF_FLAG_PRETEND_UDP | NETIF_FLAG_PRETEND_ICMP)

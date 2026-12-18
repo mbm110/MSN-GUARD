@@ -23,13 +23,11 @@ import android.content.Context
  *
  * ## What replaced the background refresh
  *
- * The foreground path only: [MainActivity] calls
- * [ShardSubscription.refreshIfDue] (plus the RemotePolicy and SmartSplit
- * equivalents) in `onCreate`, and [MsnGuardVpnService] refreshes them
- * too when a session starts. `refreshIfDue` holds a min-interval and a
- * single-flight flag, so whichever call arrives second returns the cached
- * count and does no I/O: opening the app already keeps every list fresh,
- * with zero cost once the app is closed.
+ * [ShardSubscription.refreshForConnect] fetches the publisher's full body
+ * for each connection attempt, without retaining configs. Opening the app
+ * only deletes the obsolete subscription cache. There is no automatic list
+ * refresh, timer or replacement worker; an explicit settings check is also
+ * fresh and cannot supply configs to a later connect.
  */
 class ShardRefreshJob {
 

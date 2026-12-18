@@ -17,7 +17,8 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * Rules taken from the reference probe (measureInstDelay in libv2ray_utils.go):
  *
- *  * target `https://www.gstatic.com/generate_204` — the default delay-test URL;
+ *  * budgets originate in the reference; the website gate now requires tunneled
+ *    A/AAAA resolution and authenticated https://github.com/robots.txt;
  *  * TLS handshake budget 6 s, the whole measurement 12 s;
  *  * two attempts per config, the faster successful one is the result;
  *  * HTTP 200 or 204 with the body read; anything else is a failure;
@@ -34,7 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger
 object ShardRealDelayTester {
 
     const val UNTESTED = -1L
-    const val DELAY_TEST_URL = "https://www.gstatic.com/generate_204"
+    const val DELAY_TEST_URL = "https://github.com/robots.txt"
 
     /** Whole measurement budget per config, both attempts included. */
     const val TIMEOUT_MS = 12_000
@@ -80,8 +81,11 @@ object ShardRealDelayTester {
                 if (results[index] != null) return
                 results[index] = r
             }
-            try { onResult?.invoke(r) } catch (_: Exception) {}
-            try { onProgress?.invoke(done.incrementAndGet(), total) } catch (_: Exception) {}
+            synchronized(lock) {
+                // Progress counters/UI callbacks must observe one ordered stream.
+                try { onResult?.invoke(r) } catch (_: Exception) {}
+                try { onProgress?.invoke(done.incrementAndGet(), total) } catch (_: Exception) {}
+            }
         }
 
         val working = nodes.indices.map { it to nodes[it] }
@@ -216,18 +220,27 @@ object ShardRealDelayTester {
     ): NodeResult {
         val deadline = System.currentTimeMillis() + TIMEOUT_MS
         var best = UNTESTED
+        var bestReason = ""
         var lastReason = "timeout"
         for (attempt in 0 until ATTEMPTS) {
             if (cancelFlag()) return NodeResult(node, UNTESTED, "cancelled")
-            if (System.currentTimeMillis() >= deadline) break
-            val t = ShardProbe.timed(port, deadline)
-            if (t.ok) {
-                if (best < 0 || t.ms < best) best = t.ms
+            val left = (deadline - System.currentTimeMillis()).coerceAtMost(TIMEOUT_MS.toLong()).toInt()
+            if (left <= 0) break
+            // Count only real DNS + authenticated HTTPS, never a domain-form
+            // 204 which bypasses the browser's DNS and address-family path.
+            val started = System.nanoTime()
+            val web = ShardWebProbe.check(port, left)
+            val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+            if (web.first) {
+                if (best < 0 || elapsed < best) {
+                    best = elapsed
+                    bestReason = web.second
+                }
             } else {
-                lastReason = t.reason
+                lastReason = web.second
             }
         }
-        val r = if (best >= 0) NodeResult(node, best, "ok") else NodeResult(node, UNTESTED, lastReason)
+        val r = if (best >= 0) NodeResult(node, best, bestReason) else NodeResult(node, UNTESTED, lastReason)
         recordHealth(context, r)
         return r
     }

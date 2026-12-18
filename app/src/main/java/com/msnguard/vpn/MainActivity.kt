@@ -706,23 +706,19 @@ class MainActivity : Activity() {
         // leaves the app, the app must draw ZERO battery — no background
         // wake-ups of any kind. A periodic job that wakes the process every
         // 6 hours while the app is closed violated it by design. The
-        // foreground refreshIfDue calls below already keep every list fresh
-        // each time the app opens: they return without I/O when the cache
-        // is young, and their min-interval/single-flight flags prevent any
-        // double fetch. What stays here instead is a CANCEL: any device
+        // policy refreshes below are independent; SHARD itself fetches only
+        // at connect time or on an explicit settings check. What stays here
+        // instead is a CANCEL: any device
         // upgrading from an older build still carries the old registration
         // in its JobScheduler table (manifest-declared services are how it
         // re-registers), and one pending job could still fire once after
         // "uninstall-grade" silence. Cancelling the id here, on every
         // launch, retires those stale registrations for good.
         ShardRefreshJob.cancel(this)
-        // And one opportunistic refresh now. The job's window is up to six hours
-        // wide; someone who installs the app and taps SHARD immediately should not
-        // have to wait for it. Returns without I/O if the list is already fresh.
-        ShardSubscription.refreshIfDue(this)
-        // Same trigger for the edge and geo-blocked lists. Separate file, separate
-        // ETag, same 6-hour floor — see [RemotePolicy]. Cheap enough to sit next to
-        // the subscription fetch: a 304 is a few hundred bytes.
+        // SHARD configs are never retained or prefetched on launch. Remove the
+        // obsolete on-disk subscription; each connect downloads its own body.
+        ShardSubscription.clearLegacyCache(this)
+        // Independent edge and geo-blocked policies retain their own cadence.
         RemotePolicy.refreshIfDue(this)
         // And the Smart Split fragment profiles, on the same triggers and the
         // same floor — see [SmartSplitSub]. Same shape: a 304 costs nothing.
@@ -10118,11 +10114,9 @@ class MainActivity : Activity() {
         //
         // ↓ moved to after ABOUT, see below.
 
-        // SHARD has exactly one setting, and it is not really a setting: the node
-        // list. Everything else about this transport is automatic by design — the
-        // user asked for a button that connects, not a config screen — so the only
-        // thing worth surfacing is whether the list is current and a way to
-        // refresh it by hand when someone is standing in front of a fresh block.
+        // The node-list row checks publisher availability and displays only
+        // numeric metadata. Its response cannot seed a later connection: each
+        // connect must fetch another full, fresh subscription body.
         //
         // No "Over WARP" row here, unlike Psiphon and Tor. It was considered and
         // rejected: SHARD's nodes are reached over TLS on 443 through Cloudflare,
@@ -10131,8 +10125,7 @@ class MainActivity : Activity() {
         // destroys the fragmentation's effect — the DPI sees the outer tunnel.
         content.addView(expandableSection(Strings.t("SHARD"), id = "SHARD", iconRes = R.drawable.ic_shard, iconSizeDp = 22) { body ->
             shardPoolRow = navRow(Strings.t("Node list"), shardPoolSummary()) {
-                // force = true: the whole point of tapping this is to bypass the
-                // six-hour interval the background job honours.
+                // User-triggered check only; no retained subscription body.
                 shardPoolRow?.setValue(Strings.t("Updating…"))
                 // The policy file rides the same tap. It is what decides how many paths
                 // each node has, so refreshing the node list without it would leave the
@@ -10143,12 +10136,16 @@ class MainActivity : Activity() {
                 // would leave a stale fragment ladder for the next Smart Split
                 // connect.
                 SmartSplitSub.refreshIfDue(this@MainActivity, force = true)
-                ShardSubscription.refreshIfDue(this@MainActivity, force = true) { count ->
+                ShardSubscription.checkFresh(this@MainActivity) { result ->
                     runOnUiThread {
-                        shardPoolRow?.setValue(shardPoolSummary())
-                        toastShort(
-                            if (count > 0) Strings.tf("%s nodes available", count) else Strings.t("Could not update the list")
-                        )
+                        if (result.ok) {
+                            shardPoolRow?.setValue(shardPoolSummary())
+                            toastShort(Strings.tf("%s nodes available", result.count))
+                        } else {
+                            val failure = Strings.t("Could not update the list") + ": " + result.reason
+                            shardPoolRow?.setValue(failure)
+                            toastShort(failure)
+                        }
                     }
                 }
             }
@@ -18136,19 +18133,17 @@ class MainActivity : Activity() {
         val count = ShardSubscription.cachedCount(this)
         val last = ShardSubscription.lastCheckMillis(this)
         if (count <= 0) return Strings.t("Tap to download")
-        // Paths, not nodes: each node is tried through several CDN edges, and the
-        // number of distinct routes is what actually decides whether a connect
-        // finds something. Taken from the refresh rather than multiplied here,
-        // because nodes that are not CDN-fronted are not fanned out at all.
+        // Historical count/path estimate only. No configs are stored; even a
+        // check made just now does not supply the next connection's pool.
         val paths = ShardSubscription.cachedPathCount(this)
-        if (last <= 0L) return "$count nodes · $paths paths · built in"
+        if (last <= 0L) return Strings.t("Tap to download")
         val ageMs = System.currentTimeMillis() - last
         val age = when {
             ageMs < 60 * 60 * 1000L -> "just now"
             ageMs < 24 * 60 * 60 * 1000L -> "${ageMs / (60 * 60 * 1000L)}h ago"
             else -> "${ageMs / (24 * 60 * 60 * 1000L)}d ago"
         }
-        return "$count nodes · $paths paths · $age"
+        return "$count nodes · $paths paths · $age · no configs stored"
     }
 
     /**

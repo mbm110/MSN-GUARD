@@ -6,7 +6,9 @@ internal object VlessFmt : ShardFmtBase() {
     fun parse(str: String): ShardProfile? = try {
         val config = ShardProfile.create(ShardType.VLESS)
         val uri = URI(ShardUtils.fixIllegalUrl(str))
-        if (uri.rawQuery.isNullOrEmpty()) return null
+        // A VLESS link may omit the optional query (encryption defaults to none).
+        // Still require a dialable authority rather than importing an empty node.
+        if (ShardUtils.idnHost(uri).isEmpty() || uri.port !in 1..65535) return null
         val qp = getQueryParam(uri)
         config.remarks = ShardUtils.decodeURIComponent(uri.fragment.orEmpty()).let { if (it.isEmpty()) "none" else it }
         config.server = ShardUtils.idnHost(uri)

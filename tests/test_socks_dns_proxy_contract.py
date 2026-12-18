@@ -160,13 +160,14 @@ class FrontPublishing(unittest.TestCase):
         self.assertIn("listenPort: Int = LISTEN_PORT", self.start)
         self.assertIn("InetAddress.getByName(listenHost), listenPort", self.start)
 
-    def test_every_other_caller_keeps_the_old_single_argument_form(self):
+    def test_non_shard_caller_keeps_default_behavior(self):
         calls = re.findall(r"ShardSocksFront\.start\(([^)]*)\)", SERVICE)
-        with_host = [c for c in calls if c.count(",") == 2]
-        plain = [c for c in calls if "," not in c]
-        self.assertEqual(len(with_host), 1, calls)
-        self.assertIn("upstream, host, port", with_host[0])
-        self.assertGreaterEqual(len(plain), 1, calls)
+        # SHARD opts in; shared SlipNet proxy preserves its original arguments.
+        scoped = [c for c in calls if "shardSession = true" in c]
+        defaults = [c for c in calls if "shardSession" not in c]
+        self.assertEqual(scoped, ["ShardManager.liveSocksPort, shardSession = true"])
+        self.assertEqual(defaults, ["upstream, host, port"])
+        self.assertIn("shardSession: Boolean = false", FRONT)
 
     def test_a_udp_flow_is_refused_out_loud(self):
         # 3.4.75: on the MasterDNS family the engine's own listener answers UDP
@@ -229,8 +230,8 @@ class LivenessAndTeardown(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 640", GRADLE)
-        self.assertIn('versionName = "3.5.38"', GRADLE)
+        self.assertIn("versionCode = 641", GRADLE)
+        self.assertIn('versionName = "3.5.39"', GRADLE)
 
 
 if __name__ == "__main__":

@@ -31,10 +31,10 @@ class ExitStopContract(unittest.TestCase):
         self.assertIn("ShardRefreshJob.cancel(this)", MAIN)
 
     def test_the_foreground_refresh_still_exists(self):
-        # The feature itself is preserved: opening the app refreshes every
-        # list. Those calls must stay — removing the background job must not
-        # take the foreground refresh with it.
-        self.assertIn("ShardSubscription.refreshIfDue(this)", MAIN)
+        # SHARD now fetches per connect, never on launch; independent policy
+        # refreshes remain foreground-only and the retired cache is removed.
+        self.assertIn("ShardSubscription.clearLegacyCache(this)", MAIN)
+        self.assertNotIn("ShardSubscription.refreshIfDue(this)", MAIN)
         self.assertIn("RemotePolicy.refreshIfDue(this)", MAIN)
         self.assertIn("SmartSplitSub.refreshIfDue(this)", MAIN)
 

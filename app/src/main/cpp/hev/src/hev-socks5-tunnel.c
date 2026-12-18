@@ -481,6 +481,10 @@ gateway_init (void)
     netif_set_default (netif);
     netif_set_flags (netif, NETIF_FLAG_PRETEND_TCP);
     netif_set_flags (netif, NETIF_FLAG_PRETEND_UDP);
+    /* _netif is static and reused across sessions; clear before each opt-in. */
+    netif_clear_flags (netif, NETIF_FLAG_REJECT_UDP443);
+    if (hev_config_get_tunnel_reject_udp443 ())
+        netif_set_flags (netif, NETIF_FLAG_REJECT_UDP443);
 
     if (hev_config_get_tunnel_icmp ())
         netif_set_flags (netif, NETIF_FLAG_PRETEND_ICMP);

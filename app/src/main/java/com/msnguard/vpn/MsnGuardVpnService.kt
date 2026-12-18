@@ -4189,11 +4189,11 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 // The front end is pointed at the tunnel xray left serving:
                 // 1824. ShardManager exposes one accessor so this call site
                 // never hardcodes the port.
-                if (!ShardSocksFront.start(ShardManager.liveSocksPort)) {
+                if (!ShardSocksFront.start(ShardManager.liveSocksPort, shardSession = true)) {
                     error("Could not start the UDP front-end")
                 }
                 activeSocksPort = ShardSocksFront.LISTEN_PORT
-                if (!TunEngineManager.start(this, tun!!, ShardSocksFront.LISTEN_PORT, mtu = shardMtu)) {
+                if (!TunEngineManager.start(this, tun!!, ShardSocksFront.LISTEN_PORT, mtu = shardMtu, shard = true)) {
                     error("Could not start device routing")
                 }
                 publishProgress(90) // front + tun2socks running — verification remains
@@ -5336,9 +5336,10 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             val upstreamMoved = tx != shardLastTx
             shardLastTx = tx
             shardLastRx = rx
+            // Telegram can receive while DNS/HTTPS is broken. Preserve the
+            // two-strike watchdog, but never let unrelated RX bypass the web gate.
             if (downstreamMoved) {
-                shardStrikes = 0
-                return null
+                shardIdleProbeTick = 0
             }
 
             // Idle session with the screen off: do not probe at all on most ticks.
@@ -5356,7 +5357,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             // probe for four ticks is exactly how the dead-edge session stayed
             // unrotated. Battery cost is bounded — this needs traffic to trigger,
             // and traffic means the radio is already awake.
-            if (!isScreenInteractive() && !upstreamMoved) {
+            if (!isScreenInteractive() && !upstreamMoved && !downstreamMoved) {
                 shardIdleProbeTick++
                 if (shardIdleProbeTick < SHARD_SLEEP_PROBE_TICKS) return null
                 shardIdleProbeTick = 0
@@ -5376,7 +5377,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             if (shardStrikes < SHARD_STRIKES_BEFORE_ROTATE) {
                 ConnectionLog.record(
                     if (upstreamMoved) {
-                        "SHARD: node not answering while apps retry ($shardStrikes/$SHARD_STRIKES_BEFORE_ROTATE)"
+                        "SHARD: website DNS/HTTPS failed while apps send traffic ($shardStrikes/$SHARD_STRIKES_BEFORE_ROTATE)"
                     } else {
                         "SHARD: probe missed ($shardStrikes/$SHARD_STRIKES_BEFORE_ROTATE) — waiting, traffic is idle"
                     }
@@ -5385,7 +5386,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             }
             shardStrikes = 0
             return if (upstreamMoved) {
-                "the node accepted traffic but answered nothing"
+                "website DNS/HTTPS failed even though another app may still work"
             } else {
                 "the node stopped answering"
             }

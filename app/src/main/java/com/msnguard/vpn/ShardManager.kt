@@ -273,9 +273,9 @@ object ShardManager {
             if (process === proc) {
                 process = null
                 logThread = null
+                running.set(false)
+                activeNode = null
             }
-            running.set(false)
-            activeNode = null
         }, "shard-stop").start()
     }
 
@@ -430,25 +430,29 @@ object ShardManager {
         listenPort = port
         logCoreVersion(context)
 
-        // 1) Refresh the list before reading it. Short budget: if the network or
-        // the mirror does not answer, the stored list is what we work from and
-        // the log says so — a failed refresh never strands the connect.
+        // 1) A fresh publisher response is mandatory for every new connect.
+        // The queue is session-only, never a fallback for a failed download.
+        healthyQueue = emptyList()
+        healthyDelays = emptyList()
+        queueIndex = 0
+        killProcess()
+        try { onDetail?.invoke(Strings.t("Updating SHARD subscription…")) } catch (_: Exception) {}
         val refresh = ShardSubscription.refreshForConnect(context)
-        if (refresh.ok) {
-            ConnectionLog.record(
-                "$TAG refresh ok — ${refresh.count} configs · ${refresh.rawLines} raw lines · ${refresh.source}"
-            )
-        } else {
-            ConnectionLog.record("$TAG refresh failed (${refresh.reason}) — using the stored list")
-        }
-
-        val pool: List<ShardNode> = ShardSubscription.nodes(context)
-        if (pool.isEmpty()) {
-            lastError = "no nodes available"
-            ConnectionLog.record("$TAG pool empty — refresh failed and the stored list is unusable")
+        if (stopRequestedDuringStart) {
+            lastError = "connect cancelled"
             return false
         }
-        val counts = ShardSubscription.lastCounts(context)
+        if (!refresh.ok) {
+            lastError = "subscription update failed: ${refresh.reason}"
+            ConnectionLog.record("$TAG $lastError — connection stopped; no previous list")
+            try { onDetail?.invoke(lastError) } catch (_: Exception) {}
+            return false
+        }
+        ConnectionLog.record(
+            "$TAG subscription updated — ${refresh.count} configs · ${refresh.rawLines} raw lines · ${refresh.source}"
+        )
+        val pool = refresh.nodes
+        val counts = refresh.counts
         ConnectionLog.record(
             "$TAG pool: ${pool.size} configs read" +
                 (counts?.let { " (raw ${it.rawLines}, headers ${it.headers}, exact duplicates ${it.exactDuplicates}, invalid ${it.invalid})" } ?: "")
@@ -488,7 +492,12 @@ object ShardManager {
                 if (r.ok) {
                     healthySoFar++
                     if (fastestSoFar < 0 || r.delayMs < fastestSoFar) fastestSoFar = r.delayMs
-                    ConnectionLog.record("$TAG test ${LogRedactor.nodeTag(r.node.key)}: ${r.delayMs} ms")
+                    val gatewayFamily = when {
+                        r.node.address.contains(':') -> "IPv6"
+                        com.msnguard.vpn.shard.ShardUtils.isPureIpAddress(r.node.address) -> "IPv4"
+                        else -> "domain (gateway family not observable)"
+                    }
+                    ConnectionLog.record("$TAG test ${LogRedactor.nodeTag(r.node.key)}: ${r.delayMs} ms · gateway=$gatewayFamily · ${r.reason}")
                 } else {
                     ConnectionLog.record("$TAG test ${LogRedactor.nodeTag(r.node.key)}: unhealthy — ${r.reason}")
                 }
@@ -551,8 +560,20 @@ object ShardManager {
                 "$TAG connecting to ${LogRedactor.nodeTag(node.key)} (${queueIndex + 1}/${healthyQueue.size}, measured ${measured} ms)"
             )
             if (connectOne(context, node, verboseLog, port)) {
-                ConnectionLog.record("$TAG up on $port via ${LogRedactor.nodeTag(node.key)}")
-                return true
+                val web = ShardWebProbe.check(port, ShardRealDelayTester.TIMEOUT_MS)
+                if (stopRequestedDuringStart) {
+                    killProcess()
+                    lastError = "connect cancelled"
+                    return false
+                }
+                if (web.first) {
+                    ConnectionLog.record("$TAG up on $port via ${LogRedactor.nodeTag(node.key)}; ${web.second}")
+                    return true
+                }
+                lastError = "website check failed: ${web.second}"
+                ConnectionLog.record("$TAG ${LogRedactor.nodeTag(node.key)} $lastError — next healthy config")
+                killProcess()
+                activeNode = null
             }
             ConnectionLog.record(
                 "$TAG ${LogRedactor.nodeTag(node.key)} could not connect (${lastError.ifBlank { "unknown" }}) — next healthy config"
@@ -588,7 +609,7 @@ object ShardManager {
             return false
         }
 
-        val config = ShardConfigs.tunnelConfig(context, node, listenHost, port, logLevel)
+        val config = ShardConfigs.tunnelConfig(context, node, listenHost, port, logLevel, browserDnsTcp = true)
         val configFile = ShardConfigs.writeConfig(context, "tunnel.json", config)
         if (stopRequestedDuringStart) {
             lastError = "connect cancelled"
@@ -664,7 +685,7 @@ object ShardManager {
             }
             ConnectionLog.record("$TAG Smart Split: tuning, ${profile.attempt}")
             val splitConfig = ShardConfigs.tunnelConfig(
-                context, winner, listenHost, port, logLevel, smartSplit = profile,
+                context, winner, listenHost, port, logLevel, smartSplit = profile, browserDnsTcp = true,
             )
             val splitFile = ShardConfigs.writeConfig(context, "tunnel.json", splitConfig)
             if (!launch(context, splitFile, TAG)) continue
@@ -743,17 +764,9 @@ object ShardManager {
         // list again. Only when the queue is spent does a fresh start() run.
         if (healthyQueue.isNotEmpty() && queueIndex + 1 < healthyQueue.size) {
             queueIndex++
-            val next = healthyQueue[queueIndex]
-            ConnectionLog.record(
-                "$TAG rotating to next healthy config ${LogRedactor.nodeTag(next.key)} (${queueIndex + 1}/${healthyQueue.size}, measured ${healthyDelays.getOrElse(queueIndex) { -1L }} ms)"
-            )
+            ConnectionLog.record("$TAG rotating to next healthy config (${queueIndex + 1}/${healthyQueue.size}); website path failed")
             stopRequestedDuringStart = false
             killProcess()
-            if (connectOne(context, next, verboseLog, port)) {
-                ConnectionLog.record("$TAG up on $port via ${LogRedactor.nodeTag(next.key)}")
-                return true
-            }
-            ConnectionLog.record("$TAG ${LogRedactor.nodeTag(next.key)} could not connect (${lastError.ifBlank { "unknown" }})")
             return connectFromQueue(context, verboseLog, port)
         }
         ConnectionLog.record("$TAG healthy list spent — testing afresh")
@@ -767,6 +780,13 @@ object ShardManager {
      * that is alive and a port that accepts prove nothing about whether the node
      * on the far side still works.
      */
-    fun isHealthy(): Boolean = isRunning && ShardProbe.check(listenPort, PROBE_TIMEOUT_MS)
+    fun isHealthy(): Boolean {
+        if (!isRunning) return false
+        val result = ShardWebProbe.check(listenPort, PROBE_TIMEOUT_MS)
+        if (!result.first) {
+            ConnectionLog.record("$TAG website health failed (${result.second}); other app traffic is not website proof")
+        }
+        return result.first
+    }
 
 }

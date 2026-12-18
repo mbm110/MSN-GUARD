@@ -262,8 +262,8 @@ class The3_4_81FixesSurvive(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_the_build_is_3_4_83(self):
-        self.assertIn("versionCode = 640", GRADLE)
-        self.assertIn('versionName = "3.5.38"', GRADLE)
+        self.assertIn("versionCode = 641", GRADLE)
+        self.assertIn('versionName = "3.5.39"', GRADLE)
 
 
 if __name__ == "__main__":

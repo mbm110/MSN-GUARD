@@ -11,6 +11,12 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.io.Closeable
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Semaphore
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -39,6 +45,11 @@ import java.util.concurrent.atomic.AtomicLong
  *                                          └─ per-conid SOCKS5 UDP ASSOCIATE
  *                                             ──► xray SOCKS 1824 ──► node
  * ```
+ *
+ * With `shardSession = true`, Hev/Zeptun use native SOCKS UDP ASSOCIATE on
+ * a loopback relay. DNS datagrams (including opaque AAAA/HTTPS questions) use
+ * DNS-over-TCP through the core; other UDP envelopes pass through unchanged.
+ * The default false path remains the shared DNS-stream proxy/legacy behaviour.
  *
  * ## How this differs from [TorSocksFront]
  *
@@ -317,6 +328,53 @@ object ShardSocksFront {
     @Volatile
     private var connPool: ExecutorService? = null
 
+    /** Opt-in owner: every new socket/task belongs to this exact SHARD start. */
+    private class ShardSession(val socksPort: Int) : Closeable {
+        val active = AtomicBoolean(true)
+        val resources = ConcurrentHashMap.newKeySet<Closeable>()
+        val slots = Semaphore(MAX_ASSOCIATIONS)
+        val associations = ConcurrentHashMap<Int, Association>()
+        val dnsWorkers = ThreadPoolExecutor(
+            DNS_UPSTREAMS.size, DNS_UPSTREAMS.size, 0L, TimeUnit.MILLISECONDS,
+            ArrayBlockingQueue<Runnable>(MAX_ASSOCIATIONS),
+            java.util.concurrent.ThreadFactory { task ->
+                Thread(task, "shard-front-dns-tcp").apply { isDaemon = true }
+            },
+        )
+
+        fun own(resource: Closeable): Boolean {
+            resources.add(resource)
+            if (!active.get()) {
+                resources.remove(resource)
+                closeQuietly(resource)
+                return false
+            }
+            return true
+        }
+
+        fun release(resource: Closeable) {
+            resources.remove(resource)
+            closeQuietly(resource)
+        }
+
+        fun dns(task: () -> Unit) {
+            if (!active.get()) return
+            try { dnsWorkers.execute {
+                try { if (active.get()) task() } catch (_: Throwable) {}
+            } } catch (_: Exception) {}
+        }
+
+        override fun close() {
+            active.set(false)
+            dnsWorkers.shutdownNow()
+            resources.forEach { closeQuietly(it) }
+            resources.clear()
+            associations.clear()
+        }
+    }
+
+    @Volatile private var shardOwner: ShardSession? = null
+
     val isRunning: Boolean
         get() = running.get()
 
@@ -330,12 +388,15 @@ object ShardSocksFront {
      *   instead of silently binding somewhere else.
      * @param listenPort where to publish. Defaults to [LISTEN_PORT] so every
      *   existing caller keeps the old behaviour.
+     * @param shardSession enables native RFC1928 UDP and TCP-backed DNS only for
+     *   SHARD. Slipnet/DNS stream proxy callers deliberately leave it false.
      */
     @Synchronized
     fun start(
         socksPort: Int,
         listenHost: String = "127.0.0.1",
-        listenPort: Int = LISTEN_PORT
+        listenPort: Int = LISTEN_PORT,
+        shardSession: Boolean = false,
     ): Boolean {
         if (running.get()) {
             ConnectionLog.record("$TAG already running")
@@ -355,6 +416,8 @@ object ShardSocksFront {
 
         ConnectionLog.record("$TAG publishing SOCKS5 on $listenHost:$listenPort → $socksPort")
 
+        val owner = if (shardSession) ShardSession(socksPort) else null
+        shardOwner = owner
         serverSocket = server
         connPool = Executors.newCachedThreadPool()
         txBytes.set(0)
@@ -363,13 +426,14 @@ object ShardSocksFront {
 
         Thread({
             try {
-                while (running.get()) {
+                while (running.get() && !server.isClosed) {
                     val client = try {
                         server.accept()
                     } catch (e: Exception) {
                         if (running.get()) ConnectionLog.record("$TAG accept failed: ${e.message}")
                         break
                     }
+                    if (owner != null && !owner.own(client)) break
                     val pool = connPool
                     if (pool == null) {
                         closeQuietly(client)
@@ -381,9 +445,11 @@ object ShardSocksFront {
                             // default handler and kills the process. One dead flow
                             // must never do that.
                             try {
-                                handleClient(client)
+                                handleClient(client, owner)
                             } catch (_: Throwable) {
                                 closeQuietly(client)
+                            } finally {
+                                owner?.release(client)
                             }
                         }
                     } catch (e: Exception) {
@@ -402,6 +468,8 @@ object ShardSocksFront {
     @Synchronized
     fun stop() {
         if (!running.getAndSet(false)) return
+        shardOwner?.close()
+        shardOwner = null
         closeQuietly(serverSocket)
         serverSocket = null
         connPool?.shutdownNow()
@@ -416,9 +484,10 @@ object ShardSocksFront {
 
     // ---------------------------------------------------------------- SOCKS5
 
-    private fun handleClient(client: Socket) {
+    private fun handleClient(client: Socket, owner: ShardSession?) {
         try {
             client.tcpNoDelay = true
+            if (owner != null) client.soTimeout = UPSTREAM_CONNECT_TIMEOUT_MS
             val input = DataInputStream(BufferedInputStream(client.getInputStream()))
             val output = BufferedOutputStream(client.getOutputStream())
 
@@ -432,7 +501,13 @@ object ShardSocksFront {
                 closeQuietly(client)
                 return
             }
-            input.readFully(ByteArray(methodCount))
+            val methods = ByteArray(methodCount)
+            input.readFully(methods)
+            if (owner != null && methods.none { it == 0.toByte() }) {
+                output.write(byteArrayOf(5, 0xFF.toByte()))
+                output.flush()
+                return
+            }
             output.write(byteArrayOf(SOCKS_VERSION.toByte(), 0x00))
             output.flush()
 
@@ -442,7 +517,8 @@ object ShardSocksFront {
                 return
             }
             val command = input.read()
-            input.read() // reserved
+            val reserved = input.read()
+            if (owner != null && reserved != 0) { replyFailure(output, REP_GENERAL_FAILURE); return }
             val addressType = input.read()
             val host = when (addressType) {
                 ATYP_IPV4 -> {
@@ -473,6 +549,12 @@ object ShardSocksFront {
             }
             val port = ((input.read() and 0xFF) shl 8) or (input.read() and 0xFF)
 
+            if (owner != null) client.soTimeout = 0
+            if (command == CMD_UDP_ASSOCIATE && owner != null) {
+                serveNativeUdp(client, input, output, owner, host, port)
+                return
+            }
+
             if (command != CMD_CONNECT) {
                 // tun2socks never issues UDP ASSOCIATE itself — it uses udpgw for
                 // UDP — so on the SHARD path this is a client we do not serve.
@@ -494,13 +576,164 @@ object ShardSocksFront {
             // loopback.
             if (host == UDPGW_HOST && port == UDPGW_PORT) {
                 replySuccess(output)
-                serveUdpgw(client, input, output)
+                serveUdpgw(client, input, output, owner)
                 return
             }
 
-            relayThroughNode(client, host, port, output)
+            val target = if (owner != null && port == 53 && host == "198.18.0.2") DNS_UPSTREAMS.first() else host
+            relayThroughNode(client, target, port, output, if (owner != null) input else null, owner)
         } catch (e: Exception) {
             closeQuietly(client)
+        }
+    }
+
+    // ------------------------------------- SHARD-only RFC 1928 UDP bridge
+
+    private class UdpEnvelope(val headerSize: Int, val port: Int)
+
+    /** Validate without resolving domain destinations on the carrier network. */
+    private fun udpEnvelope(bytes: ByteArray): UdpEnvelope? {
+        if (bytes.size < 7 || bytes[0] != 0.toByte() || bytes[1] != 0.toByte() || bytes[2] != 0.toByte()) return null
+        val header = when (bytes[3].toInt() and 255) {
+            ATYP_IPV4 -> 10
+            ATYP_IPV6 -> 22
+            ATYP_DOMAIN -> {
+                val length = bytes[4].toInt() and 255
+                if (length == 0) return null
+                7 + length
+            }
+            else -> return null
+        }
+        if (bytes.size < header) return null
+        val port = ((bytes[header - 2].toInt() and 255) shl 8) or (bytes[header - 1].toInt() and 255)
+        return UdpEnvelope(header, port)
+    }
+
+    /**
+     * Respect the classic DNS UDP limit or the caller's EDNS0 advertised size.
+     * When the complete TCP answer will not fit, return a question-preserving TC
+     * answer. Closing a UDP socket is NOT an instruction to a browser to use TCP.
+     */
+    private fun dnsUdpAnswer(query: ByteArray, answer: ByteArray, udpLimit: Int = 65_485): ByteArray {
+        var limit = 512
+        var questionEnd = 12
+        fun u16(at: Int): Int = ((query[at].toInt() and 255) shl 8) or (query[at + 1].toInt() and 255)
+        fun nameEnd(start: Int): Int {
+            var at = start
+            while (at < query.size) {
+                val size = query[at].toInt() and 255
+                if (size == 0) return at + 1
+                if (size and 0xC0 == 0xC0) return (at + 2).takeIf { it <= query.size } ?: -1
+                if (size > 63 || at + size + 1 > query.size) return -1
+                at += size + 1
+            }
+            return -1
+        }
+        if (query.size >= 12) runCatching {
+            var at = 12
+            repeat(u16(4)) {
+                at = nameEnd(at)
+                require(at >= 0 && at + 4 <= query.size)
+                at += 4
+            }
+            questionEnd = at
+            val records = u16(6) + u16(8) + u16(10)
+            repeat(records) {
+                at = nameEnd(at)
+                require(at >= 0 && at + 10 <= query.size)
+                if (u16(at) == 41) limit = u16(at + 2).coerceIn(512, 65_485)
+                val length = u16(at + 8)
+                at += 10 + length
+                require(at <= query.size)
+            }
+        }
+        limit = minOf(limit, udpLimit)
+        if (answer.size <= limit) return answer
+        if (answer.size < 12) return answer
+        val end = questionEnd.takeIf { it in 12..minOf(query.size, limit) } ?: 12
+        return (answer.copyOf(12) + query.copyOfRange(12, end)).apply {
+            this[2] = (this[2].toInt() or 0x82).toByte() // QR + TC
+            this[4] = if (end > 12) query[4] else 0
+            this[5] = if (end > 12) query[5] else 0
+            for (at in 6..11) this[at] = 0 // no partial RR
+        }
+    }
+
+    private fun serveNativeUdp(
+        client: Socket, input: DataInputStream, output: OutputStream,
+        owner: ShardSession, requestedHost: String, requestedPort: Int,
+    ) {
+        if (!client.inetAddress.isLoopbackAddress || !owner.slots.tryAcquire()) {
+            replyFailure(output, REP_GENERAL_FAILURE)
+            return
+        }
+        var local: DatagramSocket? = null
+        var upstream: Association? = null
+        try {
+            val udp = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+            local = udp
+            if (!owner.own(udp)) return
+            udp.soTimeout = UDP_IDLE_TIMEOUT_MS.toInt()
+            val boundPort = udp.localPort
+            output.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, (boundPort shr 8).toByte(), boundPort.toByte()))
+            output.flush()
+            // A nonzero requested source must match the loopback TCP peer.
+            // Hev sends 0.0.0.0:0 and is pinned to its first UDP source port.
+            var peer: InetSocketAddress? = null
+            val expectedHost = if (requestedHost == "0.0.0.0" || requestedHost == "0:0:0:0:0:0:0:0" || requestedHost == "::") {
+                client.inetAddress
+            } else if (isIpLiteral(requestedHost)) {
+                InetAddress.getByName(requestedHost)
+            } else return
+            if (!expectedHost.isLoopbackAddress || expectedHost != client.inetAddress) return
+            Thread({
+                try { while (owner.active.get() && input.read() >= 0) {} } catch (_: Exception) {
+                } finally { udp.close() }
+            }, "shard-front-native-control").apply { isDaemon = true }.start()
+            val buffer = ByteArray(65_535)
+            while (owner.active.get() && !udp.isClosed) {
+                val packet = DatagramPacket(buffer, buffer.size)
+                try { udp.receive(packet) } catch (_: SocketTimeoutException) { break }
+                if (packet.address != expectedHost || (requestedPort != 0 && packet.port != requestedPort)) continue
+                val sender = InetSocketAddress(packet.address, packet.port)
+                if (peer != null && peer != sender) continue
+                val bytes = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
+                val envelope = udpEnvelope(bytes) ?: continue
+                if (peer == null) peer = sender
+                val destination = sender
+                if (envelope.port == 53) {
+                    val query = bytes.copyOfRange(envelope.headerSize, bytes.size)
+                    if (query.size < 12) continue
+                    val header = bytes.copyOf(envelope.headerSize)
+                    owner.dns {
+                        val answer = ShardDnsTcp.exchange(owner.socksPort, query, ShardProbe.TLS_HANDSHAKE_TIMEOUT_MS)
+                            ?: return@dns
+                        if (owner.active.get() && !udp.isClosed) runCatching {
+                            val response = header + dnsUdpAnswer(query, answer, 65_507 - header.size)
+                            udp.send(DatagramPacket(response, response.size, destination))
+                        }
+                    }
+                } else {
+                    val association = upstream ?: openAssociation(
+                        -1, false, output, Any(), ByteArray(0), owner,
+                        nativeReply = { response ->
+                            if (owner.active.get() && !udp.isClosed && udpEnvelope(response) != null) {
+                                udp.send(DatagramPacket(response, response.size, destination))
+                            }
+                        },
+                        nativeClosed = { udp.close() },
+                    )?.also { upstream = it } ?: break
+                    // No node-specific 500-byte guess: forward complete RFC1928
+                    // datagrams. The transport/core owns its actual capability.
+                    association.udp.send(DatagramPacket(bytes, bytes.size, association.relayHost, association.relayPort))
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            upstream?.let { it.close(); owner.resources.remove(it.control); owner.resources.remove(it.udp) }
+            local?.let { owner.release(it) }
+            closeQuietly(client)
+            owner.slots.release()
         }
     }
 
@@ -541,19 +774,27 @@ object ShardSocksFront {
      * through the node — so passing them straight through is correct and leaks
      * nothing.
      */
-    private fun relayThroughNode(client: Socket, host: String, port: Int, clientOut: OutputStream) {
+    private fun relayThroughNode(
+        client: Socket, host: String, port: Int, clientOut: OutputStream,
+        bufferedClientIn: InputStream? = null, owner: ShardSession? = null,
+    ) {
+        val connectTimeout = if (owner != null && port == 53) ShardProbe.TLS_HANDSHAKE_TIMEOUT_MS else UPSTREAM_CONNECT_TIMEOUT_MS
+        val upstreamSocket = Socket()
         val upstream = try {
-            Socket().apply {
+            upstreamSocket.apply {
                 tcpNoDelay = true
-                connect(InetSocketAddress("127.0.0.1", upstreamPort), UPSTREAM_CONNECT_TIMEOUT_MS)
+                if (owner != null && !owner.own(this)) throw java.io.IOException("session stopped")
+                connect(InetSocketAddress("127.0.0.1", owner?.socksPort ?: upstreamPort), connectTimeout)
             }
         } catch (e: Exception) {
+            if (owner != null) owner.release(upstreamSocket) else closeQuietly(upstreamSocket)
             replyFailure(clientOut, REP_GENERAL_FAILURE)
             closeQuietly(client)
             return
         }
 
         try {
+            if (owner != null) upstream.soTimeout = connectTimeout
             val upIn = DataInputStream(BufferedInputStream(upstream.getInputStream()))
             val upOut = BufferedOutputStream(upstream.getOutputStream())
 
@@ -566,7 +807,7 @@ object ShardSocksFront {
                 return
             }
 
-            upOut.write(buildRequest(CMD_CONNECT, host, port))
+            upOut.write(buildRequest(CMD_CONNECT, host, port, remoteNames = owner != null))
             upOut.flush()
 
             if (upIn.read() != SOCKS_VERSION) {
@@ -594,7 +835,8 @@ object ShardSocksFront {
             // makes getInputStream() throw, and as the first statement of a bare
             // thread body that throw reaches the default handler and kills the
             // process. That exact crash was seen in the field on the Tor front.
-            val clientIn = client.getInputStream()
+            if (owner != null) upstream.soTimeout = 0
+            val clientIn = bufferedClientIn ?: client.getInputStream()
             Thread({
                 try {
                     pipe(clientIn, upOut, txBytes)
@@ -609,15 +851,16 @@ object ShardSocksFront {
         } catch (e: Exception) {
             // Per-flow; lwIP resets the stream.
         } finally {
-            closeQuietly(upstream)
+            if (owner != null) owner.release(upstream) else closeQuietly(upstream)
             closeQuietly(client)
         }
     }
 
     /** SOCKS5 request bytes for [command] toward [host]:[port]. */
-    private fun buildRequest(command: Int, host: String, port: Int): ByteArray {
-        val literal = runCatching { InetAddress.getByName(host) }.getOrNull()
-            ?.takeIf { isIpLiteral(host) }
+    private fun buildRequest(command: Int, host: String, port: Int, remoteNames: Boolean = false): ByteArray {
+        val literal = if (!remoteNames || isIpLiteral(host)) {
+            runCatching { InetAddress.getByName(host) }.getOrNull()?.takeIf { isIpLiteral(host) }
+        } else null
         return if (literal != null) {
             val bytes = literal.address
             ByteArray(4 + bytes.size + 2).apply {
@@ -673,8 +916,19 @@ object ShardSocksFront {
         isIpv6: Boolean,
         clientAddress: ByteArray,
         payload: ByteArray,
+        owner: ShardSession?,
+        replyOut: OutputStream,
+        replyLock: Any,
     ) {
         if (payload.size < 12) return
+        if (owner != null) {
+            owner.dns {
+                val answer = ShardDnsTcp.exchange(owner.socksPort, payload, ShardProbe.TLS_HANDSHAKE_TIMEOUT_MS)
+                    ?: return@dns
+                if (owner.active.get()) writeUdpgwTo(replyOut, replyLock, conid, isIpv6, clientAddress, dnsUdpAnswer(payload, answer))
+            }
+            return
+        }
         val originalId = ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)
         val token = dnsSeq.incrementAndGet() and 0xFFFF
         val query = payload.copyOf()
@@ -973,6 +1227,13 @@ object ShardSocksFront {
     ) {
         val output = udpgwOut ?: return
         val lock = udpgwLock ?: return
+        writeUdpgwTo(output, lock, conid, isIpv6, clientAddress, payload)
+    }
+
+    private fun writeUdpgwTo(
+        output: OutputStream, lock: Any, conid: Int, isIpv6: Boolean,
+        clientAddress: ByteArray, payload: ByteArray,
+    ) {
         val body = ByteArray(3 + clientAddress.size + payload.size)
         body[0] = (if (isIpv6) FLAG_IPV6 else 0).toByte()
         body[1] = (conid and 0xFF).toByte()
@@ -1072,16 +1333,19 @@ object ShardSocksFront {
      * the IP/UDP headers and compares the echo with `BAddr_CompareOrder`, so
      * byte-swapping them would make it reject every reply.
      */
-    private fun serveUdpgw(socket: Socket, input: DataInputStream, output: OutputStream) {
+    private fun serveUdpgw(socket: Socket, input: DataInputStream, output: OutputStream, owner: ShardSession?) {
         ConnectionLog.record("$TAG udpgw stream up — full UDP via xray SOCKS $upstreamPort")
         // Serialises replies from every association onto the one shared stream.
         val writeLock = Any()
+        val associations = owner?.associations ?: this.associations
         associations.values.forEach { it.close() }
         associations.clear()
         // The DNS channel writes on this same stream, from its own threads.
-        udpgwOut = output
-        udpgwLock = writeLock
-        dnsPending.clear()
+        if (owner == null) {
+            udpgwOut = output
+            udpgwLock = writeLock
+            dnsPending.clear()
+        }
 
         // Warm the DNS relays now, not on the user's first lookup. Measured against
         // a live node: the first datagram down a fresh channel takes 669–905 ms
@@ -1099,10 +1363,10 @@ object ShardSocksFront {
             DNS_UPSTREAMS.indices.forEach { index ->
                 runCatching { probeDnsChannel(index) }
             }
-        }, "shard-front-dns-warm").apply { isDaemon = true }.start()
+        }, "shard-front-dns-warm").apply { isDaemon = true }.let { if (owner == null) it.start() }
 
         val reaper = Thread({
-            while (running.get() && !socket.isClosed) {
+            while ((owner?.active?.get() ?: running.get()) && !socket.isClosed) {
                 try {
                     // 20 s, not 5 s. The table it walks is bounded at
                     // [MAX_ASSOCIATIONS] and entries expire on a 60 s timer, so a
@@ -1126,7 +1390,7 @@ object ShardSocksFront {
         reaper.start()
 
         try {
-            while (running.get()) {
+            while (owner?.active?.get() ?: running.get()) {
                 val low = input.read()
                 if (low < 0) break
                 val high = input.read()
@@ -1183,7 +1447,7 @@ object ShardSocksFront {
                     // Not an association at all: DNS goes down a shared, long-lived
                     // relay per resolver, and is raced across resolvers rather than
                     // pinned to one. See [dnsChannels] and [submitDnsQuery].
-                    submitDnsQuery(conid, isIpv6, address, payload)
+                    submitDnsQuery(conid, isIpv6, address, payload, owner, output, writeLock)
                     continue
                 }
                 val sendTo = destination
@@ -1197,38 +1461,20 @@ object ShardSocksFront {
                             associations.remove(it.key)?.close()
                         }
                     }
-                    val fresh = openAssociation(conid, isIpv6, output, writeLock, address) ?: return@run null
+                    val fresh = openAssociation(conid, isIpv6, output, writeLock, address, owner) ?: return@run null
                     associations[conid] = fresh
                     fresh
                 } ?: continue
 
                 association.lastUsed = System.currentTimeMillis()
                 val datagram = encapsulate(sendTo, sendToPort, payload)
-                // The node's Cloudflare WebSocket leg silently drops UDP datagrams
-                // above roughly 500 bytes. Verified against the live pool from the
-                // VPS: payloads of 60/300 bytes answer, 550+ never come back —
-                // regardless of destination port, so it is a size limit on the
-                // transport, not a port block. Chrome is the casualty: its QUIC
-                // initial (~1200 B) and its EDNS0-padded DNS both cross that line,
-                // so the query enters the TUN and vanishes. Chrome then waits on a
-                // probe that will never answer instead of falling back to TCP,
-                // which is why a tunnel that carries Telegram fine cannot open a
-                // single page.
-                //
-                // Refusing here is the fix: tun2socks gets an explicit failure on
-                // the flow, lwIP reports it to the app, and the app falls back to
-                // TCP immediately. Chrome recovers in under a second; apps that
-                // only ever send small UDP keep working untouched.
-                if (payload.size > UDP_MAX_PAYLOAD) {
+                // Preserve the historical size policy only for default callers.
+                // SHARD forwards the full datagram; UDP closure/drop cannot
+                // guarantee a QUIC client switches to TCP. Native TUN reject
+                // policy is owned separately by the selected engine.
+                if (owner == null && payload.size > UDP_MAX_PAYLOAD) {
                     reportOversizedUdp(payload.size, sendTo.hostAddress, sendToPort)
-                    // Kill the flow outright rather than just skipping the packet.
-                    // Dropping the datagram leaves lwIP retransmitting on a dead
-                    // association — the app's QUIC stack keeps probing a path that
-                    // can never answer, and that probe window is the "not smooth"
-                    // stall after every new site. Closing the socket raises a real
-                    // error on the next send, which lwIP reports to the app, so the
-                    // fallback to TCP happens on the next packet instead of after a
-                    // retransmit timeout.
+                    // Legacy cleanup only, not a protocol-level TCP fallback.
                     runCatching { association.close() }
                     associations.remove(conid)
                     continue
@@ -1250,11 +1496,13 @@ object ShardSocksFront {
             reaper.interrupt()
             associations.values.forEach { it.close() }
             associations.clear()
-            udpgwOut = null
-            udpgwLock = null
-            dnsPending.clear()
-            dnsChannels.values.forEach { it.close() }
-            dnsChannels.clear()
+            if (owner == null) {
+                udpgwOut = null
+                udpgwLock = null
+                dnsPending.clear()
+                dnsChannels.values.forEach { it.close() }
+                dnsChannels.clear()
+            }
             closeQuietly(socket)
             ConnectionLog.record("$TAG udpgw stream closed")
         }
@@ -1274,14 +1522,26 @@ object ShardSocksFront {
         output: OutputStream,
         writeLock: Any,
         clientAddress: ByteArray,
+        owner: ShardSession? = null,
+        nativeReply: ((ByteArray) -> Unit)? = null,
+        nativeClosed: (() -> Unit)? = null,
     ): Association? {
+        val controlSocket = Socket()
         val control = try {
-            Socket().apply {
+            controlSocket.apply {
                 tcpNoDelay = true
-                connect(InetSocketAddress("127.0.0.1", upstreamPort), UPSTREAM_CONNECT_TIMEOUT_MS)
+                if (owner != null) {
+                    if (!owner.own(this)) throw java.io.IOException("session stopped")
+                    soTimeout = UPSTREAM_CONNECT_TIMEOUT_MS
+                }
+                connect(InetSocketAddress("127.0.0.1", owner?.socksPort ?: upstreamPort), UPSTREAM_CONNECT_TIMEOUT_MS)
             }
         } catch (e: Exception) {
+            if (owner != null) owner.release(controlSocket) else closeQuietly(controlSocket)
             return null
+        }
+        fun abandonControl() {
+            if (owner != null) owner.release(control) else closeQuietly(control)
         }
 
         return try {
@@ -1291,7 +1551,7 @@ object ShardSocksFront {
             upOut.write(byteArrayOf(SOCKS_VERSION.toByte(), 1, 0x00))
             upOut.flush()
             if (upIn.read() != SOCKS_VERSION || upIn.read() != 0x00) {
-                closeQuietly(control)
+                abandonControl()
                 return null
             }
 
@@ -1301,13 +1561,13 @@ object ShardSocksFront {
             upOut.flush()
 
             if (upIn.read() != SOCKS_VERSION) {
-                closeQuietly(control)
+                abandonControl()
                 return null
             }
             val reply = upIn.read()
             upIn.read() // reserved
             if (reply != REP_SUCCESS) {
-                closeQuietly(control)
+                abandonControl()
                 return null
             }
 
@@ -1333,32 +1593,56 @@ object ShardSocksFront {
                         val bytes = ByteArray(length)
                         upIn.readFully(bytes)
                         relayHost = runCatching {
-                            InetAddress.getByName(String(bytes, Charsets.US_ASCII))
-                        }.getOrDefault(relayHost)
+                            val name = String(bytes, Charsets.US_ASCII)
+                            if (owner != null && !isIpLiteral(name) && name != "localhost") throw java.io.IOException("nonlocal relay")
+                            InetAddress.getByName(name)
+                        }.getOrElse { if (owner != null) throw it else relayHost }
                     }
                 }
                 else -> {
-                    closeQuietly(control)
+                    abandonControl()
                     return null
                 }
             }
             val relayPort = ((upIn.read() and 0xFF) shl 8) or (upIn.read() and 0xFF)
             if (relayPort <= 0) {
-                closeQuietly(control)
+                abandonControl()
                 return null
             }
 
-            val udp = DatagramSocket()
+            if (owner != null && !relayHost.isLoopbackAddress) { abandonControl(); return null }
+            val udp = if (owner != null) DatagramSocket(0, relayHost) else DatagramSocket()
+            if (owner != null && !owner.own(udp)) { owner.release(control); return null }
+            if (owner != null) {
+                // Only accept UDP from the relay named by the local core.
+                udp.connect(relayHost, relayPort)
+                control.soTimeout = 0
+            }
             udp.soTimeout = 0
             val association = Association(control, udp, relayHost, relayPort)
 
+            fun retire() {
+                (owner?.associations ?: associations).remove(conid, association)
+                association.close()
+                owner?.resources?.remove(control)
+                owner?.resources?.remove(udp)
+                nativeClosed?.invoke()
+            }
             Thread({
                 try {
-                    pumpAssociation(association, conid, isIpv6, clientAddress, output, writeLock)
+                    if (nativeReply == null) {
+                        pumpAssociation(association, conid, isIpv6, clientAddress, output, writeLock, owner)
+                    } else {
+                        val buffer = ByteArray(65_535)
+                        while (owner?.active?.get() == true && !udp.isClosed) {
+                            val packet = DatagramPacket(buffer, buffer.size)
+                            udp.receive(packet)
+                            nativeReply(packet.data.copyOfRange(packet.offset, packet.offset + packet.length))
+                        }
+                    }
                 } catch (_: Throwable) {
                 } finally {
-                    associations.remove(conid, association)
-                    association.close()
+                    retire()
                 }
             }, "shard-front-udp-$conid").apply { isDaemon = true }.start()
 
@@ -1371,14 +1655,13 @@ object ShardSocksFront {
                     }
                 } catch (_: Throwable) {
                 } finally {
-                    associations.remove(conid, association)
-                    association.close()
+                    retire()
                 }
             }, "shard-front-udp-ctl-$conid").apply { isDaemon = true }.start()
 
             association
         } catch (e: Exception) {
-            closeQuietly(control)
+            if (owner != null) owner.release(control) else closeQuietly(control)
             null
         }
     }
@@ -1391,9 +1674,10 @@ object ShardSocksFront {
         clientAddress: ByteArray,
         output: OutputStream,
         writeLock: Any,
+        owner: ShardSession? = null,
     ) {
-        val buffer = ByteArray(UDP_BUFFER)
-        while (running.get() && !association.udp.isClosed) {
+        val buffer = ByteArray(if (owner == null) UDP_BUFFER else 65_535)
+        while ((owner?.active?.get() ?: running.get()) && !association.udp.isClosed) {
             val packet = DatagramPacket(buffer, buffer.size)
             try {
                 association.udp.receive(packet)

@@ -76,7 +76,8 @@ object TunEngineManager {
     fun isRunning(ctx: Context): Boolean = try { current(ctx).isRunning } catch (_: Throwable) { LegacyEngine.isRunning }
 
     /**
-     * Start an engine. Falls back to legacy on link error, unless [forceLegacy].
+     * Start an engine. Falls back to legacy on link error, except pinned paths.
+     * [shard] runs Hev only, before reading preferences, with no engine fallback.
      *
      * [forceLegacy] is the Tor path's requirement shape, not a preference and not
      * a fallback hint: when it is true the engine chosen in settings is not
@@ -92,7 +93,20 @@ object TunEngineManager {
      * app says "connected", and no site loads. Every other transport keeps the
      * user's engine (Hev by default) and its fallback behaviour untouched.
      */
-    fun start(ctx: Context, fd: ParcelFileDescriptor, socksPort: Int, mtu: Int = Tun2SocksManager.VPN_INTERFACE_MTU, dnsOnly: Boolean = false, psiphon: Boolean = false, forceLegacy: Boolean = false): Boolean {
+    fun start(ctx: Context, fd: ParcelFileDescriptor, socksPort: Int, mtu: Int = Tun2SocksManager.VPN_INTERFACE_MTU, dnsOnly: Boolean = false, psiphon: Boolean = false, forceLegacy: Boolean = false, shard: Boolean = false): Boolean {
+        // SHARD always uses Hev; never read or overwrite the saved engine choice.
+        // A failed Hev start must fail this connection, not silently use another engine.
+        if (shard) {
+            ConnectionLog.record("SHARD: pinned to Hev; saved engine preference unchanged")
+            return try {
+                HevEngine.startShard(fd, socksPort, mtu).also { ok ->
+                    if (!ok) ConnectionLog.record("SHARD: Hev start returned false; no engine fallback")
+                }
+            } catch (e: Throwable) {
+                ConnectionLog.record("SHARD: Hev start failed: ${e.message}; no engine fallback")
+                false
+            }
+        }
         val engine = if (forceLegacy) LegacyEngine else current(ctx)
         try {
             // `psiphon` selects the strict variant of whichever engine is chosen:
