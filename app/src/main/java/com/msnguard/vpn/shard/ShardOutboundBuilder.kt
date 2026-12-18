@@ -66,6 +66,29 @@ internal object ShardOutboundBuilder {
                     "UDP is carried by settings.multiplex (xudpMaxInnerConns=16), so the link's value is ignored"
             )
         }
+        if (p.configType == ShardType.HYSTERIA2) {
+            val obfs = p.obfs?.trim()?.lowercase().orEmpty()
+            when {
+                obfs.isNotEmpty() && p.obfsPassword.isNullOrEmpty() ->
+                    out.add("obfs=${p.obfs}: the salamander/gecko mask needs obfs-password; no mask is written")
+                obfs.isNotEmpty() && obfs != "salamander" && obfs != "gecko" ->
+                    out.add("obfs=${p.obfs}: the core's hysteria2 masks are salamander and gecko; wrote salamander (as the reference does)")
+            }
+            if (obfs == "gecko") {
+                val min = p.minPacketSize?.toIntOrNull() ?: 512
+                val max = p.maxPacketSize?.toIntOrNull() ?: 1200
+                if (min < 1 || max < min || max > 2048) {
+                    out.add("packetSize=$min-$max is outside the core's 1-2048 (min<=max); clamped in the mask")
+                }
+            }
+            val hopRaw = p.portHoppingInterval?.trim().orEmpty()
+            if (p.portHopping?.isNotBlank() == true && hopRaw.isNotEmpty() && hopInterval(p) != hopRaw) {
+                out.add("hop-interval=$hopRaw: the core needs at least 5 seconds; used ${hopInterval(p)}")
+            }
+            if (!p.finalMask.isNullOrBlank() && hysteriaFinalMask(p) != null) {
+                out.add("fm: replaces the finalmask built from obfs/mport (the reference does the same); the built masks are not sent")
+            }
+        }
         return out
     }
 
@@ -194,6 +217,7 @@ internal object ShardOutboundBuilder {
             }
             ShardNetwork.HYSTERIA -> {
                 stream.put("hysteriaSettings", JSONObject().apply { put("version", 2); put("auth", p.password.orEmpty()) })
+                hysteriaFinalMask(p)?.let { stream.put("finalmask", it) }
             }
         }
         // finalmask is copied verbatim: the publisher's masks are numerically
@@ -202,6 +226,85 @@ internal object ShardOutboundBuilder {
             try { stream.put("finalmask", JSONObject(fm)) } catch (_: Exception) {}
         }
         return sni
+    }
+
+    /**
+     * The finalmask the reference writes for a hysteria2 link (see
+     * CoreOutboundBuilder.toOutboundHysteria2):
+     *  - `obfs` with a password → udp mask `salamander`; `gecko` adds the
+     *    packetSize range (the core turns a packetSize into its GeckoConfig),
+     *  - port hopping (`mport`, or the multi-port authority form) → udp mask
+     *    `udphop`, mode intervallocal,intervalremote, with the port list,
+     *  - `up`/`down` → quicParams brutalUp/brutalDown, congestion "brutal".
+     * Null when the link asked for none of them.
+     */
+    private fun hysteriaFinalMask(p: ShardProfile): JSONObject? {
+        val obfs = p.obfs?.trim()?.lowercase().orEmpty()
+        val udp = JSONArray()
+        val pwd = p.obfsPassword.orEmpty()
+        // Reference condition: password set and obfs not "none" (a link that
+        // names no obfs but carries obfs-password still gets salamander).
+        if (pwd.isNotEmpty() && obfs != "none") {
+            val settings = JSONObject().apply {
+                put("password", pwd)
+                if (obfs == "gecko") {
+                    val min = (p.minPacketSize?.toIntOrNull() ?: 512).coerceIn(1, 2048)
+                    val max = (p.maxPacketSize?.toIntOrNull() ?: 1200).coerceIn(min, 2048)
+                    put("packetSize", "$min-$max")
+                }
+            }
+            udp.put(JSONObject().apply {
+                put("type", "salamander"); put("settings", settings)
+            })
+        }
+        val hop = p.portHopping?.trim().orEmpty()
+        if (hop.isNotEmpty()) {
+            udp.put(JSONObject().apply {
+                put("type", "udphop")
+                put("settings", JSONObject().apply {
+                    put("mode", "intervallocal,intervalremote")
+                    put("interval", hopInterval(p))
+                    put("remotePorts", hop)
+                })
+            })
+        }
+        val fm = JSONObject()
+        if (udp.length() > 0) fm.put("udp", udp)
+        val up = bandwidthValue(p.bandwidthUp)
+        val down = bandwidthValue(p.bandwidthDown)
+        if (up != null || down != null) {
+            fm.put("quicParams", JSONObject().apply {
+                if (up != null) put("brutalUp", up)
+                if (down != null) put("brutalDown", down)
+                put("congestion", "brutal")
+            })
+        }
+        return if (fm.length() == 0) null else fm
+    }
+
+    /** Reference interval rule: blank or below 5 → 30; "a-b" keeps order, min 5. */
+    private fun hopInterval(p: ShardProfile): String {
+        val raw = p.portHoppingInterval?.trim().orEmpty()
+        if (raw.isEmpty()) return "30"
+        raw.toIntOrNull()?.let { return if (it < 5) "30" else raw }
+        val parts = raw.split('-')
+        if (parts.size == 2) {
+            val s = parts[0].trim().toIntOrNull()
+            val e = parts[1].trim().toIntOrNull()
+            if (s != null && e != null) {
+                val from = maxOf(5, s)
+                return "$from-${maxOf(from, e)}"
+            }
+        }
+        return "30"
+    }
+
+    private val BARE_NUMBER = Regex("^[0-9]+(\\.[0-9]+)?$")
+
+    /** The core's Bandwidth reads "100Mbps" or bytes/s; a bare number in a link means Mbps. */
+    private fun bandwidthValue(v: String?): String? {
+        val s = v?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return if (BARE_NUMBER.matches(s)) "${s}Mbps" else s
     }
 
     private fun alpnProtocols(alpn: String?): List<String> =
@@ -236,7 +339,9 @@ internal object ShardOutboundBuilder {
             // replacement it names is pinnedPeerCertSha256 / verifyPeerCertByName.
             if (!sni.isNullOrBlank()) put("serverName", sni)
             if (!p.fingerPrint.isNullOrBlank()) put("fingerprint", p.fingerPrint)
-            val alpnList = alpnProtocols(p.alpn)
+            // The reference's toOutboundHysteria2 sets alpn = "h3" outright;
+            // the core's hysteria listener offers only h3.
+            val alpnList = if (p.configType == ShardType.HYSTERIA2) listOf("h3") else alpnProtocols(p.alpn)
             if (alpnList.isNotEmpty()) put("alpn", JSONArray().apply { alpnList.forEach { put(it) } })
             if (!p.cipherSuites.isNullOrBlank()) put("cipherSuites", p.cipherSuites)
             val curves = alpnProtocols(p.curvePreferences)

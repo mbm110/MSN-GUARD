@@ -99,23 +99,97 @@ internal object SocksFmt : ShardFmtBase() {
     } catch (_: Exception) { null }
 }
 
+/**
+ * hysteria2:// and hy2:// links — the two the reference reads.
+ *
+ * The authority may carry the official multi-port form (`host:443,5000-6000`);
+ * java.net.URI answers host=null / port=-1 for that, so the host and the port
+ * list are split out here and the URI is rebuilt around the first port.
+ *
+ * Every parameter the reference reads from such a link is carried: obfs,
+ * obfs-password, minPacketSize/maxPacketSize (gecko), mport, hop-interval and
+ * up/down. ShardOutboundBuilder writes them as the finalmask udp masks
+ * (salamander / udphop) and the quicParams brutal fields.
+ */
 internal object Hysteria2Fmt : ShardFmtBase() {
-    fun parse(str: String): ShardProfile = ShardProfile.create(ShardType.HYSTERIA2).apply {
-        val uri = URI(ShardUtils.fixIllegalUrl(str))
-        remarks = ShardUtils.decodeURIComponent(uri.fragment.orEmpty()).let { if (it.isEmpty()) "none" else it }
-        server = ShardUtils.idnHost(uri)
-        serverPort = uri.port.toString()
-        password = uri.userInfo
-        security = "tls"
-        network = ShardNetwork.HYSTERIA
-        if (!uri.rawQuery.isNullOrEmpty()) {
-            val qp = getQueryParam(uri)
-            getItemFormQuery(this, qp)
-            security = qp["security"] ?: "tls"
-            obfsPassword = qp["obfs-password"]
-            portHopping = qp["mport"]
-            pinnedCA256 = qp["pinSHA256"]
+
+    private val PORT_SPEC = Regex("^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$")
+
+    private data class HostPorts(val host: String, val mainPort: Int, val hopPorts: String?) {
+        val hostUri: String get() = if (host.contains(":")) "[$host]" else host
+    }
+
+    fun parse(str: String): ShardProfile? = try {
+        val fixed = ShardUtils.fixIllegalUrl(str)
+        val scheme = fixed.substringBefore("://") + "://"
+        val body = fixed.substringAfter("://")
+        val cut = body.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        val authority = if (cut < 0) body else body.substring(0, cut)
+        val tail = if (cut < 0) "" else body.substring(cut)
+        val at = authority.lastIndexOf('@')
+        val userinfo = if (at >= 0) authority.substring(0, at + 1) else ""
+        val hp = splitHostPorts(if (at >= 0) authority.substring(at + 1) else authority) ?: return null
+        val uri = URI(scheme + userinfo + hp.hostUri + ":" + hp.mainPort + tail)
+        ShardProfile.create(ShardType.HYSTERIA2).apply {
+            remarks = ShardUtils.decodeURIComponent(uri.fragment.orEmpty()).let { if (it.isEmpty()) "none" else it }
+            server = hp.host
+            serverPort = hp.mainPort.toString()
+            password = uri.userInfo
+            security = "tls"
+            network = ShardNetwork.HYSTERIA
+            portHopping = hp.hopPorts
+            if (!uri.rawQuery.isNullOrEmpty()) {
+                val qp = getQueryParam(uri)
+                getItemFormQuery(this, qp)
+                // getItemFormQuery sets network from `type` (default tcp); a
+                // hysteria2 link is always the hysteria transport.
+                network = ShardNetwork.HYSTERIA
+                security = qp["security"] ?: "tls"
+                obfs = qp["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }
+                obfsPassword = qp["obfs-password"]
+                minPacketSize = qp["minPacketSize"]?.trim()?.nullIfBlank()
+                maxPacketSize = qp["maxPacketSize"]?.trim()?.nullIfBlank()
+                if (obfs.equals("gecko", ignoreCase = true)) {
+                    // the reference fills these in when the link leaves them out
+                    if (minPacketSize.isNullOrBlank()) minPacketSize = "512"
+                    if (maxPacketSize.isNullOrBlank()) maxPacketSize = "1200"
+                }
+                portHopping = qp["mport"]?.trim()?.nullIfBlank() ?: hp.hopPorts
+                portHoppingInterval = qp["hop-interval"]?.trim()?.nullIfBlank()
+                bandwidthUp = (qp["up"] ?: qp["upmbps"])?.trim()?.nullIfBlank()
+                bandwidthDown = (qp["down"] ?: qp["downmbps"])?.trim()?.nullIfBlank()
+                pinnedCA256 = qp["pinSHA256"]
+            }
         }
+    } catch (_: Exception) { null }
+
+    private fun splitHostPorts(hostPort: String): HostPorts? {
+        var host: String
+        var portSpec: String? = null
+        if (hostPort.startsWith("[")) {
+            val close = hostPort.indexOf(']')
+            if (close < 0) return null
+            host = hostPort.substring(1, close)
+            val rest = hostPort.substring(close + 1)
+            if (rest.startsWith(":")) portSpec = rest.substring(1) else if (rest.isNotEmpty()) return null
+        } else {
+            val colon = hostPort.lastIndexOf(':')
+            if (colon < 0) {
+                host = hostPort
+            } else if (hostPort.indexOf(':') == colon) {
+                host = hostPort.substring(0, colon)
+                portSpec = hostPort.substring(colon + 1)
+            } else {
+                host = hostPort // bare IPv6 literal, no port
+            }
+        }
+        if (host.isEmpty()) return null
+        if (portSpec.isNullOrEmpty()) return HostPorts(host, 443, null)
+        if (!PORT_SPEC.matches(portSpec)) return null
+        val main = portSpec.substringBefore(',').substringBefore('-').toIntOrNull() ?: return null
+        if (main !in 1..65535) return null
+        val hop = if (portSpec.contains(',') || portSpec.contains('-')) portSpec else null
+        return HostPorts(host, main, hop)
     }
 }
 

@@ -65,7 +65,10 @@ object ShardImport {
             line.startsWith(ShardType.TROJAN.scheme, ignoreCase = true) -> TrojanFmt.parse(line)
             line.startsWith(ShardType.SHADOWSOCKS.scheme, ignoreCase = true) -> ShadowsocksFmt.parse(line)
             line.startsWith("socks://", ignoreCase = true) || line.startsWith("socks5://", ignoreCase = true) -> SocksFmt.parse(line)
-            line.startsWith(ShardType.HYSTERIA2.scheme, ignoreCase = true) || line.startsWith("hysteria://", ignoreCase = true) -> Hysteria2Fmt.parse(line)
+            // the reference reads hysteria2:// and hy2://; hysteria:// (v1) has
+            // a different protocol and the core has no v1 client, so it is not
+            // turned into a broken v2 node (it counts as invalid).
+            line.startsWith(ShardType.HYSTERIA2.scheme, ignoreCase = true) || line.startsWith("hy2://", ignoreCase = true) -> Hysteria2Fmt.parse(line)
             line.startsWith(ShardType.WIREGUARD.scheme, ignoreCase = true) -> WireguardFmt.parse(line)
             else -> null
         }

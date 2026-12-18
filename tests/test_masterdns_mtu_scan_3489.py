@@ -129,8 +129,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("private fun startMasterDnsProxy(", SERVICE)
 
     def test_version_moved_one_step(self):
-        self.assertIn("versionCode = 639", GRADLE)
-        self.assertIn('versionName = "3.5.37"', GRADLE)
+        self.assertIn("versionCode = 640", GRADLE)
+        self.assertIn('versionName = "3.5.38"', GRADLE)
 
 
 if __name__ == "__main__":

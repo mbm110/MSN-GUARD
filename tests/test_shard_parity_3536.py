@@ -21,6 +21,7 @@ BUILDER = read("app/src/main/java/com/msnguard/vpn/shard/ShardOutboundBuilder.kt
 IMPORT = read("app/src/main/java/com/msnguard/vpn/shard/ShardImport.kt")
 FMT = read("app/src/main/java/com/msnguard/vpn/shard/ShardFmtBase.kt")
 PROFILE = read("app/src/main/java/com/msnguard/vpn/shard/ShardProfile.kt")
+FMTS = read("app/src/main/java/com/msnguard/vpn/shard/ShardFmts.kt")
 MANAGER = read("app/src/main/java/com/msnguard/vpn/ShardManager.kt")
 CONFIGS = read("app/src/main/java/com/msnguard/vpn/ShardConfigs.kt")
 PROBE = read("app/src/main/java/com/msnguard/vpn/ShardProbe.kt")
@@ -208,10 +209,42 @@ class ProgressAndStop(unittest.TestCase):
         self.assertIn('ProcessBuilder(bin.absolutePath, "version")', MANAGER)
 
 
+class Hysteria(unittest.TestCase):
+    """hysteria2: the parameters the reference reads and the masks it writes."""
+
+    def test_link_keys_are_read(self):
+        for key in ('qp["obfs"]', 'qp["obfs-password"]', 'qp["minPacketSize"]', 'qp["maxPacketSize"]',
+                    'qp["mport"]', 'qp["hop-interval"]', 'qp["up"]', 'qp["down"]'):
+            self.assertIn(key, FMTS, key)
+
+    def test_network_is_hysteria_after_get_item_form_query(self):
+        # getItemFormQuery sets network from `type` (default tcp); a hysteria2
+        # link with any query used to come out as a tcp outbound.
+        block = FMTS.split("internal object Hysteria2Fmt")[1]
+        i = block.index("getItemFormQuery(this, qp)")
+        j = block.index("network = ShardNetwork.HYSTERIA", i)
+        self.assertLess(j, block.index('security = qp["security"]', i))
+
+    def test_masks_are_written_as_the_reference_does(self):
+        for token in ('put("type", "salamander")', 'put("type", "udphop")',
+                      'put("mode", "intervallocal,intervalremote")', 'put("remotePorts", hop)',
+                      'put("packetSize", "$min-$max")',
+                      'put("brutalUp", up)', 'put("brutalDown", down)',
+                      'put("congestion", "brutal")'):
+            self.assertIn(token, BUILDER, token)
+
+    def test_alpn_is_h3_and_hy2_is_accepted(self):
+        self.assertIn('listOf("h3")', BUILDER)
+        self.assertIn('"hy2://"', IMPORT)
+
+    def test_hysteria1_is_not_turned_into_a_v2_node(self):
+        self.assertNotIn('"hysteria://"', IMPORT)
+
+
 class Version(unittest.TestCase):
-    def test_version_is_3_5_37(self):
-        self.assertIn("versionCode = 639", GRADLE)
-        self.assertIn('versionName = "3.5.37"', GRADLE)
+    def test_version_is_3_5_38(self):
+        self.assertIn("versionCode = 640", GRADLE)
+        self.assertIn('versionName = "3.5.38"', GRADLE)
 
     def test_unit_tests_for_the_shard_exist(self):
         self.assertTrue((ROOT / "app/src/test/java/com/msnguard/vpn/ShardParityTest.kt").exists())

@@ -1,5 +1,6 @@
 package com.msnguard.vpn
 
+import com.msnguard.vpn.shard.Hysteria2Fmt
 import com.msnguard.vpn.shard.ShardImport
 import com.msnguard.vpn.shard.ShardOutboundBuilder
 import com.msnguard.vpn.shard.ShardProfile
@@ -266,5 +267,127 @@ class ShardParityTest {
             server = "h.example"; serverPort = "443"; password = "pw"; security = "tls"; network = "hysteria"
         }
         assertEquals("hysteria", ShardOutboundBuilder.outbound(p, "h").getString("protocol"))
+    }
+
+    private fun hysteriaLink(extra: String = ""): String =
+        "hysteria2://secret@h.example:443/?sni=h.example&obfs=salamander&obfs-password=obfspw$extra#hy"
+
+    private fun udpMasks(out: JSONObject): org.json.JSONArray =
+        out.getJSONObject("streamSettings").getJSONObject("finalmask").getJSONArray("udp")
+
+    @Test
+    fun hysteriaObfsObfsPasswordAndMportBecomeTheFinalMask() {
+        val p = Hysteria2Fmt.parse(hysteriaLink("&mport=443,5000-6000"))!!
+        assertEquals(ShardType.HYSTERIA2, p.configType)
+        assertEquals("h.example", p.server)
+        assertEquals("443", p.serverPort)
+        // getItemFormQuery must not turn a hysteria2 link into tcp
+        assertEquals("hysteria", p.network)
+        assertEquals("salamander", p.obfs)
+        assertEquals("obfspw", p.obfsPassword)
+        assertEquals("443,5000-6000", p.portHopping)
+
+        val out = ShardOutboundBuilder.outbound(p, "h")
+        assertEquals("hysteria", out.getString("protocol"))
+        val stream = out.getJSONObject("streamSettings")
+        assertEquals("hysteria", stream.getString("network"))
+        assertEquals("secret", stream.getJSONObject("hysteriaSettings").getString("auth"))
+
+        val udp = udpMasks(out)
+        assertEquals(2, udp.length())
+        val salamander = udp.getJSONObject(0)
+        assertEquals("salamander", salamander.getString("type"))
+        assertEquals("obfspw", salamander.getJSONObject("settings").getString("password"))
+        assertFalse(salamander.getJSONObject("settings").has("packetSize"))
+        val hop = udp.getJSONObject(1)
+        assertEquals("udphop", hop.getString("type"))
+        val hs = hop.getJSONObject("settings")
+        assertEquals("intervallocal,intervalremote", hs.getString("mode"))
+        assertEquals("30", hs.getString("interval"))
+        assertEquals("443,5000-6000", hs.getString("remotePorts"))
+
+        val alpn = stream.getJSONObject("tlsSettings").getJSONArray("alpn")
+        assertEquals(1, alpn.length())
+        assertEquals("h3", alpn.getString(0))
+    }
+
+    @Test
+    fun hysteriaGeckoCarriesItsPacketSize() {
+        val d = Hysteria2Fmt.parse("hysteria2://s@h.example:443/?obfs=gecko&obfs-password=g#n")!!
+        assertEquals("512", d.minPacketSize)
+        assertEquals("1200", d.maxPacketSize)
+        assertEquals("512-1200", udpMasks(ShardOutboundBuilder.outbound(d, "h"))
+            .getJSONObject(0).getJSONObject("settings").getString("packetSize"))
+
+        val c = Hysteria2Fmt.parse("hysteria2://s@h.example:443/?obfs=gecko&obfs-password=g&minPacketSize=600&maxPacketSize=1300#n")!!
+        assertEquals("600-1300", udpMasks(ShardOutboundBuilder.outbound(c, "h"))
+            .getJSONObject(0).getJSONObject("settings").getString("packetSize"))
+
+        val bad = Hysteria2Fmt.parse("hysteria2://s@h.example:443/?obfs=gecko&obfs-password=g&minPacketSize=0&maxPacketSize=5000#n")!!
+        assertTrue(ShardOutboundBuilder.notes(bad).any { it.contains("packetSize=0-5000") })
+        assertEquals("1-2048", udpMasks(ShardOutboundBuilder.outbound(bad, "h"))
+            .getJSONObject(0).getJSONObject("settings").getString("packetSize"))
+    }
+
+    @Test
+    fun hy2SchemeAndMultiPortAuthorityAreRead() {
+        val p = ShardImport.parseOne("hy2://s@h.example:443,5000-6000/?obfs=salamander&obfs-password=x&hop-interval=10#n")!!
+        assertEquals("h.example", p.server)
+        assertEquals("443", p.serverPort)
+        assertEquals("443,5000-6000", p.portHopping)
+        val hs = udpMasks(ShardOutboundBuilder.outbound(p, "h")).getJSONObject(1).getJSONObject("settings")
+        assertEquals("10", hs.getString("interval"))
+        assertEquals("443,5000-6000", hs.getString("remotePorts"))
+
+        // a range as the only port: dial the first one, hop across the range
+        val r = ShardImport.parseOne("hysteria2://s@h.example:5000-6000/?obfs=salamander&obfs-password=x#n")!!
+        assertEquals("5000", r.serverPort)
+        assertEquals("5000-6000", r.portHopping)
+
+        // no port at all → 443
+        val d = ShardImport.parseOne("hysteria2://s@h.example/?sni=h.example#n")!!
+        assertEquals("443", d.serverPort)
+        assertNull(d.portHopping)
+    }
+
+    @Test
+    fun hysteria1LinksAreNotTurnedIntoBrokenV2Nodes() {
+        assertNull(ShardImport.parseOne("hysteria://h.example:443?auth=x&upmbps=100&downmbps=100"))
+    }
+
+    @Test
+    fun hysteriaUpDownBecomeBrutalQuicParams() {
+        val p = Hysteria2Fmt.parse(
+            "hysteria2://s@h.example:443/?obfs=salamander&obfs-password=x&up=100&down=200Mbps&mport=5000-6000&hop-interval=3#n"
+        )!!
+        assertEquals("100", p.bandwidthUp)
+        assertEquals("200Mbps", p.bandwidthDown)
+        val fm = ShardOutboundBuilder.outbound(p, "h").getJSONObject("streamSettings").getJSONObject("finalmask")
+        val qp = fm.getJSONObject("quicParams")
+        assertEquals("100Mbps", qp.getString("brutalUp"))
+        assertEquals("200Mbps", qp.getString("brutalDown"))
+        assertEquals("brutal", qp.getString("congestion"))
+        // an interval under the core's floor falls back to 30, and says so
+        assertEquals("30", fm.getJSONArray("udp").getJSONObject(1).getJSONObject("settings").getString("interval"))
+        assertTrue(ShardOutboundBuilder.notes(p).any { it.contains("hop-interval=3") })
+    }
+
+    @Test
+    fun hysteriaObfsWithoutPasswordIsNamedNotDroppedSilently() {
+        val p = Hysteria2Fmt.parse("hysteria2://s@h.example:443/?obfs=salamander#n")!!
+        assertNull(p.obfsPassword)
+        assertTrue(ShardOutboundBuilder.notes(p).any { it.contains("obfs=salamander") && it.contains("obfs-password") })
+        val stream = ShardOutboundBuilder.outbound(p, "h").getJSONObject("streamSettings")
+        assertNull(stream.optJSONObject("finalmask"))
+    }
+
+    @Test
+    fun hysteriaFmReplacesTheBuiltMasksAndSaysSo() {
+        val fm = """{"udp":[{"type":"salamander","settings":{"password":"z"}}]}"""
+        val p = Hysteria2Fmt.parse("hysteria2://s@h.example:443/?obfs=salamander&obfs-password=a&fm=${enc(fm)}#n")!!
+        val udp = udpMasks(ShardOutboundBuilder.outbound(p, "h"))
+        assertEquals(1, udp.length())
+        assertEquals("z", udp.getJSONObject(0).getJSONObject("settings").getString("password"))
+        assertTrue(ShardOutboundBuilder.notes(p).any { it.contains("fm: replaces the finalmask") })
     }
 }

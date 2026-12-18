@@ -48,7 +48,10 @@ data class ShardProfile(
     var shortId: String? = null,
     var spiderX: String? = null,
     var mldsa65Verify: String? = null,
+    var obfs: String? = null,            // hysteria2: salamander | gecko
     var obfsPassword: String? = null,
+    var minPacketSize: String? = null,   // hysteria2 gecko
+    var maxPacketSize: String? = null,
     var portHopping: String? = null,
     var portHoppingInterval: String? = null,
     var bandwidthDown: String? = null,
