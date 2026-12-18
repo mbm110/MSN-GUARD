@@ -577,7 +577,7 @@ object ShardConfigs {
         dialViaPort: Int? = null,
         reverseChain: Boolean = false,
         reverseUdp: Boolean = false,
-        // SHARD browser DNS and web-gate traffic must test the node, not FakeDNS/direct.
+        // SHARD's plaintext DNS-over-TCP must test the node, not FakeDNS/direct.
         browserDnsTcp: Boolean = false,
     ): String {
         // Keep the Exit outbound un-muxed. WireGuard's UDP handshake needs the
@@ -795,9 +795,10 @@ object ShardConfigs {
     }
 
     /**
-     * Only SHARD opts in: DNS TCP must reach a real resolver instead of FakeDNS,
-     * and the HTTPS web gate must test the node rather than Smart Split's direct leg.
-     * UDP/53 and every other resolver keep the existing DNS rule and reverse map.
+     * Only SHARD opts in: plaintext DNS over TCP to the two resolvers must go
+     * through the node instead of falling into FakeDNS. UDP/53 and every other
+     * resolver keep the existing DNS rule and reverse map. There is no
+     * site-specific rule here — the web gate is gone.
      */
     private fun browserProxyRules(enabled: Boolean): JSONArray = JSONArray().apply {
         if (!enabled) return@apply
@@ -806,13 +807,6 @@ object ShardConfigs {
             put("network", "tcp")
             put("ip", JSONArray().put("1.1.1.1").put("8.8.8.8"))
             put("port", 53)
-            put("outboundTag", "proxy")
-        })
-        put(JSONObject().apply {
-            put("type", "field")
-            put("network", "tcp")
-            put("domain", JSONArray().put("full:github.com"))
-            put("port", 443)
             put("outboundTag", "proxy")
         })
     }

@@ -106,6 +106,19 @@ object ShardManager {
     var lastError: String = ""
         private set
 
+    /**
+     * True when the last failed start must not be retried automatically.
+     *
+     * A subscription that could not be fetched fresh, a list with zero healthy
+     * configs and a queue where every healthy config refused are terminal for
+     * that press: the screen goes back to disconnected with the error, and the
+     * next start happens only when the user taps the button again. No watchdog,
+     * backoff or scheduled retry may re-run them.
+     */
+    @Volatile
+    var lastFailureTerminal: Boolean = false
+        private set
+
     val isRunning: Boolean
         get() = running.get() && process?.isAlive == true
 
@@ -427,6 +440,7 @@ object ShardManager {
         // aimed at the previous session, not this fresh connect.
         stopRequestedDuringStart = false
         lastError = ""
+        lastFailureTerminal = false
         listenPort = port
         logCoreVersion(context)
 
@@ -444,7 +458,8 @@ object ShardManager {
         }
         if (!refresh.ok) {
             lastError = "subscription update failed: ${refresh.reason}"
-            ConnectionLog.record("$TAG $lastError — connection stopped; no previous list")
+            lastFailureTerminal = true
+            ConnectionLog.record("$TAG $lastError — connection stopped; no previous list, no automatic retry")
             try { onDetail?.invoke(lastError) } catch (_: Exception) {}
             return false
         }
@@ -465,7 +480,14 @@ object ShardManager {
             }
         }
 
-        // 2) Real delay test of every config — no TCP-only shortcut.
+        // 2) Real delay test of every config — the reference's one request
+        // (gstatic generate_204, 12 s, 2 attempts, concurrency 16) and nothing
+        // else; no TCP phase and no web gate.
+        ConnectionLog.record(
+            "$TAG real delay test: url ${ShardRealDelayTester.DELAY_TEST_URL} · budget ${ShardRealDelayTester.TIMEOUT_MS} ms" +
+                " · attempts ${ShardRealDelayTester.ATTEMPTS} · concurrency ${ShardRealDelayTester.CONCURRENCY}" +
+                " · configs ${pool.size}"
+        )
         val total = pool.size
         var lastPct = -1
         var fastestSoFar = ShardRealDelayTester.UNTESTED
@@ -492,14 +514,11 @@ object ShardManager {
                 if (r.ok) {
                     healthySoFar++
                     if (fastestSoFar < 0 || r.delayMs < fastestSoFar) fastestSoFar = r.delayMs
-                    val gatewayFamily = when {
-                        r.node.address.contains(':') -> "IPv6"
-                        com.msnguard.vpn.shard.ShardUtils.isPureIpAddress(r.node.address) -> "IPv4"
-                        else -> "domain (gateway family not observable)"
-                    }
-                    ConnectionLog.record("$TAG test ${LogRedactor.nodeTag(r.node.key)}: ${r.delayMs} ms · gateway=$gatewayFamily · ${r.reason}")
+                    ConnectionLog.record(
+                        "$TAG healthy ${LogRedactor.nodeTag(r.node.key)}: ${r.delayMs} ms · ip=${addressFamily(r.node)} · ${r.reason}"
+                    )
                 } else {
-                    ConnectionLog.record("$TAG test ${LogRedactor.nodeTag(r.node.key)}: unhealthy — ${r.reason}")
+                    ConnectionLog.record("$TAG unhealthy ${LogRedactor.nodeTag(r.node.key)}: ${r.reason}")
                 }
             },
         )
@@ -516,12 +535,13 @@ object ShardManager {
             .sortedWith(compareBy({ it.value.delayMs }, { it.index }))
             .map { it.value }
         ConnectionLog.record(
-            "$TAG test done: ${ordered.size}/$total healthy" +
-                (ordered.firstOrNull()?.let { " · fastest ${it.delayMs} ms ${LogRedactor.nodeTag(it.node.key)}" } ?: "")
+            "$TAG test done: ${ordered.size}/$total healthy · ${total - ordered.size} unhealthy" +
+                (ordered.firstOrNull()?.let { " · fastest ${it.delayMs} ms ${LogRedactor.nodeTag(it.node.key)}" } ?: " · fastest —")
         )
         if (ordered.isEmpty()) {
             lastError = "no healthy config in the list"
-            ConnectionLog.record("$TAG no healthy config among $total — nothing to connect")
+            lastFailureTerminal = true
+            ConnectionLog.record("$TAG no healthy config among $total — connection stopped, no automatic retry")
             return false
         }
 
@@ -560,20 +580,16 @@ object ShardManager {
                 "$TAG connecting to ${LogRedactor.nodeTag(node.key)} (${queueIndex + 1}/${healthyQueue.size}, measured ${measured} ms)"
             )
             if (connectOne(context, node, verboseLog, port)) {
-                val web = ShardWebProbe.check(port, ShardRealDelayTester.TIMEOUT_MS)
                 if (stopRequestedDuringStart) {
                     killProcess()
                     lastError = "connect cancelled"
                     return false
                 }
-                if (web.first) {
-                    ConnectionLog.record("$TAG up on $port via ${LogRedactor.nodeTag(node.key)}; ${web.second}")
-                    return true
-                }
-                lastError = "website check failed: ${web.second}"
-                ConnectionLog.record("$TAG ${LogRedactor.nodeTag(node.key)} $lastError — next healthy config")
-                killProcess()
-                activeNode = null
+                ConnectionLog.record(
+                    "$TAG up on $port via ${LogRedactor.nodeTag(node.key)}" +
+                        " (healthy ${queueIndex + 1}/${healthyQueue.size}, measured $measured ms, ip=${addressFamily(node)})"
+                )
+                return true
             }
             ConnectionLog.record(
                 "$TAG ${LogRedactor.nodeTag(node.key)} could not connect (${lastError.ifBlank { "unknown" }}) — next healthy config"
@@ -581,8 +597,18 @@ object ShardManager {
             queueIndex++
         }
         lastError = "no healthy config could be connected"
-        ConnectionLog.record("$TAG every healthy config failed (${healthyQueue.size} tried)")
+        lastFailureTerminal = true
+        ConnectionLog.record(
+            "$TAG every healthy config failed (${healthyQueue.size} tried) — connection stopped, no automatic retry"
+        )
         return false
+    }
+
+    /** Address family of the node the config dials: the ip= value in every log line. */
+    private fun addressFamily(node: ShardNode): String = when {
+        node.address.contains(':') -> "IPv6"
+        com.msnguard.vpn.shard.ShardUtils.isPureIpAddress(node.address) -> "IPv4"
+        else -> "domain"
     }
 
     /**
@@ -764,12 +790,15 @@ object ShardManager {
         // list again. Only when the queue is spent does a fresh start() run.
         if (healthyQueue.isNotEmpty() && queueIndex + 1 < healthyQueue.size) {
             queueIndex++
-            ConnectionLog.record("$TAG rotating to next healthy config (${queueIndex + 1}/${healthyQueue.size}); website path failed")
+            ConnectionLog.record(
+                "$TAG rotating to next healthy config (${queueIndex + 1}/${healthyQueue.size})" +
+                    " · remaining healthy ${healthyQueue.size - queueIndex}"
+            )
             stopRequestedDuringStart = false
             killProcess()
             return connectFromQueue(context, verboseLog, port)
         }
-        ConnectionLog.record("$TAG healthy list spent — testing afresh")
+        ConnectionLog.record("$TAG healthy list spent (${healthyQueue.size} configs) — testing afresh")
         return start(context, verboseLog, port)
     }
 
@@ -782,9 +811,9 @@ object ShardManager {
      */
     fun isHealthy(): Boolean {
         if (!isRunning) return false
-        val result = ShardWebProbe.check(listenPort, PROBE_TIMEOUT_MS)
+        val result = ShardProbe.checkDetailed(listenPort, PROBE_TIMEOUT_MS)
         if (!result.first) {
-            ConnectionLog.record("$TAG website health failed (${result.second}); other app traffic is not website proof")
+            ConnectionLog.record("$TAG live probe failed (${result.second})")
         }
         return result.first
     }

@@ -2468,7 +2468,12 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
      * that was carrying traffic, and it is the only such drop that never reaches
      * [onTunnelLost].
      */
-    private fun failAndStop(detail: String, sealOnDrop: Boolean = false) {
+    private fun failAndStop(detail: String, sealOnDrop: Boolean = false, allowAutoReconnect: Boolean = true) {
+        // SHARD connect failures that the user must re-trigger (subscription update
+        // failed, zero healthy configs, every healthy config refused) pass
+        // allowAutoReconnect=false: the screen goes back to disconnected with the
+        // error and nothing schedules another attempt behind the user's back.
+        val mayRetry = allowAutoReconnect && willAutoReconnect()
         // Decided BEFORE the teardown, on two signals that both stop being readable
         // once stopTunnel() has run:
         //
@@ -2490,7 +2495,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         // and scheduleAutoReconnect's own CONNECTING is the honest report there. The
         // sealed branches below send their own terminal status when no retry is due.
         val sealing = armed || keepSeal
-        if (!(sealing && willAutoReconnect())) {
+        if (!(sealing && mayRetry)) {
             sendStatus(STATUS_FAILED, detail)
         }
         connected.set(false)
@@ -2517,7 +2522,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         if (sealWithKillSwitch(armed)) {
             // Same as the already-sealed branch below: seal, then keep trying, so the
             // outage ends on its own if the network comes back.
-            if (willAutoReconnect()) {
+            if (mayRetry) {
                 scheduleAutoReconnect(detail)
             } else {
                 sendStatus(STATUS_FAILED, Strings.t("Kill switch active — tunnel dropped"))
@@ -2547,7 +2552,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             // own, so a sealed outage would last until the user opened the app. The
             // backoff tops out at 120s and repeats, which is exactly the overnight
             // case the switch and auto-reconnect are both on for.
-            if (willAutoReconnect()) {
+            if (mayRetry) {
                 scheduleAutoReconnect(detail)
             } else {
                 sendStatus(STATUS_FAILED, "Kill switch active — $detail")
@@ -2557,7 +2562,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         // In auto-reconnect (not sealed, not quick-reconnect): keep the service
         // alive and schedule another attempt. This is the fix for the bug where
         // the first failed retry after a drop killed the service entirely.
-        if (willAutoReconnect()) {
+        if (mayRetry) {
             ConnectionLog.record("Auto-reconnect attempt failed; scheduling next retry")
             scheduleAutoReconnect(detail)
             return
@@ -4206,10 +4211,13 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 startShardTrafficPolling()
                 startWatchdog()
             } catch (e: Exception) {
-                ConnectionLog.record("SHARD start failed: ${e.message}")
+                val terminal = ShardManager.lastFailureTerminal
+                ConnectionLog.record(
+                    "SHARD start failed: ${e.message}" + if (terminal) " (terminal: no automatic retry)" else ""
+                )
                 ShardSocksFront.stop()
                 ShardManager.stop()
-                failAndStop(e.message ?: "SHARD start failed")
+                failAndStop(e.message ?: "SHARD start failed", allowAutoReconnect = !terminal)
             }
         }
     }
@@ -5165,7 +5173,18 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             ConnectionLog.record("SHARD rotate failed: ${e.message}")
             false
         }
-        if (!ok) return false
+        if (!ok) {
+            // A rotation that ran out of healthy configs and then failed to fetch
+            // a fresh list or found zero healthy ones is terminal: report it and
+            // stop, without any scheduled retry. The user reconnects by hand.
+            if (ShardManager.lastFailureTerminal) {
+                val detail = ShardManager.lastError.ifBlank { reason }
+                ConnectionLog.record("SHARD rotate stopped: $detail — no automatic retry")
+                failAndStop(detail, allowAutoReconnect = false)
+                return true
+            }
+            return false
+        }
         // A fresh baseline: the next tick must compare against post-rotation
         // counters, not the ones that were current when the old node died.
         shardLastTx = ShardSocksFront.sessionTx
@@ -5336,10 +5355,11 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             val upstreamMoved = tx != shardLastTx
             shardLastTx = tx
             shardLastRx = rx
-            // Telegram can receive while DNS/HTTPS is broken. Preserve the
-            // two-strike watchdog, but never let unrelated RX bypass the web gate.
+            // Traffic beats probes: bytes coming back through the tunnel show the
+            // node is carrying traffic by definition.
             if (downstreamMoved) {
-                shardIdleProbeTick = 0
+                shardStrikes = 0
+                return null
             }
 
             // Idle session with the screen off: do not probe at all on most ticks.
@@ -5357,7 +5377,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             // probe for four ticks is exactly how the dead-edge session stayed
             // unrotated. Battery cost is bounded — this needs traffic to trigger,
             // and traffic means the radio is already awake.
-            if (!isScreenInteractive() && !upstreamMoved && !downstreamMoved) {
+            if (!isScreenInteractive() && !upstreamMoved) {
                 shardIdleProbeTick++
                 if (shardIdleProbeTick < SHARD_SLEEP_PROBE_TICKS) return null
                 shardIdleProbeTick = 0
@@ -5377,7 +5397,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             if (shardStrikes < SHARD_STRIKES_BEFORE_ROTATE) {
                 ConnectionLog.record(
                     if (upstreamMoved) {
-                        "SHARD: website DNS/HTTPS failed while apps send traffic ($shardStrikes/$SHARD_STRIKES_BEFORE_ROTATE)"
+                        "SHARD: node not answering while apps retry ($shardStrikes/$SHARD_STRIKES_BEFORE_ROTATE)"
                     } else {
                         "SHARD: probe missed ($shardStrikes/$SHARD_STRIKES_BEFORE_ROTATE) — waiting, traffic is idle"
                     }
@@ -5386,7 +5406,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             }
             shardStrikes = 0
             return if (upstreamMoved) {
-                "website DNS/HTTPS failed even though another app may still work"
+                "the node accepted traffic but answered nothing"
             } else {
                 "the node stopped answering"
             }

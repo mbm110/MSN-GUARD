@@ -15,17 +15,18 @@ import java.util.concurrent.atomic.AtomicInteger
  * Real delay for SHARD: a real HTTPS request through each config, measured
  * through the pinned core's own outbound.
  *
- * Rules taken from the reference probe (measureInstDelay in libv2ray_utils.go):
+ * Value-for-value parity with the reference "Test Real Delays":
  *
- *  * budgets originate in the reference; the website gate now requires tunneled
- *    A/AAAA resolution and authenticated https://github.com/robots.txt;
- *  * TLS handshake budget 6 s, the whole measurement 12 s;
+ *  * URL https://www.gstatic.com/generate_204 (ShardProbe.HOST/PATH), the
+ *    reference's default delay test URL;
+ *  * one 12 s budget for the whole measurement, both attempts included;
+ *  * TLS handshake budget 6 s ([ShardProbe.TLS_HANDSHAKE_TIMEOUT_MS]);
  *  * two attempts per config, the faster successful one is the result;
- *  * HTTP 200 or 204 with the body read; anything else is a failure;
+ *  * HTTP 200 or 204 with the whole body read; anything else is a failure;
  *  * concurrency 16 (the setting's default, clamped 1..128).
  *
- * There is no TCP-only phase: a TCP connect says nothing about whether the
- * config's credential, TLS or mask works, so it is not used at all.
+ * Nothing is added to the health criterion: no TCP pre-check, no web gate and
+ * no site-specific check. A config is healthy when that one request passes.
  *
  * Xray model: no gomobile libv2ray here, so the probe is an xray process with
  * one loopback SOCKS inbound per config (ShardConfigs.probeBatch) and the
@@ -35,7 +36,9 @@ import java.util.concurrent.atomic.AtomicInteger
 object ShardRealDelayTester {
 
     const val UNTESTED = -1L
-    const val DELAY_TEST_URL = "https://github.com/robots.txt"
+
+    /** The reference's default delay test URL (PattNG AppConfig.DELAY_TEST_URL). */
+    const val DELAY_TEST_URL = ShardProbe.PROBE_URL
 
     /** Whole measurement budget per config, both attempts included. */
     const val TIMEOUT_MS = 12_000
@@ -220,27 +223,23 @@ object ShardRealDelayTester {
     ): NodeResult {
         val deadline = System.currentTimeMillis() + TIMEOUT_MS
         var best = UNTESTED
-        var bestReason = ""
+        var okAttempts = 0
         var lastReason = "timeout"
         for (attempt in 0 until ATTEMPTS) {
             if (cancelFlag()) return NodeResult(node, UNTESTED, "cancelled")
-            val left = (deadline - System.currentTimeMillis()).coerceAtMost(TIMEOUT_MS.toLong()).toInt()
-            if (left <= 0) break
-            // Count only real DNS + authenticated HTTPS, never a domain-form
-            // 204 which bypasses the browser's DNS and address-family path.
-            val started = System.nanoTime()
-            val web = ShardWebProbe.check(port, left)
-            val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
-            if (web.first) {
-                if (best < 0 || elapsed < best) {
-                    best = elapsed
-                    bestReason = web.second
-                }
+            if (System.currentTimeMillis() >= deadline) break
+            // The reference request: one GET of the default delay URL, 200/204
+            // with the body read to the end. Nothing else decides health.
+            val probe = ShardProbe.timed(port, deadline)
+            if (probe.ok) {
+                okAttempts++
+                if (best < 0 || probe.ms < best) best = probe.ms
             } else {
-                lastReason = web.second
+                lastReason = probe.reason
             }
         }
-        val r = if (best >= 0) NodeResult(node, best, bestReason) else NodeResult(node, UNTESTED, lastReason)
+        val reason = if (best >= 0) "ok · $okAttempts/$ATTEMPTS attempts" else lastReason
+        val r = NodeResult(node, best, reason)
         recordHealth(context, r)
         return r
     }

@@ -42,6 +42,9 @@ object ShardProbe {
     /** TLS handshake budget, as the pinned probe sets its transport's. */
     const val TLS_HANDSHAKE_TIMEOUT_MS = 6_000
 
+    /** The one request the reference delay test makes, as a URL. */
+    const val PROBE_URL = "https://$HOST$PATH"
+
     /** Milliseconds the exchange took, or -1 with the reason it failed. */
     data class Timed(val ms: Long, val reason: String) {
         val ok: Boolean get() = ms >= 0
@@ -118,22 +121,18 @@ object ShardProbe {
             sslOut.flush()
 
             val statusLine = readStatusLine(sslIn) ?: return Timed(-1, "no http status from $HOST")
+            val code = statusLine.substringAfter(" ", "").substringBefore(" ", "").toIntOrNull()
+            if (code != 200 && code != 204) return Timed(-1, "http ${statusLine.take(48)}")
+            // Headers, then the body exactly as an HTTP/1.1 client frames it —
+            // Go's io.Copy(io.Discard, resp.Body) in measureInstDelay: no body
+            // for 204, Content-Length bytes, chunked frames, or to EOF.
+            val headers = readHeaders(sslIn)
             try {
-                var total = 0
-                val buf = ByteArray(4096)
-                while (true) {
-                    val n = sslIn.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > 64 * 1024) break
-                }
+                readBody(sslIn, code, headers)
             } catch (e: SocketTimeoutException) {
                 return Timed(-1, "read timeout")
             }
             if (System.currentTimeMillis() > deadline) return Timed(-1, "timeout")
-
-            val code = statusLine.substringAfter(" ", "").substringBefore(" ", "").toIntOrNull()
-            if (code != 200 && code != 204) return Timed(-1, "http ${statusLine.take(48)}")
             val ms = ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(0L)
             return Timed(ms, "ok")
         } catch (e: SocketTimeoutException) {
@@ -189,13 +188,65 @@ object ShardProbe {
 
     private fun readStatusLine(input: InputStream): String? {
         val builder = StringBuilder(64)
-        while (builder.length < 128) {
+        while (builder.length < 4096) {
             val byte = input.read()
             if (byte < 0) return builder.takeIf { it.isNotEmpty() }?.toString()
             if (byte == '\n'.code) return builder.toString()
             if (byte != '\r'.code) builder.append(byte.toChar())
         }
         return builder.toString()
+    }
+
+    /** Header lines up to the blank one; names lower-cased, repeated names kept last. */
+    private fun readHeaders(input: InputStream): Map<String, String> {
+        val headers = HashMap<String, String>()
+        while (true) {
+            val line = readStatusLine(input) ?: return headers
+            if (line.isEmpty()) return headers
+            val colon = line.indexOf(':')
+            if (colon > 0) headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+        }
+    }
+
+    /**
+     * The response body as HTTP/1.1 frames it: nothing for 204/304, a
+     * Content-Length byte count, chunked frames, else everything to EOF. This is
+     * what Go's io.Copy(io.Discard, resp.Body) consumes; a 204 therefore passes
+     * as soon as its headers are in, without waiting for the peer to close.
+     */
+    private fun readBody(input: InputStream, code: Int, headers: Map<String, String>) {
+        if (code == 204 || code == 304) return
+        if ((headers["transfer-encoding"] ?: "").lowercase().contains("chunked")) {
+            while (true) {
+                val sizeLine = readStatusLine(input) ?: return
+                val size = sizeLine.substringBefore(';').trim().toIntOrNull(16) ?: return
+                if (size == 0) {
+                    while (true) {
+                        val trailer = readStatusLine(input) ?: return
+                        if (trailer.isEmpty()) return
+                    }
+                }
+                skipExactly(input, size.toLong())
+                readStatusLine(input)
+            }
+        }
+        val length = headers["content-length"]?.toLongOrNull()
+        if (length != null) {
+            skipExactly(input, length)
+            return
+        }
+        val buf = ByteArray(4096)
+        while (input.read(buf) >= 0) { /* drain to EOF */ }
+    }
+
+    private fun skipExactly(input: InputStream, count: Long) {
+        var left = count
+        val buf = ByteArray(4096)
+        while (left > 0) {
+            val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+            if (n < 0) return
+            left -= n
+        }
     }
 
     private fun readExactly(input: InputStream, count: Int): ByteArray? {

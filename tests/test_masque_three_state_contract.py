@@ -304,8 +304,8 @@ class NothingElseMoved(unittest.TestCase):
         )
 
     def test_the_version_is_3_5_11(self):
-        self.assertIn("versionCode = 641", GRADLE)
-        self.assertIn('versionName = "3.5.39"', GRADLE)
+        self.assertIn("versionCode = 642", GRADLE)
+        self.assertIn('versionName = "3.5.40"', GRADLE)
 
 
 if __name__ == "__main__":

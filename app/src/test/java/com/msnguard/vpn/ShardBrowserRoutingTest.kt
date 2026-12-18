@@ -87,21 +87,17 @@ class ShardBrowserRoutingTest {
         assertEquals(53, dns.getInt("port"))
         assertEquals(listOf("1.1.1.1", "8.8.8.8"), dns.getJSONArray("ip").strings())
         assertEquals("proxy", dns.getString("outboundTag"))
-        val web = rules[1]
-        assertEquals(setOf("type", "network", "domain", "port", "outboundTag"), web.keySet())
-        assertEquals("field", web.getString("type"))
-        assertEquals("tcp", web.getString("network"))
-        assertEquals(443, web.getInt("port"))
-        assertEquals(listOf("full:github.com"), web.getJSONArray("domain").strings())
-        assertEquals("proxy", web.getString("outboundTag"))
-        assertTrue(rules.indexOfFirst { it.optString("outboundTag") == "dns-out" } > 1)
+        // Exactly one rule is prefixed: plaintext DNS over TCP. The web gate and
+        // its github.com rule are gone, so no rule names a site here.
+        assertFalse(rules.any { it.has("domain") && it.getJSONArray("domain").strings().contains("full:github.com") })
+        assertTrue(rules.indexOfFirst { it.optString("outboundTag") == "dns-out" } > 0)
     }
 
     @Test fun plainBrowserOptInPrecedesDnsAndRetainsFakeDnsReverseMapping() {
         val before = config()
         val after = config(browserDnsTcp = true)
         assertBrowserPrefix(after)
-        assertEquals(3, rules(after).size)
+        assertEquals(2, rules(after).size)
         assertTrue(rules(before).single().similar(rules(after).last()))
         for (key in listOf("fakedns", "dns", "inbounds", "outbounds", "policy")) {
             assertTrue("$key must not change", JSONObject().put(key, before.get(key))
@@ -120,7 +116,7 @@ class ShardBrowserRoutingTest {
         val before = config(split = true)
         val after = config(browserDnsTcp = true, split = true)
         assertBrowserPrefix(after)
-        val tail = rules(after).drop(2)
+        val tail = rules(after).drop(1)
         assertEquals(rules(before).size, tail.size)
         rules(before).zip(tail).forEach { (old, new) -> assertTrue(old.similar(new)) }
         assertTrue(before.getJSONObject("dns").similar(after.getJSONObject("dns")))
@@ -138,7 +134,7 @@ class ShardBrowserRoutingTest {
                 context, node, "127.0.0.1", 1080, "warning", smartSplit = if (split) profile() else null,
             ))
             assertTrue(omitted.similar(config(browserDnsTcp = false, split = split)))
-            assertFalse(rules(omitted).any { it.optJSONArray("domain")?.strings() == listOf("full:github.com") })
+            assertFalse(rules(omitted).any { it.has("domain") && it.getJSONArray("domain").strings().contains("full:github.com") })
             assertFalse(rules(omitted).any { it.optJSONArray("ip")?.strings() == listOf("1.1.1.1", "8.8.8.8") })
         }
         assertEquals(1, rules(config()).size)

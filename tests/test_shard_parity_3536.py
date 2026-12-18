@@ -154,12 +154,24 @@ class RefreshBeforeConnect(unittest.TestCase):
 
 class RealDelay(unittest.TestCase):
     def test_rules_match_the_reference_probe(self):
-        self.assertIn("https://github.com/robots.txt", TESTER)
-        self.assertIn("ShardWebProbe.check(port, left)", TESTER)
+        self.assertIn("DELAY_TEST_URL = ShardProbe.PROBE_URL", TESTER)
+        self.assertIn('const val PROBE_URL = "https://$HOST$PATH"', PROBE)
+        self.assertIn('private const val HOST = "www.gstatic.com"', PROBE)
+        self.assertIn('private const val PATH = "/generate_204"', PROBE)
+        self.assertIn("ShardProbe.timed(port, deadline)", TESTER)
         self.assertIn("TIMEOUT_MS = 12_000", TESTER)
         self.assertIn("CONCURRENCY = 16", TESTER)
         self.assertIn("ATTEMPTS = 2", TESTER)
         self.assertIn("TLS_HANDSHAKE_TIMEOUT_MS = 6_000", PROBE)
+        self.assertIn("if (best < 0 || probe.ms < best) best = probe.ms", TESTER)
+
+    def test_web_gate_is_gone(self):
+        self.assertNotIn("ShardWebProbe", TESTER)
+        self.assertNotIn("ShardWebProbe", MANAGER)
+        self.assertNotIn("ShardWebProbe", SERVICE)
+        self.assertNotIn("github.com", TESTER)
+        self.assertNotIn("full:github.com", CONFIGS)
+        self.assertFalse((KOTLIN / "ShardWebProbe.kt").exists())
 
     def test_no_tcp_only_shortcut_anywhere(self):
         self.assertNotIn("socketConnectTime", TESTER)
@@ -186,8 +198,14 @@ class RealDelay(unittest.TestCase):
         self.assertNotIn("measureAll", rotate)
 
     def test_every_result_is_logged_with_name_delay_or_reason(self):
-        self.assertIn('${r.delayMs} ms · gateway=$gatewayFamily · ${r.reason}', MANAGER)
-        self.assertIn("unhealthy — ${r.reason}", MANAGER)
+        # 3.5.40: the family is the node address's own (ip=), and the healthy
+        # line carries the attempts that passed.
+        self.assertIn('${r.delayMs} ms · ip=${addressFamily(r.node)} · ${r.reason}', MANAGER)
+        self.assertIn("ip=${addressFamily(node)}", MANAGER)
+        self.assertIn('"$TAG unhealthy ${LogRedactor.nodeTag(r.node.key)}: ${r.reason}"', MANAGER)
+        # Counts and the fastest healthy config are named explicitly.
+        self.assertIn('test done: ${ordered.size}/$total healthy', MANAGER)
+        self.assertIn('fastest ${it.delayMs} ms', MANAGER)
 
     def test_unbuildable_config_does_not_break_the_batch(self):
         self.assertIn("buildErrors", CONFIGS)
@@ -249,8 +267,8 @@ class Hysteria(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version_is_3_5_38(self):
-        self.assertIn("versionCode = 641", GRADLE)
-        self.assertIn('versionName = "3.5.39"', GRADLE)
+        self.assertIn("versionCode = 642", GRADLE)
+        self.assertIn('versionName = "3.5.40"', GRADLE)
 
     def test_unit_tests_for_the_shard_exist(self):
         self.assertTrue((ROOT / "app/src/test/java/com/msnguard/vpn/ShardParityTest.kt").exists())
