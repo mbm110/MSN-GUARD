@@ -17,12 +17,17 @@ class HevConfigTest {
 
     // start() builds the YAML inline after acquiring an Android fd. Read the entire
     // template, not just selected keys. Reject unknown statements or substitutions.
-    private fun template(strict: Boolean, chain: Boolean): String {
+    private val rejectLine = "if (rejectUdp443) appendLine(\"  reject-udp443: true\")"
+
+    private fun template(strict: Boolean, chain: Boolean, reject: Boolean = false): String {
         val constants = Regex("private const val ([A-Z_]+) = ([0-9]+)")
             .findAll(hev).associate { it.groupValues[1] to it.groupValues[2] }
         val body = hev.substringAfter("val yaml = buildString {").substringBefore("\n        }")
         val lines = body.lineSequence().map { it.trim() }
-            .filterNot { it.isEmpty() || it.startsWith("//") }.toList()
+            .filterNot { it.isEmpty() || it.startsWith("//") }
+            .filter { reject || it != rejectLine }
+            .map { if (it == rejectLine) "appendLine(\"  reject-udp443: true\")" else it }
+            .toList()
         val start = lines.indexOf("if (chainTuning) {")
         val otherwise = lines.indexOf("} else {")
         val end = lines.indexOf("}")
@@ -40,7 +45,7 @@ class HevConfigTest {
         }
     }
 
-    private fun checkConfig(strict: Boolean, chain: Boolean, udp: String, misc: String, cache: Int) {
+    private fun checkConfig(strict: Boolean, chain: Boolean, udp: String, misc: String, cache: Int, reject: Boolean = false) {
         val expected = """
             tunnel:
               name: tun0
@@ -48,6 +53,7 @@ class HevConfigTest {
               ipv4: 198.18.0.1/32
               ipv6: "fd00::1/64"
               multi-queue: false
+        """.trimIndent() + "\n" + (if (reject) "  reject-udp443: true\n" else "") + """
             socks5:
               address: 127.0.0.1
               port: 1080
@@ -65,7 +71,7 @@ class HevConfigTest {
             "  netmask: 255.192.0.0",
             "  cache-size: $cache"
         ).joinToString("\n", postfix = "\n")
-        assertEquals(expected, template(strict, chain))
+        assertEquals(expected, template(strict, chain, reject))
     }
 
     @Test fun mainAndRetry() {
@@ -84,6 +90,13 @@ class HevConfigTest {
         assertTrue(manager.contains("engine === HevEngine -> HevEngine.startPsiphon(fd, socksPort, mtu)"))
         checkConfig(true, false, "tcp", "task-stack-size: 81920", 10000)
         checkConfig(true, true, "tcp", "tcp-buffer-size: 262144\ntask-stack-size: 262144", 32000)
+    }
+
+    @Test fun shardOnlyRejectUdp443Line() {
+        val call = hev.substringAfter("fun startShard(").substringBefore("override fun start(")
+        assertTrue(call.contains("rejectUdp443 = true"))
+        assertTrue(hev.contains("rejectUdp443: Boolean = false"))
+        checkConfig(false, false, "udp", "task-stack-size: 81920", 10000, reject = true)
     }
 
     @Test fun defaultsAfterTeardown() {
