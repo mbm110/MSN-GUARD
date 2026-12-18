@@ -61,6 +61,19 @@ class ShardBrowserRoutingTest {
         browserDnsTcp = browserDnsTcp,
     ))
 
+    // Android's JSONObject lacks keySet()/similar(), even when a JVM JSON jar
+    // supplies them at runtime. Keep comparisons on the shared Android API.
+    private fun JSONObject.keySet(): Set<String> = keys().asSequence().toSet()
+    private fun JSONObject.similar(other: JSONObject): Boolean = jsonSame(this, other)
+    private fun JSONArray.similar(other: JSONArray): Boolean = jsonSame(this, other)
+    private fun jsonSame(a: Any?, b: Any?): Boolean = when {
+        a is JSONObject && b is JSONObject -> a.keySet() == b.keySet() &&
+            a.keySet().all { jsonSame(a.get(it), b.get(it)) }
+        a is JSONArray && b is JSONArray -> a.length() == b.length() &&
+            (0 until a.length()).all { jsonSame(a.get(it), b.get(it)) }
+        else -> a == b
+    }
+
     private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
     private fun JSONArray.strings(): List<String> = (0 until length()).map { getString(it) }
     private fun rules(config: JSONObject) = config.getJSONObject("routing").getJSONArray("rules").objects()
