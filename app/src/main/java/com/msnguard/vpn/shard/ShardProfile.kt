@@ -21,6 +21,8 @@ data class ShardProfile(
     var kcpTti: Int? = null,
     var quicSecurity: String? = null,
     var quicKey: String? = null,
+    /** `packetEncoding` — kept so ShardOutboundBuilder.notes can name it. The pinned core has no such field. */
+    var packetEncoding: String? = null,
     var mode: String? = null,
     var serviceName: String? = null,
     var authority: String? = null,

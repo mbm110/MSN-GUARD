@@ -105,6 +105,44 @@ class ShardParityTest {
     }
 
     @Test
+    fun packetEncodingIsNamedInTheNotesAndChangesNoConfig() {
+        val plain = VlessFmt.parse(vlessLink())!!
+        assertEquals(null, plain.packetEncoding)
+        assertTrue(ShardOutboundBuilder.notes(plain).none { it.contains("packetEncoding") })
+
+        val xudp = VlessFmt.parse(vlessLink("&packetEncoding=xudp"))!!
+        assertEquals("xudp", xudp.packetEncoding)
+        val note = ShardOutboundBuilder.notes(xudp).firstOrNull { it.contains("packetEncoding=xudp") }
+        assertNotNull(note)
+        assertTrue(note!!.contains("no such field"))
+
+        val none = VlessFmt.parse(vlessLink("&packetEncoding=none"))!!
+        assertTrue(ShardOutboundBuilder.notes(none).any { it.contains("packetEncoding=none") })
+
+        // The core has no field for it: the built outbound is byte-identical
+        // with and without the parameter, which is what "ineffective" means.
+        val base = ShardOutboundBuilder.outbound(plain, "o").toString()
+        assertEquals(base, ShardOutboundBuilder.outbound(xudp, "o").toString())
+        assertEquals(base, ShardOutboundBuilder.outbound(none, "o").toString())
+    }
+
+    @Test
+    fun packetEncodingNoteReachesThePoolNode() {
+        val (nodes, _) = ShardConfigs.parseCounted(vlessLink("&packetEncoding=xudp"))
+        assertEquals(1, nodes.size)
+        assertTrue(nodes.single().unsupported.any { it.contains("packetEncoding=xudp") })
+    }
+
+    @Test
+    fun quicKeysAreNamedWhenTheLinkCarriesThem() {
+        val p = VlessFmt.parse(vlessLink("&quicSecurity=none&key=secret"))!!
+        assertEquals("none", p.quicSecurity)
+        assertEquals("secret", p.quicKey)
+        assertTrue(ShardOutboundBuilder.notes(p).any { it.contains("quicSecurity/quicKey") })
+        assertFalse(ShardOutboundBuilder.outbound(p, "o").toString().contains("secret"))
+    }
+
+    @Test
     fun sockoptCarriesDialModeAndTcpUserTimeout() {
         val p = VlessFmt.parse(vlessLink())!!
         val sock = ShardOutboundBuilder.outbound(p, "out-0")

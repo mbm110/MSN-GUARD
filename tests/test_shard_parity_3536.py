@@ -71,6 +71,18 @@ class Parameters(unittest.TestCase):
                       "enableSessionResumption", "targetStrategy"):
             self.assertIn(field, PROFILE, field)
 
+    def test_packet_encoding_is_read_and_named_as_ineffective(self):
+        # The pinned core (be084ade) has no packetEncoding field: the parameter
+        # is read so it is not silently dropped, then named in the notes with
+        # the reason and left out of the outbound.
+        self.assertIn('qp["packetEncoding"]', FMT)
+        self.assertIn("packetEncoding", PROFILE)
+        self.assertIn("packetEncoding=${p.packetEncoding}", BUILDER)
+        self.assertIn("the pinned core has no such field", BUILDER)
+
+    def test_quic_keys_are_named_as_ineffective(self):
+        self.assertIn("quicSecurity/quicKey", BUILDER)
+
     def test_builder_maps_them(self):
         for token in ('put("dialMode"', 'put("tcpUserTimeout"', 'put("curvePreferences"',
                       'put("enableSessionResumption"', 'put("kcpSettings"', 'put("finalmask"',
@@ -197,9 +209,9 @@ class ProgressAndStop(unittest.TestCase):
 
 
 class Version(unittest.TestCase):
-    def test_version_is_3_5_36(self):
-        self.assertIn("versionCode = 638", GRADLE)
-        self.assertIn('versionName = "3.5.36"', GRADLE)
+    def test_version_is_3_5_37(self):
+        self.assertIn("versionCode = 639", GRADLE)
+        self.assertIn('versionName = "3.5.37"', GRADLE)
 
     def test_unit_tests_for_the_shard_exist(self):
         self.assertTrue((ROOT / "app/src/test/java/com/msnguard/vpn/ShardParityTest.kt").exists())

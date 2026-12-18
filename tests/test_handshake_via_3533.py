@@ -206,8 +206,8 @@ class Layout(unittest.TestCase):
 class Version(unittest.TestCase):
     def test_version_is_3_5_33_code_635(self):
         gradle = (ROOT / 'app/build.gradle.kts').read_text()
-        self.assertIn('versionCode = 638', gradle)
-        self.assertIn('versionName = "3.5.36"', gradle)
+        self.assertIn('versionCode = 639', gradle)
+        self.assertIn('versionName = "3.5.37"', gradle)
 
 
 if __name__ == '__main__':

@@ -52,6 +52,20 @@ internal object ShardOutboundBuilder {
         if (net == "h2" || net == "http" || net == "quic") {
             out.add("network=$net: the core removed the HTTP/QUIC transports")
         }
+        if (!p.quicSecurity.isNullOrBlank() || !p.quicKey.isNullOrBlank()) {
+            out.add("quicSecurity/quicKey: belong to the QUIC transport, which the core removed; ignored")
+        }
+        if (!p.packetEncoding.isNullOrBlank()) {
+            // The pinned core (be084ade) has no packetEncoding field — its
+            // outbound configs are `settings` only, and UDP framing is chosen
+            // by settings.multiplex.xudpMaxInnerConns, which we write as 16 for
+            // vless/vmess (ShardConfigs.muxFor). So the link's value cannot be
+            // carried and changes nothing; say so instead of dropping it.
+            out.add(
+                "packetEncoding=${p.packetEncoding}: the pinned core has no such field; " +
+                    "UDP is carried by settings.multiplex (xudpMaxInnerConns=16), so the link's value is ignored"
+            )
+        }
         return out
     }
 

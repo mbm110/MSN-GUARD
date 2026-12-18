@@ -22,6 +22,7 @@ internal open class ShardFmtBase {
         config.kcpTti = qp["tti"]?.toIntOrNull()
         config.quicSecurity = qp["quicSecurity"]
         config.quicKey = qp["key"]
+        config.packetEncoding = qp["packetEncoding"]
         config.mode = qp["mode"]
         config.serviceName = qp["serviceName"]
         config.authority = qp["authority"]
