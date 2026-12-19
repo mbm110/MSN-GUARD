@@ -247,7 +247,7 @@ class Editor(unittest.TestCase):
     def test_dial_mode_is_a_dropdown_pick_and_an_editable_box(self):
         self.assertIn("val dialKeys = V2Configs.dialModes()", self.EDIT)
         self.assertIn('choice("dialMode", dialLabels, dialIndex, advanceBody)', self.EDIT)
-        self.assertIn("dialBox.setText(V2Configs.dialModeText(picked, draft.server, draft.serverPort), false)", self.EDIT)
+        self.assertIn("dialBox.setText(V2Configs.dialModeText(picked, draft.server, draft.serverPort))", self.EDIT)
         self.assertIn('dialMode = value(dialBox).ifBlank { null },', self.EDIT)
         # Caption comes from the one label map, never a raw key.
         self.assertIn('"dialMode" -> "Dial Mode"', MAIN)

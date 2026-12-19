@@ -7192,7 +7192,7 @@ class MainActivity : Activity() {
             val picked = dialKeys.getOrElse(pos) { "" }
             // Picking replaces the box with that mode's text; typing afterwards is
             // kept verbatim and is what Save reads.
-            dialBox.setText(V2Configs.dialModeText(picked, draft.server, draft.serverPort), false)
+            dialBox.setText(V2Configs.dialModeText(picked, draft.server, draft.serverPort))
         }
 
         content.addView(basicBody)
