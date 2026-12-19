@@ -37,6 +37,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import com.msnguard.vpn.profiled
+import com.msnguard.vpn.shard.toShardNode
 
 /**
  * Protocol sets shared between a rung's config and its winner-detection.
@@ -944,7 +945,13 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
 
         @Volatile var savedSettingsSession: String? = null
             private set
+        /** The V2 config a connect session was started for, in the same shape as
+         *  [savedSettingsSession] and kept apart from it on purpose: neither
+         *  owner can mistake the other's session for its own. */
+        @Volatile var savedV2Session: String? = null
+            private set
         const val EXTRA_SAVED_SETTINGS_SESSION = "saved_settings_session"
+        const val EXTRA_SAVED_V2_SESSION = "saved_v2_session"
         const val ACTION_CONNECT = "com.msnguard.vpn.CONNECT"
         const val ACTION_DISCONNECT = "com.msnguard.vpn.DISCONNECT"
         const val ACTION_CANCEL_CONNECT = "com.msnguard.vpn.CANCEL_CONNECT"
@@ -2929,6 +2936,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         when (intent?.action) {
             ACTION_CONNECT -> intent.getStringExtra(EXTRA_CONFIG)?.let { config ->
                 savedSettingsSession = intent.getStringExtra(EXTRA_SAVED_SETTINGS_SESSION)
+                savedV2Session = intent.getStringExtra(EXTRA_SAVED_V2_SESSION)
                 // A fresh user-initiated connect clears both the "user switched it
                 // off" latch and the backoff counter, so a manual retry always
                 // starts from the first, shortest delay.
@@ -4133,6 +4141,101 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         }, 1L, 5L, TimeUnit.SECONDS)
     }
 
+    /** The V2Ray-family tunnel the DNS page's V2 card dials.
+     *
+     *  Same data path as SHARD's pinned start, and for the same reason: xray
+     *  serves one local SOCKS listener, ShardSocksFront sits on it as the UDP
+     *  front-end, and TunEngineManager drives the device TUN into the front-end.
+     *  Difference from the pool: the config is ONE saved link, so there is no
+     *  subscription refresh, no race and no rotation — the node is parsed from
+     *  [V2Configs] and [ShardManager.startPinned] launches it by its exact
+     *  profile, so every parameter the link carried (dialMode, tut, finalMask,
+     *  curvePreferences, …) reaches the outbound verbatim.
+     *
+     *  The link is never taken from the UI: the service reads it from the same
+     *  store the editor wrote, by the id the activity persisted. The session
+     *  key travels in [EXTRA_SAVED_V2_SESSION] and is kept in [savedV2Session],
+     *  apart from the settings-link session so neither owner can adopt the other.
+     */
+    private fun startV2Tunnel() {
+        worker.execute {
+            try {
+                val id = profiled().getString(V2Configs.SELECTED_KEY, "") ?: ""
+                val entry = V2Configs.byId(this, id)
+                if (entry == null) {
+                    error(Strings.t("Select a V2Ray config first"))
+                }
+                val profile = V2Configs.parseLine(entry.link)
+                    ?: error(Strings.t("This settings link could not be read"))
+                // The builder is the authority on what the pinned core can carry;
+                // its refusal names the parameter, so the screen never shows a
+                // connect that was doomed at parse time.
+                V2Configs.refusal(profile)?.let { error(it) }
+                ConnectionLog.record(
+                    "V2: ${profile.remarks.ifBlank { entry.label }} · " +
+                        "${V2Configs.typeLabel(profile.configType)} · ${profile.server}:${profile.serverPort} · " +
+                        "network=${profile.network ?: "tcp"} · security=${profile.security ?: "none"} · " +
+                        "dialMode=${profile.dialMode ?: "default"}"
+                )
+
+                val address = Tun2SocksManager.selectPrivateAddress()
+                ConnectionLog.record("V2: creating TUN before xray starts")
+                val v2Mtu = MtuAutoScan.tunMtu(this, MtuConfig.Method.SHARD, Tun2SocksManager.VPN_INTERFACE_MTU)
+                currentTunMtu = v2Mtu
+                ConnectionLog.record("MTU: $v2Mtu for V2")
+                tun = Builder()
+                    .setSession("MSN-GUARD")
+                    .setMtu(v2Mtu)
+                    .addAddress(address.ipAddress, address.prefixLength)
+                    .addRoute("0.0.0.0", 0)
+                    .addRoute(address.subnet, address.prefixLength)
+                    // Same single resolver as SHARD: every DNS query must go
+                    // through the node, never out over the carrier in the clear.
+                    .addDnsServer(address.router)
+                    .applyLanAccess(tun = address)
+                    .applyIranBypass()
+                    .applySplitTunneling()
+                    .establish() ?: error("Android could not establish the VPN interface")
+                vpnModeActive.set(true)
+
+                sendStatus(STATUS_CONNECTING, Strings.t("Starting device routing…"), 30)
+                val node = profile.toShardNode().copy(label = profile.remarks.ifBlank { entry.label })
+                if (!ShardManager.startPinned(
+                        this,
+                        node,
+                        verboseShardLog(),
+                        onDetail = { text -> sendStatus(STATUS_CONNECTING, text, connectProgress) },
+                    )
+                ) {
+                    error(ShardManager.lastError.ifBlank { "xray could not be started" })
+                }
+
+                sendStatus(STATUS_CONNECTING, Strings.t("Starting device routing…"), 70)
+                if (!ShardSocksFront.start(ShardManager.liveSocksPort, shardSession = true)) {
+                    error("Could not start the UDP front-end")
+                }
+                activeSocksPort = ShardSocksFront.LISTEN_PORT
+                if (!TunEngineManager.start(this, tun!!, ShardSocksFront.LISTEN_PORT, mtu = v2Mtu, shard = true)) {
+                    error("Could not start device routing")
+                }
+                publishProgress(90)
+
+                currentVpnIp = ""
+                val shown = profile.remarks.ifBlank { entry.label }
+                sendStatus(STATUS_CONNECTED, Strings.tf("V2 connected via %s", shown))
+                ConnectionLog.record("V2: connected via $shown")
+                repostNotification()
+                startShardTrafficPolling()
+                startWatchdog()
+            } catch (e: Exception) {
+                ConnectionLog.record("V2 start failed: ${e.message}")
+                ShardSocksFront.stop()
+                ShardManager.stop()
+                failAndStop(e.message ?: "V2 start failed", allowAutoReconnect = false)
+            }
+        }
+    }
+
     private fun startShardTunnel() {
         worker.execute {
             try {
@@ -5292,7 +5395,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // LANTERN is NOT here anymore (3.4.0): no Hev bridge runs for it —
         // the Radiance engine owns the TUN, so there is no tun2socks to die.
         val needsRouting = psiphonVpnMode || currentProtocol.contains("TOR") ||
-            currentProtocol.contains("SHARD")
+            currentProtocol.contains("SHARD") || currentProtocol.startsWith("V2-")
         if (needsRouting && !TunEngineManager.isRunningAny) return "device routing stopped"
 
         if (currentProtocol.contains("LANTERN")) {
@@ -5321,7 +5424,13 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // SHARD: three things can die independently, and they are reported in the
         // order that decides what the caller does about it — the two repairable ones
         // (xray, and the node behind it) before the front-end, which is not.
-        if (currentProtocol.contains("SHARD")) {
+        //
+        // A saved V2Ray-family config (the DNS page's V2 cards) runs the same
+        // xray + front-end + routing triple on one pinned node, so the same
+        // liveness facts are what decide its session is dead. Its watchdog
+        // branch has no pool to rotate to, so a dead node reconnects the same
+        // config instead of swapping it.
+        if (currentProtocol.contains("SHARD") || currentProtocol.startsWith("V2-")) {
             if (!ShardManager.isRunning) return "the node process exited"
             if (!ShardSocksFront.isRunning) return "the SHARD front-end stopped"
 
@@ -6268,6 +6377,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         connectStepsTotal = when {
             currentProtocol.contains("TOR") -> 0
             currentProtocol.contains("SHARD") -> 4
+            currentProtocol.startsWith("V2-") -> 4
             currentProtocol.contains("LANTERN") -> 5
             currentProtocol.contains("FOXY") -> 5
             currentProtocol.contains("PSIPHON") -> 4
@@ -6525,6 +6635,16 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             )
             return
         }
+        // A saved V2Ray-family config is the same xray + front-end shape as
+        // SHARD, so it is a VPN session too and refuses proxy mode the same way.
+        if (proxyMode && currentProtocol.startsWith("V2-")) {
+            connected.set(false)
+            failAndStop(
+                Strings.t("This config runs as a VPN, not a SOCKS proxy — set Tunnel type back to ") +
+                    "VPN; Share over LAN works there"
+            )
+            return
+        }
 
         // 3.4.59: MASTERDNS is no longer refused in proxy mode — see
         // startMasterDnsProxy(); the whole MASTERDNS family publishes a real
@@ -6561,6 +6681,14 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
 
         if (currentProtocol.contains("SHARD")) {
             startShardTunnel()
+            return
+        }
+
+        // A saved V2Ray-family config (the DNS page's V2 cards). Its own
+        // branch, before every other transport, because its protocol marker
+        // ("V2-<type>") is deliberately unlike SHARD's and MASTERDNS's.
+        if (currentProtocol.startsWith("V2-")) {
+            startV2Tunnel()
             return
         }
 
@@ -7277,6 +7405,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
 
     private fun stopTunnel(notify: Boolean = true, teardownService: Boolean = true) {
         savedSettingsSession = null
+        savedV2Session = null
         stopRequested.set(true)
         // Work 6: one line per chained session with the facts a speed report needs
         // — what carried it, which country it exited from, how long the warm-up
@@ -7451,7 +7580,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             return
         }
 
-        if (currentProtocol.contains("SHARD")) {
+        if (currentProtocol.contains("SHARD") || currentProtocol.startsWith("V2-")) {
             // Front-end before the process: it holds sockets on xray's port, and
             // tearing xray down first would leave every association reading from a
             // dead upstream. Tun2SocksManager.stop() above already stopped feeding it.
@@ -9157,6 +9286,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // pool shares, so it told the user nothing while looking like it told them
         // something.
         currentProtocol.contains("SHARD") -> Strings.t("SHARD")
+        // A saved V2Ray-family config: the type it was imported as (VLESS, VMess,
+        // Hysteria2, …), from the marker the service dispatched on.
+        currentProtocol.startsWith("V2-") -> V2Configs.typeLabelOfMarker(currentProtocol)
         currentProtocol.contains("MIM") -> Strings.t("Masque over Masque")
         currentProtocol.contains("MASQUE") -> Strings.t("MASQUE")
         currentProtocol.contains("WIREGUARD") -> Strings.t("WireGuard")

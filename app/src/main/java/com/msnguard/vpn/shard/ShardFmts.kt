@@ -229,6 +229,59 @@ internal object VmessFmt {
     } catch (_: Exception) { null }
 }
 
-internal object WireguardFmt {
-    fun parse(str: String): ShardProfile? = null // SHARD has no wireguard nodes today — stub
+/**
+ * wireguard:// — the reference's own schema (WireguardFmt.parse): the userinfo
+ * is the secret key, the query carries address, publickey, presharedkey, mtu,
+ * dns, reserved, fm and dialMode. SHARD has no wireguard outbound, so the node
+ * is kept verbatim and its refusal is stated at connect time instead of the
+ * link being dropped at import.
+ */
+internal object WireguardFmt : ShardFmtBase() {
+    fun parse(str: String): ShardProfile? = try {
+        val uri = URI(ShardUtils.fixIllegalUrl(str))
+        if (uri.rawQuery.isNullOrEmpty() || ShardUtils.idnHost(uri).isEmpty() || uri.port !in 1..65535) return null
+        val qp = getQueryParam(uri)
+        ShardProfile.create(ShardType.WIREGUARD).apply {
+            remarks = ShardUtils.decodeURIComponent(uri.fragment.orEmpty()).let { if (it.isEmpty()) "none" else it }
+            server = ShardUtils.idnHost(uri)
+            serverPort = uri.port.toString()
+            password = uri.userInfo.orEmpty()
+            xhttpExtra = org.json.JSONObject(qp as Map<*, *>).toString()
+            publicKey = qp["publickey"].orEmpty()
+            finalMask = qp["fm"] ?: qp["finalmask"] ?: qp["finalMask"]
+            dialMode = qp["dialMode"]
+            alpn = qp["reserved"]
+        }
+    } catch (_: Exception) { null }
+}
+
+/**
+ * masque:// — the reference's own schema (MasqueFmt.parse): the userinfo is
+ * the secret key, `publickey` the peer key, `address`/`dns`/`headers` the
+ * local settings; alpn defaults to h3 and only h2/h3 are accepted. The pinned
+ * core has a masque outbound (proxy/masque) that this build does not build a
+ * config for, so the profile is kept and its refusal is stated at connect.
+ */
+internal object MasqueFmt : ShardFmtBase() {
+    fun parse(str: String): ShardProfile? = try {
+        val uri = URI(ShardUtils.fixIllegalUrl(str))
+        if (uri.rawQuery.isNullOrEmpty() || ShardUtils.idnHost(uri).isEmpty() || uri.port !in 1..65535) return null
+        val qp = getQueryParam(uri)
+        val alpnValue = (qp["alpn"]?.trim()?.takeIf { it.isNotEmpty() } ?: "h3")
+        if (alpnValue != "h2" && alpnValue != "h3") return null
+        ShardProfile.create(ShardType.MASQUE).apply {
+            remarks = ShardUtils.decodeURIComponent(uri.fragment.orEmpty()).let { if (it.isEmpty()) "none" else it }
+            server = ShardUtils.idnHost(uri)
+            serverPort = uri.port.toString()
+            password = uri.userInfo.orEmpty()
+            security = "tls"
+            network = "masque"
+            insecure = false
+            alpn = alpnValue
+            publicKey = qp["publickey"].orEmpty()
+            host = qp["host"]
+            path = qp["path"]
+            xhttpExtra = org.json.JSONObject(qp as Map<*, *>).toString()
+        }
+    } catch (_: Exception) { null }
 }

@@ -71,6 +71,7 @@ enum class ShardType(val value: Int, val scheme: String) {
     HYSTERIA2(9, "hysteria2://"),
     VMESS(1, "vmess://"),
     WIREGUARD(7, "wireguard://"),
+    MASQUE(8, "masque://"),
 }
 
 object ShardNetwork {

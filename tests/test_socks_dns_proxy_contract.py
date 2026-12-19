@@ -165,7 +165,9 @@ class FrontPublishing(unittest.TestCase):
         # SHARD opts in; shared SlipNet proxy preserves its original arguments.
         scoped = [c for c in calls if "shardSession = true" in c]
         defaults = [c for c in calls if "shardSession" not in c]
-        self.assertEqual(scoped, ["ShardManager.liveSocksPort, shardSession = true"])
+        # 3.5.41: SHARD and the saved V2Ray-family session (same xray front).
+        self.assertEqual(scoped, ["ShardManager.liveSocksPort, shardSession = true",
+                                  "ShardManager.liveSocksPort, shardSession = true"])
         self.assertEqual(defaults, ["upstream, host, port"])
         self.assertIn("shardSession: Boolean = false", FRONT)
 
@@ -230,8 +232,8 @@ class LivenessAndTeardown(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 642", GRADLE)
-        self.assertIn('versionName = "3.5.40"', GRADLE)
+        self.assertIn("versionCode = 643", GRADLE)
+        self.assertIn('versionName = "3.5.41"', GRADLE)
 
 
 if __name__ == "__main__":

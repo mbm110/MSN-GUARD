@@ -101,8 +101,8 @@ class CallSite(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_the_build_is_3_5_12(self):
-        self.assertIn("versionCode = 642", GRADLE)
-        self.assertIn('versionName = "3.5.40"', GRADLE)
+        self.assertIn("versionCode = 643", GRADLE)
+        self.assertIn('versionName = "3.5.41"', GRADLE)
 
 
 if __name__ == "__main__":

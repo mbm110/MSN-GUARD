@@ -390,7 +390,7 @@ class DnsSectionVocabularyContract(unittest.TestCase):
     def test_both_catalogs_still_carry_the_same_keys(self):
         self.assertEqual(len(self.ROWS), len(self.RU))
         self.assertEqual(set(self.ROWS), set(self.RU))
-        self.assertEqual(len(self.ROWS), 1240)
+        self.assertEqual(len(self.ROWS), 1286)
 
 
 if __name__ == "__main__":

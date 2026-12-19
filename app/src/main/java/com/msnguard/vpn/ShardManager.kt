@@ -553,6 +553,68 @@ object ShardManager {
     }
 
     /**
+     * Bring the tunnel up on ONE pinned node, without the subscription refresh
+     * and without the delay test.
+     *
+     * This is the path a config imported into the DNS page takes: the user
+     * already chose it, so there is nothing to race and nothing to re-download.
+     * It uses exactly the same config builder, launch and listener contract as
+     * the pool path ([connectOne]) — only steps 1 and 2 of [startLocked] are
+     * skipped — so the core sees the same outbound it would see from a pool.
+     */
+    @Synchronized
+    fun startPinned(
+        context: Context,
+        node: ShardNode,
+        verboseLog: Boolean = false,
+        port: Int = SOCKS_PORT,
+        onDetail: ((String) -> Unit)? = null,
+    ): Boolean {
+        stopRequestedDuringStart = false
+        lastError = ""
+        lastFailureTerminal = false
+        listenPort = port
+        logCoreVersion(context)
+        healthyQueue = emptyList()
+        healthyDelays = emptyList()
+        queueIndex = 0
+        killProcess()
+        try { onDetail?.invoke(Strings.t("Starting device routing…")) } catch (_: Exception) {}
+
+        // A parameter the pinned core cannot carry is named once here, not
+        // dropped in silence (same wording as the pool path).
+        node.unsupported.forEach { note ->
+            ConnectionLog.record("$TAG ${LogRedactor.nodeTag(node.key)} unsupported: $note")
+        }
+
+        val listenHost = if (CoreConfig.lanSharingEnabled(context)) "0.0.0.0" else "127.0.0.1"
+        val logLevel = if (verboseLog) "info" else "warning"
+        val config = ShardConfigs.tunnelConfig(
+            context, node, listenHost, port, logLevel, browserDnsTcp = true,
+        )
+        val configFile = ShardConfigs.writeConfig(context, "pinned.json", config)
+        if (stopRequestedDuringStart) {
+            lastError = "connect cancelled"
+            return false
+        }
+        if (!launch(context, configFile, TAG)) {
+            lastError = "xray could not be started"
+            return false
+        }
+        if (awaitListener(port)) {
+            running.set(true)
+            activeNode = node
+            logLanSharing(context, listenHost, port)
+            ConnectionLog.record("$TAG up on $port via ${LogRedactor.nodeTag(node.key)} · pinned config")
+            return true
+        }
+        lastError = "tunnel listener never came up"
+        ConnectionLog.record("$TAG tunnel port $port never opened (pinned config)")
+        killProcess()
+        return false
+    }
+
+    /**
      * Walk [healthyQueue] from [queueIndex]: connect to the fastest still-untried
      * healthy config, and when it fails fall to the next one without re-testing
      * anything. Only a cancel or a spent queue ends the walk.

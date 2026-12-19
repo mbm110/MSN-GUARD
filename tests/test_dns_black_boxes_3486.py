@@ -89,6 +89,8 @@ DNS_OWNERS = {
     # 3.5.32: the saved-settings editor is the DNS "Edit config" page's shape,
     # boxes included — same helper, same black frame in Light.
     "editSettingsLink",
+    # 3.5.41: the saved V2Ray-family editor is the same page shape.
+    "editV2Config",
     "buildCottenSection",
     "buildSlipNetSection",
     "masterDnsDropdown",
@@ -113,6 +115,7 @@ class EveryDnsBoxIsBlack(unittest.TestCase):
             sorted(owners),
             sorted([
                 "editSettingsLink",          # 3.5.32: saved-settings editor, now the DNS page shape
+                "editV2Config",              # 3.5.41: saved V2Ray-family editor, same page shape
                 "wowNat64Box",               # 3.5.32: boxed NAT64 selector, chevron inside
                 "openWarpSettingScreen",     # 3.5.32: boxed MASQUE SNI row, chevron inside
                 "showExportProfileDialog",   # export dialog — frame
@@ -140,13 +143,13 @@ class EveryDnsBoxIsBlack(unittest.TestCase):
     def test_the_helper_is_used_seven_times(self):
         # Seven boxes (3.5.32 added the saved-settings editor); the eighth
         # occurrence is the declaration.
-        self.assertEqual(UI.count("boxStrokeColor = dnsBoxStroke("), 9)
-        self.assertEqual(UI.count("dnsBoxStroke("), 10)
+        self.assertEqual(UI.count("boxStrokeColor = dnsBoxStroke("), 10)
+        self.assertEqual(UI.count("dnsBoxStroke("), 11)
 
     def test_each_caller_passes_the_value_it_had_before(self):
         # Dark must be byte-identical to 3.4.85: each site hands the helper the
         # same fallback it used to hand frameStroke.
-        self.assertEqual(UI.count("dnsBoxStroke(DIVIDER)"), 5)      # editor + Cotten + Advance x2 + settings editor
+        self.assertEqual(UI.count("dnsBoxStroke(DIVIDER)"), 6)      # editor + Cotten + Advance x2 + settings editor + V2 editor
         self.assertEqual(UI.count("dnsBoxStroke(dnsStroke)"), 1)    # SlipNet
         self.assertEqual(UI.count("dnsBoxStroke(dnsPageStroke)"), 3)  # dropdown + SNI row + NAT64 row
 

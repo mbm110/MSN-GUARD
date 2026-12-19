@@ -30,8 +30,8 @@ android {
         applicationId = "com.msnguard.vpn"
         minSdk = 26
         targetSdk = 36
-        versionCode = 642
-        versionName = "3.5.40"
+        versionCode = 643
+        versionName = "3.5.41"
 
         // 3.5: the ABIs this build may package at all.
         //

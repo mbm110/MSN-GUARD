@@ -42,9 +42,13 @@ class ShardImmediateQuicReject(unittest.TestCase):
         self.assertIn('!psiphon -> engine.start(fd, socksPort, mtu, dnsOnly)', ordinary)
         self.assertEqual(ordinary.count('LegacyEngine.start(fd, socksPort, mtu, dnsOnly)'), 3)
         service = code(read(APP / 'MsnGuardVpnService.kt'))
-        self.assertEqual(service.count('shard = true'), 1)
+        # 3.5.41: a saved V2Ray-family config is the same xray + front-end +
+        # HEV shape on one pinned node, so it pins HEV the same way.
+        self.assertEqual(service.count('shard = true'), 2)
         shard_start = service.split('private fun startShardTunnel(', 1)[1].split('\n    private fun ', 1)[0]
         self.assertIn('shard = true', shard_start)
+        v2_start = service.split('private fun startV2Tunnel(', 1)[1].split('\n    private fun ', 1)[0]
+        self.assertIn('shard = true', v2_start)
 
     def test_hev_config_is_explicit_and_session_local(self):
         text = code(read(APP / 'HevEngine.kt'))

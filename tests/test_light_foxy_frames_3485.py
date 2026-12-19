@@ -118,7 +118,7 @@ class Item2TheSharedBuildersCarryIt(unittest.TestCase):
         # box left is the export dialog's. The set of sites is pinned by
         # tests/test_dns_black_boxes_3486.py.
         self.assertEqual(MAIN.count("boxStrokeColor = frameStroke("), 1)
-        self.assertEqual(MAIN.count("boxStrokeColor = dnsBoxStroke("), 9)  # 3.5.32: + saved-settings editor, SNI row, NAT64 row
+        self.assertEqual(MAIN.count("boxStrokeColor = dnsBoxStroke("), 10)  # 3.5.32: + saved-settings editor, SNI row, NAT64 row; 3.5.41: + V2 editor
 
     def test_the_page_cards(self):
         before, rest = MAIN.split("private fun wowNat64Box()")
@@ -204,8 +204,8 @@ class VersionIdentity(unittest.TestCase):
 
     def test_the_pair(self):
         gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-        self.assertIn("versionCode = 642", gradle)
-        self.assertIn('versionName = "3.5.40"', gradle)
+        self.assertIn("versionCode = 643", gradle)
+        self.assertIn('versionName = "3.5.41"', gradle)
 
 
 if __name__ == "__main__":

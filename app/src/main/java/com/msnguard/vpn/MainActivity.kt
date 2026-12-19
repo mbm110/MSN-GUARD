@@ -601,6 +601,24 @@ class MainActivity : Activity() {
                             }
                         }
                     }
+                    // V2Ray-family session: the pending key lives only for the
+                    // connect it started, and a swap (another V2 card, or any
+                    // other transport) re-taps on the DISCONNECTED broadcast so
+                    // the new owner dials with a clear path.
+                    val pendingV2 = v2ConfigSwitchId
+                    val pendingV2Generation = v2ConfigSwitchGeneration
+                    pendingV2Session = null
+                    if (pendingV2 != null) {
+                        window.decorView.post {
+                            if (!isFinishing && !isDestroyed &&
+                                v2ConfigSwitchId == pendingV2 &&
+                                v2ConfigSwitchGeneration == pendingV2Generation &&
+                                selectedV2Config()?.id == pendingV2) {
+                                v2ConfigSwitchId = null
+                                onV2DialTapped()
+                            }
+                        }
+                    }
                     // Second half of a transport swap started on the DNS bar.
                     // The service tears the old transport down before it
                     // broadcasts, so the ordinary connect path is clear here.
@@ -2486,6 +2504,14 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(8) })
         }
+        // The V2Ray-family cards: same list, same place, after the settings
+        // links and before the DNS configs.
+        val v2Entries = V2Configs.all(this)
+        for (entry in v2Entries) {
+            body.addView(v2ConfigRow(entry), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) })
+        }
         val configs = MasterDnsConfigs.list(this)
         val activeId = preferences().getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: ""
 
@@ -2505,7 +2531,7 @@ class MainActivity : Activity() {
         }
 
         for (config in configs) {
-            body.addView(masterDnsCard(config, isActive = config.id == activeId && selectedSettingsLink() == null), LinearLayout.LayoutParams(
+            body.addView(masterDnsCard(config, isActive = config.id == activeId && selectedSettingsLink() == null && selectedV2Config() == null), LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(8) })
         }
@@ -3085,7 +3111,10 @@ class MainActivity : Activity() {
         val entry = AetherLinkStore.all(this).firstOrNull { it.id == id } ?: return
         val settings = (AetherLink.parse(entry.link) as? AetherLink.Outcome.Ok)?.settings ?: return
         // Selecting is not applying: keep a running tunnel's configuration intact.
-        preferences().edit().putString(SETTINGS_LINK_SELECTED, id).apply()
+        preferences().edit()
+            .putString(SETTINGS_LINK_SELECTED, id)
+            .remove(V2Configs.SELECTED_KEY)
+            .apply()
         if (!TunnelStatus.isActive() && visualState != OrbitDialView.State.CONNECTING) {
             // 3.5.32: card pick, card button and the main button all use the
             // same fresh settings.
@@ -3166,7 +3195,7 @@ class MainActivity : Activity() {
     private fun selectMasterDnsConfig(id: String) {
         settingsLinkSwitchId = null
         settingsLinkSwitchGeneration++
-        preferences().edit().remove(SETTINGS_LINK_SELECTED).apply()
+        preferences().edit().remove(SETTINGS_LINK_SELECTED).remove(V2Configs.SELECTED_KEY).apply()
         pendingSettingsSession = null
         // Selecting a card IS selecting the transport: the play button on this
         // page and the dial on MAIN both connect with whatever protocol the
@@ -3334,6 +3363,10 @@ class MainActivity : Activity() {
             onSettingsLinkDialTapped()
             return
         }
+        if (selectedV2Config() != null) {
+            onV2DialTapped()
+            return
+        }
         // Gate on the config id, before any branch. selectedProtocol alone is not
         // enough: updateConnectionMode persists it in DEFAULT_PROTOCOL, so it can
         // still say MASTERDNS after the config is gone. With no config the else
@@ -3418,8 +3451,18 @@ class MainActivity : Activity() {
      * the protocol chip, the "starting" line — so a DNS session says StormDNS or
      * CottenDNS while the eight MAIN methods keep their own labels untouched.
      */
-    private fun transportLabel(forProtocol: Protocol = selectedProtocol): String =
-        if (forProtocol == Protocol.MASTERDNS) activeDnsEngineLabel() else forProtocol.label
+    private fun transportLabel(forProtocol: Protocol = selectedProtocol): String {
+        if (forProtocol == Protocol.MASTERDNS) {
+            // The DNS page's selected card decides what this transport is
+            // called: a saved V2Ray-family config names its own type, and the
+            // DNS engine's name is only for the DNS configs themselves.
+            selectedV2Config()?.let { entry ->
+                V2Configs.parseLine(entry.link)?.let { return V2Configs.typeLabel(it) }
+            }
+            return activeDnsEngineLabel()
+        }
+        return forProtocol.label
+    }
 
     /**
      * Repaints the DNS bar from the shared connection state. Called on every
@@ -3429,6 +3472,11 @@ class MainActivity : Activity() {
     private fun renderMasterDnsBar() {
         selectedSettingsLink()?.let {
             renderSettingsLinkBar(it)
+            return
+        }
+        // The V2Ray-family selection owns the same bar, its own session.
+        selectedV2Config()?.let {
+            renderV2ConfigBar(it)
             return
         }
         val status = masterDnsBarStatus ?: return
@@ -6641,6 +6689,7 @@ class MainActivity : Activity() {
         when (val target = DnsClipboardImport.detect(text)) {
             DnsClipboardImport.Target.Dns -> importMasterDnsLinks(text, openPage = false)
             is DnsClipboardImport.Target.Settings -> showSettingsLinkCard(target.link, editing = null)
+            is DnsClipboardImport.Target.V2 -> importV2Links(target.text)
             DnsClipboardImport.Target.Unrecognized -> toastShort(Strings.t(
                 "Clipboard contains neither a DNS config link nor a Warp settings link"))
         }
@@ -6746,6 +6795,603 @@ class MainActivity : Activity() {
      * one transport to another, so the card says `<current> → <new>` in words, and
      * cancelling leaves every setting as it was.
      */
+    // ---------------------------------------------------------------- V2 family
+    //
+    // Configs imported from a vless:// trojan:// ss:// socks:// hysteria2://
+    // vmess:// wireguard:// masque:// link live here, in the DNS page's own list
+    // and its own editor, and connect through the pinned xray the SHARD path
+    // already launches.
+    //
+    // Nothing in this block is reached by the DNS page's own code: the DNS list,
+    // the DNS dial and the DNS editor are untouched, and every hook is an early
+    // `return` placed beside the settings-link one that already exists.
+
+    /** The link a connect session was started for, the same shape as the
+     *  settings-link session key, kept in its own service field so neither owner
+     *  can mistake the other's session for its own. */
+    private fun v2SessionKey(entry: V2ConfigEntry): String = entry.id + ":" + entry.link
+
+    private var pendingV2Session: String? = null
+    private var v2ConfigSwitchGeneration = 0L
+    private var v2ConfigSwitchId: String? = null
+    private var v2ConfigPage: View? = null
+
+    private fun ownsV2Session(entry: V2ConfigEntry): Boolean =
+        MsnGuardVpnService.savedV2Session == v2SessionKey(entry)
+
+    private fun selectedV2Config(): V2ConfigEntry? {
+        val id = preferences().getString(V2Configs.SELECTED_KEY, "").orEmpty()
+        return V2Configs.all(this).firstOrNull { it.id == id }
+    }
+
+    private fun selectV2Config(id: String) {
+        v2ConfigSwitchId = null
+        v2ConfigSwitchGeneration++
+        val entry = V2Configs.all(this).firstOrNull { it.id == id } ?: return
+        // Selecting is not applying: a running session keeps its own config.
+        preferences().edit()
+            .putString(V2Configs.SELECTED_KEY, id)
+            .remove(SETTINGS_LINK_SELECTED)
+            .apply()
+        pendingSettingsSession = null
+        settingsLinkSwitchId = null
+        settingsLinkSwitchGeneration++
+        // Selecting a card IS selecting the transport on this page, exactly as
+        // selectMasterDnsConfig does: the card looks chosen, so the DNS page's
+        // own dial must not hand the tap to another protocol's session.
+        updateConnectionMode(Protocol.MASTERDNS)
+        ConnectionLog.record("V2 config selected: ${entry.label} (${entry.type})")
+        rebuildMasterDnsCards()
+        renderMasterDnsBar()
+    }
+
+    /** One saved V2 config: name, its type and address, and the same three round
+     *  icon actions the DNS cards carry — share, edit, delete. */
+    private fun v2ConfigRow(entry: V2ConfigEntry): View {
+        val selected = selectedV2Config()?.id == entry.id
+        val profile = V2Configs.parseLine(entry.link)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(12), dp(14))
+            background = roundedBackground(
+                if (selected) Sculpt.withAlpha(palette.primary, 0.16f) else palette.surface,
+                16,
+                if (selected) palette.primary else Sculpt.withAlpha(palette.divider, 0.9f),
+                if (selected) 2 else 1,
+            )
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { selectV2Config(entry.id) }
+        }
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(label(entry.label, 16f, palette.ink, TypefaceStyle.MEDIUM).apply {
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        titleRow.addView(masterDnsIconAction(R.drawable.ic_share_24dp, Strings.t("Share")) { shareV2Config(entry) })
+        titleRow.addView(masterDnsIconAction(R.drawable.ic_edit_24dp, Strings.t("Edit")) { editV2Config(entry) })
+        titleRow.addView(masterDnsIconAction(R.drawable.ic_delete_24dp, Strings.t("Delete")) { confirmDeleteV2Config(entry) })
+        card.addView(titleRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        val p = profile
+        if (p != null) {
+            val summary = listOfNotNull(
+                V2Configs.typeLabel(p),
+                p.server?.takeIf { it.isNotBlank() }?.let { s -> s + ":" + (p.serverPort ?: "") },
+                p.security?.takeIf { it.isNotBlank() },
+                p.dialMode?.takeIf { it.isNotBlank() }?.let { "dialMode=" + it },
+            ).joinToString(" \u00b7 ")
+            card.addView(label(summary, 13f, palette.muted).apply {
+                setSingleLine(true)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(3) })
+            if (ownsV2Session(entry) && TunnelStatus.isActive()) {
+                card.addView(label(
+                    Strings.t("Connected"), 12f, palette.primary, TypefaceStyle.MEDIUM,
+                ), LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(3) })
+            }
+        }
+        return card
+    }
+
+    private fun shareV2Config(entry: V2ConfigEntry) {
+        val fresh = V2Configs.all(this).firstOrNull { it.id == entry.id } ?: return
+        runCatching {
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, fresh.link)
+            }, Strings.t("Share")))
+        }
+    }
+
+    private fun confirmDeleteV2Config(entry: V2ConfigEntry) {
+        AlertDialog.Builder(this)
+            .setTitle(Strings.t("Delete"))
+            .setMessage(Strings.tf("Delete %s?", entry.label))
+            .setPositiveButton(Strings.t("Delete")) { _, _ ->
+                V2Configs.remove(this, entry.id)
+                if (preferences().getString(V2Configs.SELECTED_KEY, "") == entry.id) {
+                    preferences().edit().remove(V2Configs.SELECTED_KEY).apply()
+                }
+                rebuildMasterDnsCards()
+                renderMasterDnsBar()
+            }
+            .setNegativeButton(Strings.t("Cancel"), null)
+            .show()
+    }
+
+    /** The V2 dial: the same three cases the DNS dial has, on this family's own
+     *  selection and its own service session, so nothing here can dial MAIN. */
+    private fun onV2DialTapped() {
+        val entry = selectedV2Config() ?: return
+        if (v2ConfigSwitchId != null) {
+            v2ConfigSwitchId = null
+            v2ConfigSwitchGeneration++
+            renderMasterDnsBar()
+            return
+        }
+        if (TunnelStatus.isActive() || MasterDnsEngine.isRunning || SlipNetEngine.isRunning ||
+            visualState == OrbitDialView.State.CONNECTING
+        ) {
+            if (!ownsV2Session(entry)) {
+                v2ConfigSwitchId = entry.id
+                val generation = ++v2ConfigSwitchGeneration
+                window.decorView.postDelayed({
+                    if (v2ConfigSwitchGeneration == generation) {
+                        v2ConfigSwitchId = null
+                        renderMasterDnsBar()
+                    }
+                }, 10_000)
+            } else v2ConfigSwitchId = null
+            disconnectTunnelFromUi()
+            return
+        }
+        pendingV2Session = v2SessionKey(entry)
+        toggleTunnel()
+    }
+
+    /** The DNS bar's own views, rows and animator, driven by this family's
+     *  session. No second dial and no second bar. */
+    private fun renderV2ConfigBar(entry: V2ConfigEntry) {
+        val status = masterDnsBarStatus ?: return
+        val dot = masterDnsBarDot ?: return
+        val button = masterDnsBarButton ?: return
+        val info = masterDnsBarInfo ?: return
+        val owned = ownsV2Session(entry) || pendingV2Session == v2SessionKey(entry)
+        val up = owned && TunnelStatus.isActive() &&
+            (visualState == OrbitDialView.State.CONNECTED || visualState == OrbitDialView.State.DEGRADED)
+        val starting = (owned && visualState == OrbitDialView.State.CONNECTING) ||
+            v2ConfigSwitchId == entry.id
+        val row = when {
+            up -> BarRow(Strings.t("Connected"), connected, R.drawable.ic_stop_24dp, false)
+            starting && verifyInFlight -> BarRow(Strings.t("Verifying…"), palette.danger, R.drawable.ic_stop_24dp, true)
+            starting -> BarRow(Strings.t("Connecting…"), palette.danger, R.drawable.ic_stop_24dp, true)
+            else -> BarRow(Strings.t("Not connected"), palette.danger, R.drawable.ic_play_24dp, false)
+        }
+        status.text = entry.label + " \u00b7 " + row.label
+        dot.background = statusDot(row.dotColor)
+        button.setImageResource(row.icon)
+        button.background = roundedBackground(if (up || row.spinning) palette.danger else palette.primary,
+            999, android.graphics.Color.TRANSPARENT)
+        setMasterDnsBarSpinning(row.spinning, button)
+        val ip = MsnGuardVpnService.lastMeasuredExitIp().ifBlank { coreExitIp }
+        if (up && ip.isNotBlank() && ip != Strings.t("IP unavailable") && IpFormatter.isRealCountry(coreExitCountry)) {
+            info.text = "${IpFormatter.flag(coreExitCountry)} ${IpFormatter.fit(ip).text}"
+            info.visibility = View.VISIBLE
+        } else info.visibility = View.GONE
+    }
+
+    private fun closeV2ConfigEditor() {
+        v2ConfigPage?.let { animatePageClose(it) { v2ConfigPage = null } }
+    }
+
+    private fun v2ProfileFromLink(link: String): com.msnguard.vpn.shard.ShardProfile? =
+        V2Configs.parseLine(link)
+
+    /**
+     * The V2 editor: the DNS editor's page, its header, its Basic / Advance tabs,
+     * its captioned outline boxes and its dropdowns — one page, one Save, one back.
+     *
+     * Every field the pinned core reads is here. The parser's own spellings are
+     * the keys: whatever a link carries, the box holds, and Save writes the link
+     * back from the edited profile so an edit never drops a parameter.
+     *
+     * Dial Mode is the one control that is both: the dropdown picks a real dial
+     * mode from the core's own list and the box under it holds the text on its
+     * way to `sockopt.dialMode` — picking fills the box, typing edits the picked
+     * value, and the exact string the box holds is what the link, the outbound
+     * and the log carry.
+     */
+    private fun editV2Config(entry: V2ConfigEntry?) {
+        val current = entry?.let { e -> V2Configs.all(this).firstOrNull { it.id == e.id } } ?: entry
+        val originalLink = current?.link ?: ""
+        val original = v2ProfileFromLink(originalLink)
+        v2ConfigPage?.let(pageHost::removeView)
+
+        val draft = original?.copy() ?: com.msnguard.vpn.shard.ShardProfile.create(
+            com.msnguard.vpn.shard.ShardType.VLESS,
+        )
+        // What the two dropdowns picked: read at Save, so a pick is what is kept.
+        // One editor's state cannot leak into the next.
+        val selectionTracker = HashMap<String, Int>()
+
+        val page = FrameLayout(this).apply {
+            setBackgroundColor(CANVAS)
+            isClickable = true
+        }
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(24))
+        }
+
+        content.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(createHeaderBackButton { closeV2ConfigEditor() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+            addView(label(Strings.t("Edit config"), 20f, INK, TypefaceStyle.MEDIUM).apply {
+                setPaddingRelative(dp(4), 0, 0, 0)
+            })
+        })
+
+        val basicBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val advanceBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val basicTab = masterDnsTabButton(Strings.t("Basic Setting"))
+        val advanceTab = masterDnsTabButton(Strings.t("Advance Setting"))
+        fun select(basic: Boolean) {
+            basicBody.visibility = if (basic) View.VISIBLE else View.GONE
+            advanceBody.visibility = if (basic) View.GONE else View.VISIBLE
+            masterDnsStyleTab(basicTab, basic)
+            masterDnsStyleTab(advanceTab, !basic)
+        }
+        basicTab.setOnClickListener { select(true) }
+        advanceTab.setOnClickListener { select(false) }
+        content.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(basicTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(advanceTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(14) })
+        content.addView(View(this).apply { setBackgroundColor(DIVIDER) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        select(true)
+
+        fun caption(text: String): TextView = label(text, 12f, MUTED, TypefaceStyle.REGULAR)
+        fun group(title: String, control: View, gapDp: Int = 12): LinearLayout =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(gapDp), 0, 0)
+                addView(caption(title))
+                addView(control, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(4) })
+            }
+        fun outline(): com.google.android.material.textfield.TextInputLayout =
+            com.google.android.material.textfield.TextInputLayout(this).apply {
+                isHintEnabled = false
+                boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
+                setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
+                boxStrokeColor = dnsBoxStroke(DIVIDER)
+            }
+        val boxes = LinkedHashMap<String, com.google.android.material.textfield.TextInputEditText>()
+        fun field(
+            key: String, initial: String?, host: LinearLayout, numeric: Boolean = false,
+        ): com.google.android.material.textfield.TextInputEditText {
+            val box = outline()
+            val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
+                setText(initial.orEmpty())
+                setTextColor(INK)
+                textSize = 14f
+                setSingleLine(true)
+                inputType = if (numeric) InputType.TYPE_CLASS_NUMBER
+                    else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                textDirection = View.TEXT_DIRECTION_LTR
+                gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
+            }
+            box.addView(edit)
+            host.addView(group(v2FieldLabel(key), box))
+            boxes[key] = edit
+            return edit
+        }
+        fun choice(key: String, labels: List<String>, selected: Int, host: LinearLayout, onPick: (Int) -> Unit) {
+            host.addView(group(
+                v2FieldLabel(key),
+                masterDnsDropdown(labels, selected.coerceIn(0, labels.size - 1), onPick),
+            ))
+        }
+
+        // ---- Basic ----
+
+        val types = V2Configs.types()
+        field("remarks", draft.remarks, basicBody)
+        val typeLabels = types.map { V2Configs.typeLabel(it) }
+        selectionTracker["type"] = types.indexOf(draft.configType).let { if (it < 0) 0 else it }
+        choice("type", typeLabels, selectionTracker["type"] ?: 0, basicBody) {
+            selectionTracker["type"] = it
+        }
+        field("server", draft.server, basicBody)
+        field("serverPort", draft.serverPort, basicBody, numeric = true)
+        field("password", draft.password, basicBody)
+        field("method", draft.method, basicBody)
+        field("username", draft.username, basicBody)
+        field("flow", draft.flow, basicBody)
+        field("security", draft.security, basicBody)
+        field("sni", draft.sni, basicBody)
+
+        // ---- Advance ----
+
+        val networks = V2Configs.networks()
+        val networkIndex = networks.indexOf(V2Configs.maxNetworkOf(draft.network))
+        selectionTracker["network"] = networkIndex
+        choice("network", networks, networkIndex, advanceBody) { selectionTracker["network"] = it }
+        field("headerType", draft.headerType, advanceBody)
+        field("host", draft.host, advanceBody)
+        field("path", draft.path, advanceBody)
+        field("seed", draft.seed, advanceBody)
+        field("kcpMtu", draft.kcpMtu?.toString(), advanceBody, numeric = true)
+        field("kcpTti", draft.kcpTti?.toString(), advanceBody, numeric = true)
+        field("quicSecurity", draft.quicSecurity, advanceBody)
+        field("quicKey", draft.quicKey, advanceBody)
+        field("packetEncoding", draft.packetEncoding, advanceBody)
+        field("mode", draft.mode, advanceBody)
+        field("serviceName", draft.serviceName, advanceBody)
+        field("authority", draft.authority, advanceBody)
+        field("xhttpMode", draft.xhttpMode, advanceBody)
+        field("xhttpExtra", draft.xhttpExtra, advanceBody)
+        field("finalMask", draft.finalMask, advanceBody)
+        field("alpn", draft.alpn, advanceBody)
+        field("fingerPrint", draft.fingerPrint, advanceBody)
+        field("cipherSuites", draft.cipherSuites, advanceBody)
+        field("curvePreferences", draft.curvePreferences, advanceBody)
+        field("publicKey", draft.publicKey, advanceBody)
+        field("shortId", draft.shortId, advanceBody)
+        field("spiderX", draft.spiderX, advanceBody)
+        field("mldsa65Verify", draft.mldsa65Verify, advanceBody)
+        field("echConfigList", draft.echConfigList, advanceBody)
+        field("echOutbound", draft.echOutbound, advanceBody)
+        field("pinnedCA256", draft.pinnedCA256, advanceBody)
+        field("verifyPeerCertByName", draft.verifyPeerCertByName, advanceBody)
+        field("tcpUserTimeout", draft.tcpUserTimeout?.toString(), advanceBody, numeric = true)
+        field("targetStrategy", draft.targetStrategy, advanceBody)
+        field("obfs", draft.obfs, advanceBody)
+        field("obfsPassword", draft.obfsPassword, advanceBody)
+        field("minPacketSize", draft.minPacketSize, advanceBody)
+        field("maxPacketSize", draft.maxPacketSize, advanceBody)
+        field("portHopping", draft.portHopping, advanceBody)
+        field("portHoppingInterval", draft.portHoppingInterval, advanceBody)
+        field("bandwidthUp", draft.bandwidthUp, advanceBody)
+        field("bandwidthDown", draft.bandwidthDown, advanceBody)
+        field("alterId", draft.alterId?.toString(), advanceBody, numeric = true)
+
+        // Dial Mode: pick from the dropdown, or edit the picked text in the box
+        // under it. The box is the value — picking fills it, typing wins, and it is
+        // read back by the same key every other field uses.
+        val dialKeys = V2Configs.dialModes()
+        val dialLabels = dialKeys.map { V2Configs.dialModeLabel(it) }
+        val dialIndex = dialKeys.indexOf(draft.dialMode.orEmpty()).let { if (it < 0) 0 else it }
+        val dialBox = field("dialMode", draft.dialMode, advanceBody)
+        advanceBody.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label(Strings.t("Pick a dial mode, then edit its text — the box is what connects"),
+                11f, palette.muted))
+        })
+        choice("dialMode", dialLabels, dialIndex, advanceBody) { pos ->
+            val picked = dialKeys.getOrElse(pos) { "" }
+            // Picking replaces the box with that mode's text; typing afterwards is
+            // kept verbatim and is what Save reads.
+            dialBox.setText(V2Configs.dialModeText(picked, draft.server, draft.serverPort), false)
+        }
+
+        content.addView(basicBody)
+        content.addView(advanceBody)
+
+        // Save: one button for both tabs, exactly like the DNS editor.
+        content.addView(createSettingsButton(Strings.t("Save")) {
+            fun value(edit: com.google.android.material.textfield.TextInputEditText): String =
+                edit.text?.toString()?.trim().orEmpty()
+            val server = value(boxes["server"]!!)
+            if (server.isBlank()) {
+                toastShort(Strings.t("Enter a server name"))
+                return@createSettingsButton
+            }
+            val chosenType = types[(selectionTracker["type"] ?: 0).coerceIn(0, types.size - 1)]
+            val out = draft.copy(
+                configType = chosenType,
+                remarks = value(boxes["remarks"]!!).ifBlank { server },
+                server = server,
+                serverPort = value(boxes["serverPort"]!!).ifBlank { "443" },
+                password = value(boxes["password"]!!),
+                method = value(boxes["method"]!!),
+                username = value(boxes["username"]!!),
+                flow = value(boxes["flow"]!!),
+                security = value(boxes["security"]!!).ifBlank { null },
+                sni = value(boxes["sni"]!!).ifBlank { null },
+                network = networks[(selectionTracker["network"] ?: 0).coerceIn(0, networks.size - 1)],
+                headerType = value(boxes["headerType"]!!).ifBlank { null },
+                host = value(boxes["host"]!!).ifBlank { null },
+                path = value(boxes["path"]!!).ifBlank { null },
+                seed = value(boxes["seed"]!!).ifBlank { null },
+                kcpMtu = value(boxes["kcpMtu"]!!).toIntOrNull(),
+                kcpTti = value(boxes["kcpTti"]!!).toIntOrNull(),
+                quicSecurity = value(boxes["quicSecurity"]!!).ifBlank { null },
+                quicKey = value(boxes["quicKey"]!!).ifBlank { null },
+                packetEncoding = value(boxes["packetEncoding"]!!).ifBlank { null },
+                mode = value(boxes["mode"]!!).ifBlank { null },
+                serviceName = value(boxes["serviceName"]!!).ifBlank { null },
+                authority = value(boxes["authority"]!!).ifBlank { null },
+                xhttpMode = value(boxes["xhttpMode"]!!).ifBlank { null },
+                xhttpExtra = value(boxes["xhttpExtra"]!!).ifBlank { null },
+                finalMask = value(boxes["finalMask"]!!).ifBlank { null },
+                alpn = value(boxes["alpn"]!!).ifBlank { null },
+                fingerPrint = value(boxes["fingerPrint"]!!).ifBlank { null },
+                cipherSuites = value(boxes["cipherSuites"]!!).ifBlank { null },
+                curvePreferences = value(boxes["curvePreferences"]!!).ifBlank { null },
+                publicKey = value(boxes["publicKey"]!!).ifBlank { null },
+                shortId = value(boxes["shortId"]!!).ifBlank { null },
+                spiderX = value(boxes["spiderX"]!!).ifBlank { null },
+                mldsa65Verify = value(boxes["mldsa65Verify"]!!).ifBlank { null },
+                echConfigList = value(boxes["echConfigList"]!!).ifBlank { null },
+                echOutbound = value(boxes["echOutbound"]!!).ifBlank { null },
+                pinnedCA256 = value(boxes["pinnedCA256"]!!).ifBlank { null },
+                verifyPeerCertByName = value(boxes["verifyPeerCertByName"]!!).ifBlank { null },
+                tcpUserTimeout = value(boxes["tcpUserTimeout"]!!).toIntOrNull(),
+                targetStrategy = value(boxes["targetStrategy"]!!).ifBlank { null },
+                obfs = value(boxes["obfs"]!!).ifBlank { null },
+                obfsPassword = value(boxes["obfsPassword"]!!).ifBlank { null },
+                minPacketSize = value(boxes["minPacketSize"]!!).ifBlank { null },
+                maxPacketSize = value(boxes["maxPacketSize"]!!).ifBlank { null },
+                portHopping = value(boxes["portHopping"]!!).ifBlank { null },
+                portHoppingInterval = value(boxes["portHoppingInterval"]!!).ifBlank { null },
+                bandwidthUp = value(boxes["bandwidthUp"]!!).ifBlank { null },
+                bandwidthDown = value(boxes["bandwidthDown"]!!).ifBlank { null },
+                alterId = value(boxes["alterId"]!!).toIntOrNull(),
+                // The box is the value: an emptied box drops the parameter.
+                dialMode = value(dialBox).ifBlank { null },
+            )
+            val link = V2Configs.toLink(out)
+            if (v2ProfileFromLink(link) == null) {
+                toastShort(Strings.t("This settings link could not be read"))
+                return@createSettingsButton
+            }
+            val sort = V2Configs.typeLabel(out.configType)
+            if (current != null) {
+                if (!V2Configs.update(this, current.id, link, out.remarks)) {
+                    toastShort(Strings.t("Another saved setting already holds these values"))
+                    return@createSettingsButton
+                }
+                // A removed duplicate's id may still be the selection; the caller
+                // keeps it, the store already holds the new row under the same id.
+                if (preferences().getString(V2Configs.SELECTED_KEY, "") == current.id) {
+                    preferences().edit().putString(V2Configs.SELECTED_KEY, current.id).apply()
+                }
+            } else if (V2Configs.save(this, link, out.remarks, sort) == null) {
+                toastShort(Strings.t("Another saved setting already holds these values"))
+                return@createSettingsButton
+            }
+            ConnectionLog.record(
+                "V2 config saved: ${out.remarks} \u00b7 ${typeLabels[(selectionTracker["type"] ?: 0).coerceIn(0, types.size - 1)]} \u00b7 " +
+                    "${out.server}:${out.serverPort} \u00b7 network=${out.network ?: "tcp"} \u00b7 " +
+                    "security=${out.security ?: "none"} \u00b7 dialMode=${out.dialMode ?: "default"}"
+            )
+            rebuildMasterDnsCards()
+            renderMasterDnsBar()
+            closeV2ConfigEditor()
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(22) })
+
+        scroll.addView(content)
+        page.addView(scroll, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        page.setOnApplyWindowInsetsListener { _, insets ->
+            content.setPadding(dp(16), insets.systemWindowInsetTop + dp(12), dp(16), insets.systemWindowInsetBottom + dp(24))
+            insets
+        }
+        v2ConfigPage = page
+        pageHost.addView(page)
+        page.requestApplyInsets()
+        animatePageOpen(page)
+    }
+
+    /** Fourth clipboard branch: every V2Ray-family link in the text, a
+     *  subscription body included, joins the list without connecting anything. */
+    private fun importV2Links(text: String) {
+        val result = V2Configs.importText(this, text)
+        if (result.added > 0) {
+            rebuildMasterDnsCards()
+            showHomeTab(dns = true)
+        }
+        when {
+            result.added > 0 && result.failed > 0 ->
+                toastShort(Strings.tf("%d configs added, %d links were invalid", result.added, result.failed))
+            result.added > 1 -> toastShort(Strings.tf("%d configs added", result.added))
+            result.added == 1 -> toastShort(Strings.t("Config added"))
+            result.duplicates > 0 -> {
+                // The existing row's own name, from the same link the import read.
+                val first = text.lines().map { it.trim() }
+                    .firstOrNull { V2Configs.schemeOf(it) != null }.orEmpty()
+                val existing = V2Configs.all(this).firstOrNull {
+                    V2Configs.keyOfLink(it.link) == V2Configs.keyOfLink(first)
+                }
+                toastShort(Strings.tf("Already saved as %s", existing?.label ?: "V2Ray"))
+            }
+            else -> toastShort(Strings.t("Invalid share link"))
+        }
+    }
+
+    /** Reading a field key for the page caption: the parser's own spelling, with
+     *  the few names a reader expects spelled for a person. */
+    private fun v2FieldLabel(key: String): String = Strings.t(
+        when (key) {
+            "remarks", "remark" -> "Remark"
+            "type" -> "Type"
+            "server" -> "Server"
+            "serverPort" -> "Port"
+            "password" -> "Password"
+            "method" -> "Method"
+            "username" -> "Username"
+            "flow" -> "Flow"
+            "security" -> "Security"
+            "sni" -> "Sni"
+            "network" -> "Network"
+            "headerType" -> "Header Type"
+            "host" -> "Host"
+            "path" -> "Path"
+            "seed" -> "Seed"
+            "kcpMtu" -> "MTU"
+            "kcpTti" -> "TTI"
+            "quicSecurity" -> "QUIC security"
+            "quicKey" -> "QUIC key"
+            "packetEncoding" -> "Packet encoding"
+            "mode" -> "Mode"
+            "serviceName" -> "Service name"
+            "authority" -> "Authority"
+            "xhttpMode" -> "XHTTP Mode"
+            "xhttpExtra" -> "XHTTP extra"
+            "finalMask" -> "Final Mask"
+            "alpn" -> "ALPN"
+            "fingerPrint" -> "Fingerprint"
+            "cipherSuites" -> "Cipher suites"
+            "curvePreferences" -> "Curve preferences"
+            "publicKey" -> "Public key"
+            "shortId" -> "Short ID"
+            "spiderX" -> "SpiderX"
+            "mldsa65Verify" -> "ML-DSA-65 verify"
+            "echConfigList" -> "ECH Config List"
+            "echOutbound" -> "ECH outbound"
+            "pinnedCA256" -> "Pinned CA 256"
+            "verifyPeerCertByName" -> "Verify peer cert by name"
+            "tcpUserTimeout" -> "TCP User Timeout"
+            "targetStrategy" -> "Target Strategy"
+            "obfs" -> "Obfuscation"
+            "obfsPassword" -> "Obfuscation password"
+            "minPacketSize" -> "Min packet size"
+            "maxPacketSize" -> "Max packet size"
+            "portHopping" -> "Port hopping"
+            "portHoppingInterval" -> "Port hopping interval"
+            "bandwidthUp" -> "Bandwidth up"
+            "bandwidthDown" -> "Bandwidth down"
+            "alterId" -> "Alter ID"
+            "dialMode" -> "Dial Mode"
+            // Never a raw key on screen: an unmapped one is a bug the caption
+            // test below catches, and this fallback is still a capitalised word.
+            else -> key.replaceFirstChar { it.uppercaseChar() }
+        },
+    )
+
+    // ---------------------------------------------------------------- end V2
+
     private fun showSettingsLinkCard(link: String, editing: AetherLinkStore.Entry?) {
         val outcome = AetherLink.parse(link)
         if (outcome is AetherLink.Outcome.No) {
@@ -16252,8 +16898,10 @@ class MainActivity : Activity() {
         startForegroundService(Intent(this, MsnGuardVpnService::class.java)
             .setAction(MsnGuardVpnService.ACTION_CONNECT)
             .putExtra(MsnGuardVpnService.EXTRA_CONFIG, config)
-            .putExtra(MsnGuardVpnService.EXTRA_SAVED_SETTINGS_SESSION, pendingSettingsSession))
+            .putExtra(MsnGuardVpnService.EXTRA_SAVED_SETTINGS_SESSION, pendingSettingsSession)
+            .putExtra(MsnGuardVpnService.EXTRA_SAVED_V2_SESSION, pendingV2Session))
         pendingSettingsSession = null
+        pendingV2Session = null
     }
 
     /** The dedicated Foxy settings page, swapped in over the main content. */
@@ -16872,6 +17520,16 @@ class MainActivity : Activity() {
      * same decision in two places.
      */
     private fun configJson(): String {
+        // A V2Ray-family connect started from the DNS page: the service
+        // dispatches on the "V2-<TYPE>" marker, and the config it reads is the
+        // one the V2 bar's card selected.
+        if (pendingV2Session != null) {
+            selectedV2Config()?.let { entry ->
+                V2Configs.parseLine(entry.link)?.let { profile ->
+                    return CoreConfig.json(this, V2Configs.protocolMarker(profile).lowercase())
+                }
+            }
+        }
         val chained = chainArmed(Protocol.PSIPHON) && selectedProtocol == Protocol.PSIPHON
         return if (chained) {
             CoreConfig.json(this, MsnGuardVpnService.CHAIN_PROTOCOL_MARKER.lowercase())

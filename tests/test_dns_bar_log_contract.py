@@ -228,8 +228,11 @@ class TransportLabel(unittest.TestCase):
 
     def test_one_helper_reads_the_active_config(self):
         self.assertIn("private fun activeDnsEngineLabel(): String {", HELPERS)
-        self.assertIn("private fun transportLabel(forProtocol: Protocol = selectedProtocol): String =", HELPERS)
-        self.assertIn("if (forProtocol == Protocol.MASTERDNS) activeDnsEngineLabel() else forProtocol.label", HELPERS)
+        self.assertIn("private fun transportLabel(forProtocol: Protocol = selectedProtocol): String {", HELPERS)
+        # 3.5.41: a saved V2Ray-family config selected on the DNS page names its
+        # own type (VLESS, VMess, …); every other MASTERDNS read names the engine.
+        self.assertIn("V2Configs.parseLine(entry.link)?.let { return V2Configs.typeLabel(it) }", HELPERS)
+        self.assertIn("return activeDnsEngineLabel()", HELPERS)
 
     def test_active_config_is_the_one_the_list_marks(self):
         self.assertIn('preferences().getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "")', HELPERS)
@@ -385,14 +388,14 @@ class Strings(unittest.TestCase):
         self.assertIn('"Starting the %s engine…" to "', RU)
 
     def test_russian_pin_tracks_the_table(self):
-        self.assertIn("len(keys), 1240", read("tests/test_russian_strings.py"))
+        self.assertIn("len(keys), 1286", read("tests/test_russian_strings.py"))
 
 
 class VersionPins(unittest.TestCase):
     def test_gradle(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 642", gradle)
-        self.assertIn('versionName = "3.5.40"', gradle)
+        self.assertIn("versionCode = 643", gradle)
+        self.assertIn('versionName = "3.5.41"', gradle)
 
     def test_every_contract_file_agrees(self):
         for rel in (
@@ -403,8 +406,8 @@ class VersionPins(unittest.TestCase):
             "tests/test_link_import_contract.py",
         ):
             text = read(rel)
-            self.assertIn("versionCode = 642", text, rel)
-            self.assertIn('versionName = "3.5.40"', text, rel)
+            self.assertIn("versionCode = 643", text, rel)
+            self.assertIn('versionName = "3.5.41"', text, rel)
             self.assertNotIn("versionCode = 556", text, rel)
 
 
