@@ -262,7 +262,17 @@ class ShardParityTest {
 
     @Test
     fun wireguardIsNotPretendedToWork() {
-        assertNull(com.msnguard.vpn.shard.WireguardFmt.parse("wireguard://key@host:51820?address=10.0.0.2"))
+        // 3.5.41: the reference parses wireguard:// and masque://, so the link is
+        // kept as a card the user can read and edit — and the connect is refused
+        // in words by V2Configs.refusal, never attempted through an outbound this
+        // build cannot write.
+        val wg = com.msnguard.vpn.shard.WireguardFmt.parse("wireguard://key@host:51820?address=10.0.0.2")
+        assertNotNull(wg)
+        assertEquals(ShardType.WIREGUARD, wg!!.configType)
+        assertNotNull(com.msnguard.vpn.V2Configs.refusal(wg))
+        val mq = com.msnguard.vpn.shard.MasqueFmt.parse("masque://key@host:443?publickey=pk&address=10.0.0.2")
+        assertNotNull(mq)
+        assertNotNull(com.msnguard.vpn.V2Configs.refusal(mq!!))
         val p = ShardProfile.create(ShardType.HYSTERIA2).apply {
             server = "h.example"; serverPort = "443"; password = "pw"; security = "tls"; network = "hysteria"
         }
