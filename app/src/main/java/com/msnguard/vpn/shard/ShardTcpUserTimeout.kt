@@ -18,11 +18,14 @@ internal object ShardTcpUserTimeout {
 
     fun applies(type: ShardType, network: String?, security: String?, alpn: String?): Boolean = when (type) {
         ShardType.SOCKS -> true
+        // 3.5.42: as the reference's TcpUserTimeoutRule — MASQUE over HTTP/2
+        // alone runs over TCP, and xdrive shares XHTTP's dialer.
+        ShardType.MASQUE -> alpn?.trim() == "h2"
         ShardType.VMESS, ShardType.VLESS, ShardType.SHADOWSOCKS, ShardType.TROJAN -> {
             val net = network?.trim()?.lowercase(Locale.US).orEmpty()
             when (net) {
                 "kcp" -> false
-                "xhttp" -> !(security == "tls" && alpnProtocols(alpn) == listOf("h3"))
+                "xhttp", "xdrive" -> !(security == "tls" && alpnProtocols(alpn) == listOf("h3"))
                 else -> true
             }
         }

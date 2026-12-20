@@ -4,6 +4,7 @@ import android.content.Context
 import com.msnguard.vpn.shard.ShardNetwork
 import com.msnguard.vpn.shard.ShardOutboundBuilder
 import com.msnguard.vpn.shard.ShardProfile
+import com.msnguard.vpn.shard.ShardTcpUserTimeout
 import com.msnguard.vpn.shard.ShardType
 import com.msnguard.vpn.shard.ShardUtils
 import com.msnguard.vpn.shard.SocksFmt
@@ -125,7 +126,10 @@ object V2Configs {
         p.mldsa65Verify.orEmpty(), p.obfs.orEmpty(), p.obfsPassword.orEmpty(),
         p.minPacketSize.orEmpty(), p.maxPacketSize.orEmpty(), p.portHopping.orEmpty(),
         p.portHoppingInterval.orEmpty(), p.bandwidthDown.orEmpty(), p.bandwidthUp.orEmpty(),
-        p.alterId?.toString().orEmpty(),
+        p.alterId?.toString().orEmpty(), p.headers.orEmpty(), p.preSharedKey.orEmpty(),
+        p.reserved.orEmpty(), p.localAddress.orEmpty(), p.remoteDNS.orEmpty(), p.mtu.orEmpty(),
+        p.xdriveService.orEmpty(), p.xdriveSecrets.orEmpty(), p.xdriveExtra.orEmpty(),
+        p.browserDialerMode.orEmpty(),
     ).joinToString("|")
 
     fun keyOfLink(link: String): String? = parseLine(link)?.let(::key)
@@ -299,10 +303,7 @@ object V2Configs {
      * (ShardOutboundBuilder.refusal says so), so offering them here would only
      * build a config that cannot load.
      */
-    fun networks(): List<String> = listOf(
-        ShardNetwork.TCP, ShardNetwork.WS, ShardNetwork.HTTP_UPGRADE, ShardNetwork.XHTTP,
-        ShardNetwork.GRPC, ShardNetwork.KCP, ShardNetwork.HYSTERIA,
-    )
+    fun networks(): List<String> = networkOptions()
 
     /** The network a profile carries, or TCP when it carries none. */
     fun maxNetworkOf(network: String?): String {
@@ -314,9 +315,7 @@ object V2Configs {
      * The dialModes the reference offers in its dropdown, verbatim: the same
      * four values, in the same order, written the way the core reads them.
      */
-    fun dialModes(): List<String> = listOf(
-        "oob.0", "oob.0,0", "ttl.10", "Decoy222.auto.chatgpt.com",
-    )
+    fun dialModes(): List<String> = dialModePresetValues
 
     /** The dropdown shows the mode itself — the core's own spelling, which is
      *  also what a pick writes into the box. */
@@ -353,6 +352,22 @@ object V2Configs {
         val label = ShardUtils.encodeURIComponent(p.remarks.ifBlank { p.server.orEmpty() })
         val hostPort = (if ((p.server ?: "").contains(":")) "[" + p.server + "]" else p.server.orEmpty()) + ":" + (p.serverPort ?: "")
         if (p.configType == ShardType.VMESS) return vmessJson(p)
+        // wireguard:// — the reference's own toUri: publickey, reserved, address,
+        // mtu, presharedkey, dns, fm, dialMode; the secret key is the userinfo.
+        if (p.configType == ShardType.WIREGUARD) {
+            val wq = ArrayList<String>()
+            fun wadd(k: String, v: String?) { if (!v.isNullOrBlank()) wq += k + "=" + ShardUtils.encodeURIComponent(v) }
+            wadd("publickey", p.publicKey)
+            p.reserved?.let { wadd("reserved", it.replace(" ", "")) }
+            wadd("address", p.localAddress?.replace(" ", ""))
+            p.mtu?.let { wadd("mtu", it) }
+            p.preSharedKey?.let { wadd("presharedkey", it.replace(" ", "")) }
+            p.remoteDNS?.let { wadd("dns", it.replace(" ", "")) }
+            wadd("fm", p.finalMask)
+            wadd("dialMode", p.dialMode)
+            val query = if (wq.isEmpty()) "" else "?" + wq.joinToString("&")
+            return "wireguard://" + ShardUtils.encodeURIComponent(p.password.orEmpty()) + "@" + hostPort + query + "#" + label
+        }
         val scheme = when (p.configType) {
             ShardType.VLESS -> "vless"
             ShardType.TROJAN -> "trojan"
@@ -365,6 +380,12 @@ object V2Configs {
         }
         val user = when (p.configType) {
             ShardType.SHADOWSOCKS -> ShardUtils.encode(SHADOWSOCKS_SEP(p))
+            // The reference's SocksFmt.toUri: base64 of "user:password", or ":" when
+            // no user is set, without padding. SocksFmt.parse reads it back.
+            ShardType.SOCKS -> ShardUtils.encode(
+                if (!p.username.isNullOrEmpty()) p.username + ":" + p.password.orEmpty() else ":",
+                true,
+            )
             else -> ShardUtils.encodeURIComponent(p.password.orEmpty())
         }
         val q = ArrayList<String>()
@@ -374,6 +395,11 @@ object V2Configs {
         if (p.configType == ShardType.VLESS) add("encryption", p.method?.ifBlank { "none" } ?: "none")
         add("type", p.network?.ifBlank { ShardNetwork.TCP })
         add("headerType", p.headerType)
+        // Not in the reference editor, kept so an edit never drops what a link
+        // brought: the builder's notes() names each of them as ignored.
+        add("quicSecurity", p.quicSecurity)
+        add("key", p.quicKey)
+        add("packetEncoding", p.packetEncoding)
         add("host", p.host)
         add("path", p.path)
         add("seed", p.seed)
@@ -397,7 +423,8 @@ object V2Configs {
         add("echOutbound", p.echOutbound)
         add("vcn", p.verifyPeerCertByName)
         add("pcs", p.pinnedCA256)
-        add("pbk", p.publicKey)
+        // MASQUE spells the peer key `publickey` (MasqueFmt.parse); the rest use pbk.
+        add(if (p.configType == ShardType.MASQUE) "publickey" else "pbk", p.publicKey)
         add("sid", p.shortId)
         add("spx", p.spiderX)
         add("pqv", p.mldsa65Verify)
@@ -412,6 +439,15 @@ object V2Configs {
         add("down", p.bandwidthDown)
         p.tcpUserTimeout?.let { add("tut", it.toString()) }
         add("targetStrategy", p.targetStrategy)
+        if (p.configType == ShardType.MASQUE) {
+            add("address", p.localAddress.orEmpty())
+            add("dns", p.remoteDNS.orEmpty())
+            add("headers", p.headers)
+        }
+        add("browserDialer", p.browserDialerMode)
+        add("xdriveService", p.xdriveService)
+        add("xdriveSecrets", p.xdriveSecrets)
+        add("xdriveExtra", p.xdriveExtra)
         // wireguard/masque extras kept verbatim by parseRequestReply.
         if (p.configType == ShardType.WIREGUARD || p.configType == ShardType.MASQUE) {
             p.xhttpExtra?.takeIf { it.isNotBlank() }?.let { blob ->
@@ -457,4 +493,224 @@ object V2Configs {
         }
         return "vmess://" + ShardUtils.encode(j.toString())
     }
+    // ---- 3.5.42: the reference editor's option lists and ready-made values ----
+    // Every list is the reference's own R.array (values/arrays.xml), in its order
+    // and with its spelling, so a dropdown here offers exactly what the reference
+    // offers. The names are the reference's string-array items too.
+
+    fun networkOptions(): List<String> = listOf("tcp", "kcp", "ws", "httpupgrade", "xhttp", "h2", "grpc", "xdrive")
+    fun tcpHeaderOptions(): List<String> = listOf("none", "http")
+    fun kcpHeaderOptions(): List<String> = listOf("none", "srtp", "utp", "wechat-video", "dtls", "wireguard", "dns")
+    fun grpcModeOptions(): List<String> = listOf("gun", "multi", "guna")
+    fun xhttpModeOptions(): List<String> = listOf("auto", "packet-up", "stream-up", "stream-one")
+    fun xdriveServiceOptions(): List<String> = listOf("google-drive", "s3", "template", "local")
+    fun streamSecurityOptions(): List<String> = listOf("tls", "reality")
+    fun uTlsOptions(): List<String> = listOf("chrome", "hellochrome_120", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized", "unsafe")
+    fun alpnOptions(): List<String> = listOf("h3", "h2", "http/1.1", "h3,h2,http/1.1", "h3,h2", "h2,http/1.1")
+    fun curvePreferencesOptions(): List<String> = listOf("X25519MLKEM768", "X25519", "X25519MLKEM768,X25519")
+    fun browserDialerOptions(): List<String> = listOf("Disable", "OkHttp", "WebView")
+    fun targetStrategyOptions(): List<String> = listOf("AsIs", "UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4", "ForceIP", "ForceIPv4", "ForceIPv6", "ForceIPv4v6", "ForceIPv6v4")
+    fun flowOptions(): List<String> = listOf("xtls-rprx-vision", "xtls-rprx-vision-udp443")
+    fun vmessSecurityOptions(): List<String> = listOf("chacha20-poly1305", "aes-128-gcm", "auto", "none", "zero")
+    fun ssMethodOptions(): List<String> = listOf("aes-256-gcm", "aes-128-gcm", "chacha20-poly1305", "chacha20-ietf-poly1305", "xchacha20-poly1305", "xchacha20-ietf-poly1305", "none", "plain", "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305")
+    fun obfsOptions(): List<String> = listOf("none", "salamander", "gecko")
+
+    /** The reference's finalMask presets: names and the exact JSON each pick puts in the field. */
+    val finalMaskPresetNames: List<String> = listOf("tlshello-0-len (0-104-1-0-0-114-1-1-11)", "tlshello (6-98-1-0-0-114-1-1-11)", "udp-noise (rnd-24-1200-1230)", "merge")
+    val finalMaskPresetValues: List<String> = listOf(
+        "{\n  \"tcp\": [\n    {\"type\": \"fragment\", \"settings\": {\"packets\": \"tlshello\", \"lengths\": [\"0\", \"104\", \"1\"], \"delays\": [\"0\"], \"maxSplit\": \"0\"}},\n    {\"type\": \"fragment\", \"settings\": {\"packets\": \"1-1\", \"lengths\": [\"114\", \"1\"], \"delays\": [\"1\"], \"maxSplit\": \"11\"}}\n  ]\n}",
+        "{\n  \"tcp\": [\n    {\"type\": \"fragment\", \"settings\": {\"packets\": \"tlshello\", \"lengths\": [\"6\", \"98\", \"1\"], \"delays\": [\"0\"], \"maxSplit\": \"0\"}},\n    {\"type\": \"fragment\", \"settings\": {\"packets\": \"1-1\", \"lengths\": [\"114\", \"1\"], \"delays\": [\"1\"], \"maxSplit\": \"11\"}}\n  ]\n}",
+        "{\n  \"udp\": [\n    {\n      \"type\": \"noise\",\n      \"settings\": {\n        \"reset\": \"28\",\n        \"noise\": [\n          {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"},\n          {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"},\n          {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"},\n          {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"},\n          {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"},\n          {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"},\n          {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"},\n          {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"}, {\"rand\": \"1200-1230\", \"delay\": \"10\"}\n        ]\n      }\n    }\n  ]\n}",
+        "{\n  \"tcp\": [\n    {\"type\": \"merge\", \"settings\": {\"times\": 100, \"delayMs\": 30, \"maxBytes\": 16384}}\n  ]\n}",
+    )
+    val cipherSuitesPresetNames: List<String> = listOf("semi-python-cipherSuites", "real-firefox-cipherSuites")
+    val cipherSuitesPresetValues: List<String> = listOf(
+        "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA:TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA:TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256:TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
+        "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA:TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA:TLS_RSA_WITH_AES_128_GCM_SHA256:TLS_RSA_WITH_AES_256_GCM_SHA384:TLS_RSA_WITH_AES_128_CBC_SHA:TLS_RSA_WITH_AES_256_CBC_SHA",
+    )
+    val dialModePresetNames: List<String> = listOf("oob.0", "oob.0,0", "ttl.10", "Decoy222.auto.chatgpt.com")
+    val dialModePresetValues: List<String> = listOf("oob.0", "oob.0,0", "ttl.10", "Decoy222.auto.chatgpt.com")
+
+    /** What a preset field holds: DEFAULT when blank, the index of a listed value, else NONE. */
+    const val PRESET_NONE = -1
+    const val PRESET_DEFAULT = -2
+
+    /**
+     * The reference's FieldPresets.indexOf, in the three match modes it has:
+     * JSON (a finalMask, compared as parsed JSON so spacing and key order do not
+     * matter), NAMES (cipherSuites split on ':' and trimmed, empty names
+     * skipped), EXACT (dialMode, as written).
+     */
+    fun presetIndex(presetValues: List<String>, match: String, text: String): Int {
+        fun key(value: String): Any? = when (match) {
+            "JSON" -> try { org.json.JSONObject(value) } catch (_: Exception) { null }
+            "NAMES" -> value.split(':').map { it.trim() }.filter { it.isNotEmpty() }
+            else -> value
+        }
+        if (match == "EXACT") {
+            val i = presetValues.indexOf(text)
+            return if (i >= 0) i else PRESET_NONE
+        }
+        val k = key(text) ?: return PRESET_NONE
+        if (match == "NAMES" && (k as List<*>).isEmpty()) return PRESET_NONE
+        val i = presetValues.indexOfFirst { key(it) == k }
+        return if (i >= 0) i else PRESET_NONE
+    }
+
+    /** The pick a field holding [text] shows: DEFAULT when blank, else the index or NONE. */
+    fun presetHeld(presetValues: List<String>, match: String, text: String): Int =
+        if (text.isBlank()) PRESET_DEFAULT else presetIndex(presetValues, match, text)
+
+    /** The text a pick puts in the field: a blank one for DEFAULT (the setting's default). */
+    fun presetText(presetValues: List<String>, pick: Int): String? =
+        if (pick == PRESET_DEFAULT) "" else presetValues.getOrNull(pick)
+
+    /** A pick asks first only when it would take the place of a value of the user's own. */
+    fun presetAsksBeforeReplacing(text: String, held: Int?): Boolean =
+        text.isNotBlank() && (held == null || held == PRESET_NONE)
+
+    // ---- 3.5.42: the editor's model, built as the reference builds its profile ----
+
+    /** The reference's default targetStrategy: AsIs, which its outbound leaves out. */
+    const val TARGET_STRATEGY_AS_IS = "AsIs"
+
+    /** Where a tcpUserTimeout box is shown: the reference's TcpUserTimeoutRule. */
+    fun tcpUserTimeoutApplies(type: ShardType, network: String?, security: String?, alpn: String?): Boolean =
+        ShardTcpUserTimeout.applies(type, network, security, alpn)
+
+    /**
+     * The profile the editor's fields make, the way the reference's
+     * ServerUiState.toProfileItem makes its ProfileItem: a field that has no
+     * place in the chosen type is left out, a targetStrategy equal to the
+     * default (AsIs) is stored as none, Hysteria2 keeps TLS when none is set,
+     * and MASQUE keeps TLS with allowInsecure off and alpn h3 when blank.
+     *
+     * [texts] holds every text box by the profile's own field name, [picks] the
+     * value of every dropdown (type-independent names: network, method, flow,
+     * obfs, security, fingerPrint, alpn, curvePreferences, targetStrategy,
+     * browserDialer, headerType, mode, xhttpMode, xdriveService), [switches] the
+     * two switches: allowInsecure, enableSessionResumption.
+     */
+    fun fromEditor(
+        draft: ShardProfile,
+        type: ShardType,
+        texts: Map<String, String>,
+        picks: Map<String, String>,
+        switches: Map<String, Boolean>,
+    ): ShardProfile {
+        fun t(k: String): String = texts[k]?.trim().orEmpty()
+        fun nb(k: String): String? = t(k).ifBlank { null }
+        val isVmess = type == ShardType.VMESS
+        val isVless = type == ShardType.VLESS
+        val isSs = type == ShardType.SHADOWSOCKS
+        val isSocks = type == ShardType.SOCKS
+        val isWg = type == ShardType.WIREGUARD
+        val isMasque = type == ShardType.MASQUE
+        val isHy2 = type == ShardType.HYSTERIA2
+        // Only these four carry a transport the Network dropdown picks.
+        val hasNetwork = isVless || isVmess || type == ShardType.TROJAN || isSs
+        val network = if (hasNetwork) {
+            picks["network"] ?: draft.network ?: ShardNetwork.TCP
+        } else {
+            draft.network ?: if (isHy2) ShardNetwork.HYSTERIA else ShardNetwork.TCP
+        }
+        val isXdrive = hasNetwork && network == "xdrive"
+        val security = when {
+            hasNetwork -> picks["security"]?.ifBlank { null }
+            isMasque -> "tls"
+            else -> draft.security
+        }
+        val reality = security == "reality"
+        val server = t("server")
+        val built = draft.copy(
+            configType = type,
+            remarks = t("remarks").ifBlank { server },
+            server = server,
+            serverPort = t("serverPort").ifBlank { "443" },
+            password = nb("password"),
+            method = when {
+                isVmess || isSs -> picks["method"]?.ifBlank { null }
+                isVless -> nb("method")
+                else -> null
+            },
+            flow = if (isVless) picks["flow"]?.ifBlank { null } else null,
+            username = if (isSocks) nb("username") else null,
+            network = network,
+            headerType = if (hasNetwork) picks["headerType"]?.ifBlank { null } else null,
+            host = if (hasNetwork || isMasque) nb("host") else null,
+            path = if (hasNetwork || isMasque) nb("path") else null,
+            headers = if (isMasque) nb("headers") else null,
+            seed = if (hasNetwork) nb("seed") else null,
+            kcpMtu = if (hasNetwork) t("kcpMtu").toIntOrNull() else null,
+            kcpTti = if (hasNetwork) t("kcpTti").toIntOrNull() else null,
+            mode = if (hasNetwork && network == "grpc") picks["mode"]?.ifBlank { null } else null,
+            serviceName = if (hasNetwork) nb("serviceName") else null,
+            authority = if (hasNetwork) nb("authority") else null,
+            xhttpMode = if (hasNetwork && network == "xhttp") picks["xhttpMode"]?.ifBlank { null } else null,
+            xhttpExtra = if (hasNetwork) nb("xhttpExtra") else null,
+            xdriveService = if (isXdrive) {
+                picks["xdriveService"]?.ifBlank { null } ?: draft.xdriveService?.ifBlank { null } ?: "google-drive"
+            } else null,
+            xdriveSecrets = if (isXdrive) nb("xdriveSecrets") else null,
+            xdriveExtra = if (isXdrive) nb("xdriveExtra") else null,
+            finalMask = nb("finalMask"),
+            dialMode = nb("dialMode"),
+            tcpUserTimeout = ShardTcpUserTimeout.parse(t("tcpUserTimeout")),
+            targetStrategy = picks["targetStrategy"]?.trim()
+                ?.takeIf { it.isNotEmpty() && it != TARGET_STRATEGY_AS_IS },
+            security = security,
+            sni = if (hasNetwork || isMasque || isHy2) nb("sni") else null,
+            insecure = switches["allowInsecure"] ?: false,
+            fingerPrint = if (hasNetwork || isMasque) nb("fingerPrint") else null,
+            alpn = if (hasNetwork || isMasque) nb("alpn") else null,
+            cipherSuites = if (hasNetwork || isMasque) nb("cipherSuites") else null,
+            curvePreferences = if (hasNetwork || isMasque) nb("curvePreferences") else null,
+            enableSessionResumption = if (hasNetwork || isMasque) switches["enableSessionResumption"] ?: false else null,
+            echConfigList = if (hasNetwork || isMasque || isHy2) nb("echConfigList") else null,
+            echOutbound = if (hasNetwork || isMasque || isHy2) nb("echOutbound") else null,
+            verifyPeerCertByName = if (hasNetwork || isMasque) nb("verifyPeerCertByName") else null,
+            pinnedCA256 = if (hasNetwork || isMasque || isHy2) nb("pinnedCA256") else null,
+            publicKey = when {
+                isWg || isMasque -> nb("publicKey")
+                reality -> nb("publicKey")
+                else -> null
+            },
+            shortId = if (reality) nb("shortId") else null,
+            spiderX = if (reality) nb("spiderX") else null,
+            mldsa65Verify = if (reality) nb("mldsa65Verify") else null,
+            preSharedKey = if (isWg) nb("preSharedKey") else null,
+            reserved = if (isWg) nb("reserved") else null,
+            localAddress = if (isWg || isMasque) nb("localAddress") else null,
+            remoteDNS = if (isWg || isMasque) nb("remoteDNS") else null,
+            mtu = if (isWg) t("mtu").ifBlank { "1420" } else null,
+            obfs = if (isHy2) picks["obfs"]?.ifBlank { null } else null,
+            obfsPassword = if (isHy2) nb("obfsPassword") else null,
+            minPacketSize = if (isHy2) nb("minPacketSize") else null,
+            maxPacketSize = if (isHy2) nb("maxPacketSize") else null,
+            portHopping = if (isHy2) nb("portHopping") else null,
+            portHoppingInterval = if (isHy2) nb("portHoppingInterval") else null,
+            bandwidthDown = if (isHy2) nb("bandwidthDown") else null,
+            bandwidthUp = if (isHy2) nb("bandwidthUp") else null,
+            browserDialerMode = if (hasNetwork && (network == "ws" || network == "xhttp")) {
+                picks["browserDialer"]?.ifBlank { null }
+            } else null,
+            alterId = if (isVmess) draft.alterId else null,
+            quicSecurity = if (hasNetwork) draft.quicSecurity else null,
+            quicKey = if (hasNetwork) draft.quicKey else null,
+            packetEncoding = if (hasNetwork) draft.packetEncoding else null,
+        )
+        // Hysteria2 keeps TLS (the reference's validateProtocolConfig sets it);
+        // MASQUE is TLS with allowInsecure off and alpn h3 unless h2/h3 is set.
+        return when {
+            isHy2 && built.security.isNullOrBlank() -> built.copy(security = "tls")
+            isMasque -> built.copy(
+                security = "tls",
+                insecure = false,
+                alpn = built.alpn?.trim()?.takeIf { it.isNotEmpty() } ?: "h3",
+            )
+            else -> built
+        }
+    }
+
+
 }

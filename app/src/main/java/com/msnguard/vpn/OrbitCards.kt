@@ -184,7 +184,7 @@ class ExitNodeCard(
         locView.text = when {
             country.isNotEmpty() && tunnelled -> Strings.tf("%s · tunnelled", country)
             country.isNotEmpty() -> country
-            tunnelled -> Strings.t("tunnelled")
+            tunnelled -> Strings.t("Unknown location")
             else -> Strings.t("not tunnelled")
         }
         // Accessibility reads the full address; the visual is the shortened one.

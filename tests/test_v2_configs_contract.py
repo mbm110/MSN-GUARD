@@ -14,9 +14,10 @@ Static source contracts (no phone, no Kotlin compiler):
  5. the service dispatches on the "V2-<TYPE>" marker from the config JSON,
     starts the pinned xray, the same front-end and the same HEV routing, and
     stops/fails/rotates with the SHARD paths;
- 6. the editor is one full page with the DNS editor's shape, every profile
-    field it writes is in exactly one box, and dialMode is both a dropdown pick
-    and an editable box whose text is what Save writes.
+ 6. 3.5.42: the editor is the reference's editor (patterniha/PattNG) field for
+    field — floating labels, the type's own fields only, network/security
+    conditions, one editable preset box with the arrow inside for finalMask,
+    cipherSuites and dialMode, and V2Configs.fromEditor is what Save writes.
 """
 
 import pathlib
@@ -208,84 +209,271 @@ class ServicePath(unittest.TestCase):
 
 
 class Editor(unittest.TestCase):
+    """3.5.42: the editor is the reference's editor, field for field."""
+
     EDIT = block(MAIN, "private fun editV2Config(", "private fun importV2Links")
 
     def test_one_page_one_save_one_back(self):
         for pin in (
             "createHeaderBackButton { closeV2ConfigEditor() }",
             'Strings.t("Edit config")',
-            'masterDnsTabButton(Strings.t("Basic Setting"))',
-            'masterDnsTabButton(Strings.t("Advance Setting"))',
             'createSettingsButton(Strings.t("Save"))',
             "animatePageOpen(page)",
             "closeV2ConfigEditor()",
         ):
             self.assertIn(pin, self.EDIT)
-        self.assertEqual(self.EDIT.count("createSettingsButton("), 1)
+        # The reference's editor is one scrolling column, not Basic/Advance tabs.
+        self.assertNotIn("masterDnsTabButton", self.EDIT)
+        self.assertNotIn('Strings.t("Basic Setting")', self.EDIT)
+        self.assertNotIn('Strings.t("Advance Setting")', self.EDIT)
+        self.assertEqual(self.EDIT.count('createSettingsButton(Strings.t("Save"))'), 1)
 
-    def test_the_boxes_and_dropdowns_use_the_dns_page_builders(self):
-        self.assertIn("boxStrokeColor = dnsBoxStroke(DIVIDER)", self.EDIT)
-        self.assertIn("masterDnsDropdown(labels, selected.coerceIn(0, labels.size - 1), onPick)", self.EDIT)
-        self.assertEqual(self.EDIT.count("boxStrokeColor = dnsBoxStroke("), 1)
+    def test_boxes_float_their_label_and_use_the_dns_frame(self):
+        self.assertEqual(self.EDIT.count("boxStrokeColor = dnsBoxStroke(DIVIDER)"), 1)
+        self.assertIn("isHintEnabled = true", self.EDIT)
+        self.assertIn("hint = labelText", self.EDIT)
+        self.assertIn("BOX_BACKGROUND_OUTLINE", self.EDIT)
+        self.assertIn("END_ICON_DROPDOWN_MENU", self.EDIT)
+        self.assertIn("FullListAdapter(this@MainActivity, options)", self.EDIT)
+        self.assertIn("b.placeholderText = placeholder", self.EDIT)
+        self.assertIn("b.helperText = helper", self.EDIT)
 
-    def test_every_written_field_has_a_box(self):
-        written = {
-            "remarks", "server", "serverPort", "password", "method", "username", "flow",
-            "security", "sni", "headerType", "host", "path", "seed", "kcpMtu", "kcpTti",
-            "quicSecurity", "quicKey", "packetEncoding", "mode", "serviceName", "authority",
-            "xhttpMode", "xhttpExtra", "finalMask", "alpn", "fingerPrint", "cipherSuites",
-            "curvePreferences", "publicKey", "shortId", "spiderX", "mldsa65Verify",
-            "echConfigList", "echOutbound", "pinnedCA256", "verifyPeerCertByName",
-            "tcpUserTimeout", "targetStrategy", "obfs", "obfsPassword", "minPacketSize",
-            "maxPacketSize", "portHopping", "portHoppingInterval", "bandwidthUp",
-            "bandwidthDown", "alterId",
+    def test_every_edited_field_has_a_control(self):
+        texts = {
+            "remarks", "server", "serverPort", "password", "method", "username", "host",
+            "path", "headers", "seed", "kcpMtu", "kcpTti", "serviceName", "authority",
+            "xhttpExtra", "xdriveSecrets", "xdriveExtra", "tcpUserTimeout", "sni",
+            "echConfigList", "echOutbound", "verifyPeerCertByName", "pinnedCA256",
+            "publicKey", "shortId", "spiderX", "mldsa65Verify", "preSharedKey",
+            "reserved", "localAddress", "remoteDNS", "mtu", "obfsPassword",
+            "minPacketSize", "maxPacketSize", "portHopping", "portHoppingInterval",
+            "bandwidthDown", "bandwidthUp",
         }
-        for key in written:
-            self.assertIn('field("%s"' % key, self.EDIT, "no box for " + key)
-        self.assertIn('val dialBox = field("dialMode"', self.EDIT)
+        # headerType/mode/xhttpMode/xdriveService share one pick whose key is
+        # chosen by the network; test_header_pick_depends_on_the_network pins it.
+        picks = {
+            "network", "method", "flow", "obfs", "security", "alpn", "fingerPrint",
+            "curvePreferences", "targetStrategy", "browserDialer",
+        }
+        presets = {"finalMask", "dialMode", "cipherSuites"}
+        for key in texts:
+            self.assertTrue('text("%s"' % key in self.EDIT, "no box for " + key)
+        for key in picks:
+            self.assertTrue('pick("%s"' % key in self.EDIT, "no dropdown for " + key)
+        for key in presets:
+            self.assertTrue('preset("%s"' % key in self.EDIT, "no preset box for " + key)
 
-    def test_dial_mode_is_a_dropdown_pick_and_an_editable_box(self):
-        self.assertIn("val dialKeys = V2Configs.dialModes()", self.EDIT)
-        self.assertIn('choice("dialMode", dialLabels, dialIndex, advanceBody)', self.EDIT)
-        self.assertIn("dialBox.setText(V2Configs.dialModeText(picked, draft.server, draft.serverPort))", self.EDIT)
-        self.assertIn('dialMode = value(dialBox).ifBlank { null },', self.EDIT)
-        # Caption comes from the one label map, never a raw key.
-        self.assertIn('"dialMode" -> "Dial Mode"', MAIN)
+    def test_the_reference_order_of_the_basic_and_network_fields(self):
+        order = [
+            'text("remarks", Strings.t("remarks")',
+            'text("server", Strings.t("address")',
+            'text("serverPort", Strings.t("port")',
+            "if (isVless) {",
+            'text("password", Strings.t("ID")',
+            'text("method", Strings.t("encryption")',
+            'pick("flow", Strings.t("flow")',
+            'pick("network", Strings.t("Network")',
+            'pick("targetStrategy", Strings.t("targetStrategy")',
+            'pick("security", Strings.t("TLS")',
+        ]
+        pos = -1
+        for pin in order:
+            i = self.EDIT.index(pin)
+            self.assertGreater(i, pos, pin)
+            pos = i
 
-    def test_type_and_network_picks_are_what_save_reads(self):
-        self.assertIn("configType = chosenType,", self.EDIT)
-        self.assertIn('val chosenType = types[(selectionTracker["type"] ?: 0)', self.EDIT)
-        self.assertIn('network = networks[(selectionTracker["network"] ?: 0)', self.EDIT)
-        self.assertIn('selectionTracker["type"] = types.indexOf(draft.configType)', self.EDIT)
-        self.assertIn('choice("network", networks, networkIndex, advanceBody) { selectionTracker["network"] = it }', self.EDIT)
+    def test_network_fields_follow_the_reference_conditions(self):
+        for pin in (
+            'if (network != "xdrive") {',
+            '"ws" -> text("host", Strings.t("ws host"), form)',
+            '"grpc" -> text("authority", Strings.t("gRPC Authority"), form)',
+            '"kcp" -> text("host", Strings.t("Host (SNI) (optional)"), form)',
+            'else -> text("host", Strings.t("http host"), form)',
+            'if (network != "kcp") {',
+            '"grpc" -> text("serviceName", Strings.t("gRPC serviceName"), form)',
+            '"xdrive" -> text("path", Strings.t("xdrive remote folder"), form)',
+            'if (network == "xhttp") {',
+            'if (network == "xdrive") {',
+            'if (network == "kcp") {',
+            'if (network == "ws" || network == "xhttp") {',
+            'pick("browserDialer", Strings.t("Enable Browser Dialer")',
+        ):
+            self.assertIn(pin, self.EDIT)
 
-    def test_save_round_trips_through_the_parser(self):
-        self.assertIn("val link = V2Configs.toLink(out)", self.EDIT)
-        self.assertIn("if (v2ProfileFromLink(link) == null) {", self.EDIT)
-        self.assertIn("V2Configs.update(this, current.id, link, out.remarks)", self.EDIT)
-        self.assertIn("V2Configs.save(this, link, out.remarks, sort)", self.EDIT)
+    def test_header_pick_depends_on_the_network(self):
+        for pin in (
+            '"grpc" -> V2Configs.grpcModeOptions()',
+            '"xhttp" -> V2Configs.xhttpModeOptions()',
+            '"xdrive" -> V2Configs.xdriveServiceOptions()',
+            '"tcp" -> V2Configs.tcpHeaderOptions()',
+            '"kcp" -> V2Configs.kcpHeaderOptions()',
+            "if (headerOptions.size > 1) {",
+            '"grpc" -> "mode"',
+            '"xhttp" -> "xhttpMode"',
+            '"xdrive" -> "xdriveService"',
+            'else -> "headerType"',
+            'if (headers != null && picks["headerType"] !in headers) picks["headerType"] = "none"',
+        ):
+            self.assertIn(pin, self.EDIT)
 
-    def test_every_box_key_has_a_readable_caption(self):
-        labels = block(MAIN, "private fun v2FieldLabel(", "// ---------------------------------------------------------------- end V2")
+    def test_stream_security_conditions(self):
+        for pin in (
+            "if (security.isNotBlank()) {",
+            'if (hasNetwork || alpn == "h2") {',
+            'if (security == "tls") {',
+            '} else if (security == "reality") {',
+            'if (!isMasque) switch("allowInsecure", Strings.t("allowInsecure"), form)',
+            'if (isMasque) listOf("h2", "h3") else V2Configs.alpnOptions()',
+            'switch("enableSessionResumption", Strings.t("Enable Session Resumption"), form)',
+            'text("echConfigList", Strings.t("echConfigList"), form)',
+            'text("echOutbound", Strings.t("echOutbound raw JSON, format: { OutboundObject }"), form)',
+            'text("verifyPeerCertByName", Strings.t("Verify peer certificate by name"), form)',
+            'text("shortId", Strings.t("ShortId"), form)',
+            'text("spiderX", Strings.t("SpiderX"), form)',
+            'text("mldsa65Verify", Strings.t("mldsa65Verify"), form)',
+        ):
+            self.assertIn(pin, self.EDIT)
+
+    def test_preset_boxes_are_one_editable_box_with_the_arrow_inside(self):
+        for pin in (
+            "END_ICON_CUSTOM",
+            "setEndIconDrawable(R.drawable.ic_expand_more_24dp)",
+            'V2Configs.PRESET_DEFAULT -> Strings.t("default")',
+            "V2Configs.PRESET_NONE -> null",
+            "V2Configs.presetIndex(values, match, now)",
+            'V2Configs.presetText(values, p) ?: ""',
+            "V2Configs.presetAsksBeforeReplacing(texts[key].orEmpty(), held)",
+            'Strings.t("Replace the %s?").format(setting)',
+            'Strings.t("The current %s is not on the list and will be lost. Replace it with %s?")',
+            'Strings.t("Replace")',
+            "edit.setText(value)",
+            "setMaxLines(8)",
+        ):
+            self.assertIn(pin, self.EDIT)
+        # The two separate dial boxes of 3.5.41 are gone.
+        self.assertNotIn("dialBox", self.EDIT)
+        self.assertNotIn("V2Configs.dialModeText", self.EDIT)
+        self.assertNotIn("V2Configs.dialModes()", self.EDIT)
+
+    def test_the_ineffective_free_boxes_are_not_back(self):
+        for key in ("quicSecurity", "quicKey", "packetEncoding", "alterId"):
+            self.assertNotIn('text("%s"' % key, self.EDIT)
+            self.assertNotIn('pick("%s"' % key, self.EDIT)
+        # fromEditor keeps them from the draft and the builder logs them.
+        self.assertIn("quicSecurity = if (hasNetwork) draft.quicSecurity else null", V2)
+        self.assertIn("packetEncoding = if (hasNetwork) draft.packetEncoding else null", V2)
+        self.assertIn("alterId = if (isVmess) draft.alterId else null", V2)
+
+    def test_type_comes_from_the_link_not_a_picker(self):
+        self.assertIn("val type = draft.configType", self.EDIT)
+        self.assertNotIn('pick("type"', self.EDIT)
+        self.assertNotIn("selectionTracker", self.EDIT)
+
+    def test_each_type_shows_only_its_own_fields(self):
+        for pin in (
+            'if (isSocks) {',
+            'text("username", Strings.t("User (optional)"), form)',
+            'if (isHy2) {',
+            'text("portHopping", Strings.t("Port hopping (overrides the port)"), form)',
+            'text("minPacketSize", Strings.t("Min packet size (optional, default 512)"), form)',
+            'if (isWg) {',
+            'text("password", Strings.t("SecretKey"), form)',
+            'text("preSharedKey", Strings.t("PreSharedKey (optional)"), form)',
+            'if (isMasque) {',
+            'text("headers", Strings.t("Request Headers (JSON format)"), form)',
+            'text("password", Strings.t("WARP PrivateKey"), form)',
+            'section(Strings.t("WARP"), form)',
+            'section(Strings.t("TLS"), form)',
+            "fetchButton(form)",
+        ):
+            self.assertIn(pin, self.EDIT)
+
+    def test_obfs_fields_follow_the_obfs_pick(self):
+        for pin in (
+            'pick("obfs", Strings.t("Obfs type"), V2Configs.obfsOptions(), form',
+            'picks["obfs"] = if (picked == "none") "" else picked',
+            'if (picked == "none") texts["obfsPassword"] = ""',
+            'if (picked != "gecko") {',
+            'val obfs = picks["obfs"].orEmpty().ifBlank { "none" }',
+            'if (obfs != "none") {',
+            'text("obfsPassword", Strings.t("Obfs password"), form)',
+            'if (obfs == "gecko") {',
+        ):
+            self.assertIn(pin, self.EDIT)
+
+    def test_the_certificate_fingerprint_button(self):
+        for pin in (
+            'createSettingsButton(Strings.t("Fetch certificate fingerprint"))',
+            "com.msnguard.vpn.shard.V2CertFingerprint.fetchTls(",
+            'Strings.t("Certificate fingerprint fetched")',
+            'Strings.t("Certificate fingerprint fetch failed")',
+            'texts["pinnedCA256"] = sha',
+        ):
+            self.assertIn(pin, self.EDIT)
+
+    def test_tcp_user_timeout_follows_the_reference_rule(self):
+        self.assertIn(
+            "if (V2Configs.tcpUserTimeoutApplies(type, network, security, alpn)) {", self.EDIT)
+        self.assertIn(
+            'placeholder = Strings.t("Milliseconds (e.g., 10000). Empty = system default.")',
+            self.EDIT)
+
+    def test_save_writes_what_fromEditor_builds(self):
+        for pin in (
+            "val out = V2Configs.fromEditor(draft, type, texts, picks, switches)",
+            "val link = V2Configs.toLink(out)",
+            "if (v2ProfileFromLink(link) == null) {",
+            "V2Configs.update(this, current.id, link, out.remarks)",
+            "V2Configs.save(this, link, out.remarks, sort)",
+            "ConnectionLog.record(",
+        ):
+            self.assertIn(pin, self.EDIT)
+
+    def test_save_validates_like_the_reference(self):
+        for pin in (
+            'Strings.t("Enter a server name")',
+            'Strings.t("Enter a valid port")',
+            "if (out.password.isNullOrBlank() && (isVless || isVmess || isTrojan || isSs || isHy2)) {",
+            "if (isTrojan && out.security.isNullOrBlank()) {",
+            "fun jsonOk(value: String?): Boolean =",
+            'fail("xhttpExtra"',
+            'fail("finalMask"',
+            'fail("xdriveExtra"',
+            'fail("headers"',
+        ):
+            self.assertIn(pin, self.EDIT)
+
+    def test_every_caption_is_a_translated_string(self):
         keys = [
-            "remarks", "type", "server", "serverPort", "password", "method", "username",
-            "flow", "security", "sni", "network", "headerType", "host", "path", "seed",
-            "kcpMtu", "kcpTti", "quicSecurity", "quicKey", "packetEncoding", "mode",
-            "serviceName", "authority", "xhttpMode", "xhttpExtra", "finalMask", "alpn",
-            "fingerPrint", "cipherSuites", "curvePreferences", "publicKey", "shortId",
-            "spiderX", "mldsa65Verify", "echConfigList", "echOutbound", "pinnedCA256",
-            "verifyPeerCertByName", "tcpUserTimeout", "targetStrategy", "obfs",
-            "obfsPassword", "minPacketSize", "maxPacketSize", "portHopping",
-            "portHoppingInterval", "bandwidthUp", "bandwidthDown", "alterId", "dialMode",
+            "remarks", "address", "port", "ID", "encryption", "flow", "security", "Network",
+            "head type", "gRPC mode", "XHTTP Mode", "xdrive service", "http host", "ws host",
+            "gRPC Authority", "Host (SNI) (optional)", "path", "ws path", "httpupgrade path",
+            "xhttp path", "h2 path", "gRPC serviceName", "kcp seed", "xdrive remote folder",
+            "XHTTP Extra raw JSON, format: { XHTTPObject }",
+            "finalMask raw JSON, format: { FinalMaskObject }", "dialMode", "tcpUserTimeout",
+            "Milliseconds (e.g., 10000). Empty = system default.", "Enable Browser Dialer",
+            "targetStrategy", "TLS", "SNI", "Fingerprint", "allowInsecure", "ALPN",
+            "Cipher Suites", "Curve Preferences", "Enable Session Resumption", "echConfigList",
+            "echOutbound raw JSON, format: { OutboundObject }",
+            "Verify peer certificate by name", "Certificate fingerprint (SHA-256)", "PublicKey",
+            "ShortId", "SpiderX", "mldsa65Verify", "User (optional)", "Password (optional)",
+            "Obfs type", "Obfs password", "Min packet size (optional, default 512)",
+            "Max packet size (optional, default 1200)", "Port hopping (overrides the port)",
+            "Port hopping interval (seconds)", "Download bandwidth (supported units: k/m/g/t)",
+            "Upload bandwidth (supported units: k/m/g/t)", "MASQUE host", "MASQUE path",
+            "Request Headers (JSON format)", "WARP PrivateKey", "WARP PublicKey", "SecretKey",
+            "PreSharedKey (optional)", "Reserved (optional, separated by commas)",
+            "Local address (optional IPv4/IPv6, separated by commas)",
+            "MTU (optional, default 1420)", "remoteDNS (optional, comma-separated IPv4/IPv6)",
+            "If empty, defaults to %s. IPv6 addresses are used only when IPv6 is enabled.",
+            "WARP", "default", "Replace", "Replace the %s?",
+            "The current %s is not on the list and will be lost. Replace it with %s?",
+            "mKCP MTU (optional, default 1350)", "mKCP TTI (optional, default 50 ms)",
         ]
         for key in keys:
-            if key == "remarks":
-                self.assertIn('"remarks", "remark" -> "Remark"', labels)
-                continue
-            self.assertIn('"%s" -> ' % key, labels, "no caption mapping for " + key)
-        for label in ("Type", "Network", "Dial Mode", "Remark", "Port", "Password"):
-            self.assertIn('"%s" to Triple(' % label, STRINGS)
-            self.assertIn('"%s" to "' % label, RU)
+            self.assertIn('Strings.t("%s")' % key, self.EDIT, "no caption for " + key)
+            self.assertIn('"%s" to Triple(' % key, STRINGS, "untranslated caption " + key)
+            self.assertIn('"%s" to "' % key, RU, "untranslated caption in ru " + key)
 
     def test_no_negative_padding(self):
         self.assertNotIn("dp(-", self.EDIT)

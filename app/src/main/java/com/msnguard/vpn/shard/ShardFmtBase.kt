@@ -55,5 +55,12 @@ internal open class ShardFmtBase {
         config.spiderX = qp["spx"]
         config.mldsa65Verify = qp["pqv"]
         config.flow = qp["flow"]
+        // 3.5.42: the reference editor's own fields (the reference keeps them in
+        // its profile store; our store is the link, so they travel as their own
+        // query keys — the same names the profile uses).
+        config.browserDialerMode = qp["browserDialer"]?.takeIf { it.isNotBlank() }
+        config.xdriveService = qp["xdriveService"]?.takeIf { it.isNotBlank() }
+        config.xdriveSecrets = qp["xdriveSecrets"]?.takeIf { it.isNotBlank() }
+        config.xdriveExtra = qp["xdriveExtra"]?.takeIf { it.isNotBlank() }
     }
 }

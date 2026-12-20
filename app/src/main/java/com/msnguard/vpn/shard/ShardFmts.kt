@@ -245,22 +245,27 @@ internal object WireguardFmt : ShardFmtBase() {
             remarks = ShardUtils.decodeURIComponent(uri.fragment.orEmpty()).let { if (it.isEmpty()) "none" else it }
             server = ShardUtils.idnHost(uri)
             serverPort = uri.port.toString()
+            // The reference: SecretKey = userinfo, and each key of the query in
+            // its own profile field (defaults included, as WireguardFmt sets them).
             password = uri.userInfo.orEmpty()
-            xhttpExtra = org.json.JSONObject(qp as Map<*, *>).toString()
+            localAddress = qp["address"] ?: ""
             publicKey = qp["publickey"].orEmpty()
-            finalMask = qp["fm"] ?: qp["finalmask"] ?: qp["finalMask"]
+            preSharedKey = qp["presharedkey"]?.takeIf { it.isNotBlank() }
+            mtu = qp["mtu"]?.takeIf { it.isNotBlank() } ?: "1420"
+            remoteDNS = qp["dns"] ?: ""
+            reserved = qp["reserved"] ?: "0,0,0"
+            finalMask = (qp["fm"] ?: qp["finalmask"] ?: qp["finalMask"])?.takeIf { it.isNotBlank() }
             dialMode = qp["dialMode"]
-            alpn = qp["reserved"]
         }
     } catch (_: Exception) { null }
 }
 
 /**
- * masque:// — the reference's own schema (MasqueFmt.parse): the userinfo is
- * the secret key, `publickey` the peer key, `address`/`dns`/`headers` the
- * local settings; alpn defaults to h3 and only h2/h3 are accepted. The pinned
- * core has a masque outbound (proxy/masque) that this build does not build a
- * config for, so the profile is kept and its refusal is stated at connect.
+ * masque:// — the reference's own schema (MasqueFmt.parse): the userinfo is the
+ * secret key, `publickey` the peer key, `address`/`dns`/`headers` the local
+ * settings; alpn defaults to h3 and only h2/h3 are accepted. The pinned core has
+ * a masque outbound (proxy/masque) that this build does not build a config for,
+ * so the profile is kept and its refusal is stated at connect.
  */
 internal object MasqueFmt : ShardFmtBase() {
     fun parse(str: String): ShardProfile? = try {
@@ -270,18 +275,23 @@ internal object MasqueFmt : ShardFmtBase() {
         val alpnValue = (qp["alpn"]?.trim()?.takeIf { it.isNotEmpty() } ?: "h3")
         if (alpnValue != "h2" && alpnValue != "h3") return null
         ShardProfile.create(ShardType.MASQUE).apply {
+            // The reference parses the shared query first (host, path, fm,
+            // dialMode, tut…), then forces the masque shape below.
+            getItemFormQuery(this, qp)
             remarks = ShardUtils.decodeURIComponent(uri.fragment.orEmpty()).let { if (it.isEmpty()) "none" else it }
             server = ShardUtils.idnHost(uri)
             serverPort = uri.port.toString()
             password = uri.userInfo.orEmpty()
+            publicKey = qp["publickey"].orEmpty()
             security = "tls"
             network = "masque"
             insecure = false
             alpn = alpnValue
-            publicKey = qp["publickey"].orEmpty()
             host = qp["host"]
             path = qp["path"]
-            xhttpExtra = org.json.JSONObject(qp as Map<*, *>).toString()
+            localAddress = qp["address"] ?: ""
+            remoteDNS = qp["dns"] ?: ""
+            headers = qp["headers"]?.takeIf { it.isNotBlank() }
         }
     } catch (_: Exception) { null }
 }

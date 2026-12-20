@@ -110,7 +110,8 @@ class Parameters(unittest.TestCase):
     def test_tcp_user_timeout_rule_matches_the_core(self):
         rule = read("app/src/main/java/com/msnguard/vpn/shard/ShardTcpUserTimeout.kt")
         self.assertIn('"kcp" -> false', rule)
-        self.assertIn('"xhttp" -> !(security == "tls" && alpnProtocols(alpn) == listOf("h3"))', rule)
+        self.assertIn('"xhttp", "xdrive" -> !(security == "tls" && alpnProtocols(alpn) == listOf("h3"))', rule)
+        self.assertIn('ShardType.MASQUE -> alpn?.trim() == "h2"', rule)
         self.assertIn("ShardType.SOCKS -> true", rule)
 
 
@@ -267,8 +268,8 @@ class Hysteria(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version_is_3_5_38(self):
-        self.assertIn("versionCode = 643", GRADLE)
-        self.assertIn('versionName = "3.5.41"', GRADLE)
+        self.assertIn("versionCode = 644", GRADLE)
+        self.assertIn('versionName = "3.5.42"', GRADLE)
 
     def test_unit_tests_for_the_shard_exist(self):
         self.assertTrue((ROOT / "app/src/test/java/com/msnguard/vpn/ShardParityTest.kt").exists())

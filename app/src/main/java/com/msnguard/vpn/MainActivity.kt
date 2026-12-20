@@ -71,6 +71,8 @@ import java.net.URL
 import kotlin.math.min
 import kotlin.math.roundToInt
 import com.msnguard.vpn.profiled
+import com.msnguard.vpn.shard.ShardProfile
+import com.msnguard.vpn.shard.ShardType
 import com.msnguard.vpn.foxy.RELAYER_AUTOMATIC
 import com.msnguard.vpn.foxy.RELAYER_CUSTOM
 import com.msnguard.vpn.foxy.RELAYER_DIRECT
@@ -7019,9 +7021,16 @@ class MainActivity : Activity() {
         val draft = original?.copy() ?: com.msnguard.vpn.shard.ShardProfile.create(
             com.msnguard.vpn.shard.ShardType.VLESS,
         )
-        // What the two dropdowns picked: read at Save, so a pick is what is kept.
-        // One editor's state cannot leak into the next.
-        val selectionTracker = HashMap<String, Int>()
+        val type = draft.configType
+        val isVless = type == com.msnguard.vpn.shard.ShardType.VLESS
+        val isVmess = type == com.msnguard.vpn.shard.ShardType.VMESS
+        val isTrojan = type == com.msnguard.vpn.shard.ShardType.TROJAN
+        val isSs = type == com.msnguard.vpn.shard.ShardType.SHADOWSOCKS
+        val isSocks = type == com.msnguard.vpn.shard.ShardType.SOCKS
+        val isHy2 = type == com.msnguard.vpn.shard.ShardType.HYSTERIA2
+        val isWg = type == com.msnguard.vpn.shard.ShardType.WIREGUARD
+        val isMasque = type == com.msnguard.vpn.shard.ShardType.MASQUE
+        val hasNetwork = isVless || isVmess || isTrojan || isSs
 
         val page = FrameLayout(this).apply {
             setBackgroundColor(CANVAS)
@@ -7044,223 +7053,592 @@ class MainActivity : Activity() {
             })
         })
 
-        val basicBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val advanceBody = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-        val basicTab = masterDnsTabButton(Strings.t("Basic Setting"))
-        val advanceTab = masterDnsTabButton(Strings.t("Advance Setting"))
-        fun select(basic: Boolean) {
-            basicBody.visibility = if (basic) View.VISIBLE else View.GONE
-            advanceBody.visibility = if (basic) View.GONE else View.VISIBLE
-            masterDnsStyleTab(basicTab, basic)
-            masterDnsStyleTab(advanceTab, !basic)
-        }
-        basicTab.setOnClickListener { select(true) }
-        advanceTab.setOnClickListener { select(false) }
-        content.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(basicTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(advanceTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            .apply { topMargin = dp(14) })
-        content.addView(View(this).apply { setBackgroundColor(DIVIDER) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
-        select(true)
+        // ---- The form's whole state: what was typed, picked and switched.
+        // V2Configs.fromEditor turns the three maps into the profile on Save;
+        // the condition of every field is read from them on every rebuild.
+        val texts = LinkedHashMap<String, String>()
+        val picks = LinkedHashMap<String, String>()
+        val switches = LinkedHashMap<String, Boolean>()
+        fun seed(key: String, value: String?) { texts[key] = value.orEmpty() }
+        seed("remarks", draft.remarks)
+        seed("server", draft.server)
+        seed("serverPort", draft.serverPort)
+        seed("password", draft.password)
+        seed("method", draft.method)
+        seed("username", draft.username)
+        seed("host", draft.host)
+        seed("path", draft.path)
+        seed("headers", draft.headers)
+        seed("seed", draft.seed)
+        seed("kcpMtu", draft.kcpMtu?.toString())
+        seed("kcpTti", draft.kcpTti?.toString())
+        seed("serviceName", draft.serviceName)
+        seed("authority", draft.authority)
+        seed("xhttpExtra", draft.xhttpExtra)
+        seed("xdriveSecrets", draft.xdriveSecrets)
+        seed("xdriveExtra", draft.xdriveExtra)
+        seed("finalMask", draft.finalMask)
+        seed("dialMode", draft.dialMode)
+        seed("tcpUserTimeout", draft.tcpUserTimeout?.toString())
+        seed("sni", draft.sni)
+        seed("alpn", draft.alpn)
+        seed("fingerPrint", draft.fingerPrint)
+        seed("cipherSuites", draft.cipherSuites)
+        seed("curvePreferences", draft.curvePreferences)
+        seed("echConfigList", draft.echConfigList)
+        seed("echOutbound", draft.echOutbound)
+        seed("verifyPeerCertByName", draft.verifyPeerCertByName)
+        seed("pinnedCA256", draft.pinnedCA256)
+        seed("publicKey", draft.publicKey)
+        seed("shortId", draft.shortId)
+        seed("spiderX", draft.spiderX)
+        seed("mldsa65Verify", draft.mldsa65Verify)
+        seed("preSharedKey", draft.preSharedKey)
+        seed("reserved", draft.reserved)
+        seed("localAddress", draft.localAddress)
+        seed("remoteDNS", draft.remoteDNS)
+        seed("mtu", draft.mtu)
+        seed("obfsPassword", draft.obfsPassword)
+        seed("minPacketSize", draft.minPacketSize)
+        seed("maxPacketSize", draft.maxPacketSize)
+        seed("portHopping", draft.portHopping)
+        seed("portHoppingInterval", draft.portHoppingInterval)
+        seed("bandwidthDown", draft.bandwidthDown)
+        seed("bandwidthUp", draft.bandwidthUp)
 
-        fun caption(text: String): TextView = label(text, 12f, MUTED, TypefaceStyle.REGULAR)
-        fun group(title: String, control: View, gapDp: Int = 12): LinearLayout =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0, dp(gapDp), 0, 0)
-                addView(caption(title))
-                addView(control, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(4) })
-            }
-        fun outline(): com.google.android.material.textfield.TextInputLayout =
+        picks["network"] = draft.network ?: "tcp"
+        picks["method"] = draft.method.orEmpty()
+        picks["flow"] = draft.flow.orEmpty()
+        picks["obfs"] = when {
+            draft.obfs.equals("none", ignoreCase = true) -> "none"
+            draft.obfs.equals("gecko", ignoreCase = true) -> "gecko"
+            !draft.minPacketSize.isNullOrBlank() || !draft.maxPacketSize.isNullOrBlank() -> "gecko"
+            draft.obfs.equals("salamander", ignoreCase = true) || !draft.obfsPassword.isNullOrBlank() -> "salamander"
+            else -> "none"
+        }
+        picks["security"] = if (isMasque) "tls" else draft.security.orEmpty()
+        picks["alpn"] = draft.alpn.orEmpty()
+        picks["fingerPrint"] = draft.fingerPrint.orEmpty()
+        picks["curvePreferences"] = draft.curvePreferences.orEmpty()
+        picks["headerType"] = draft.headerType.orEmpty()
+        picks["mode"] = draft.mode.orEmpty()
+        picks["xhttpMode"] = draft.xhttpMode.orEmpty()
+        picks["xdriveService"] = draft.xdriveService?.ifBlank { "google-drive" } ?: "google-drive"
+        picks["targetStrategy"] = draft.targetStrategy?.ifBlank { V2Configs.TARGET_STRATEGY_AS_IS }
+            ?: V2Configs.TARGET_STRATEGY_AS_IS
+        picks["browserDialer"] = draft.browserDialerMode?.ifBlank { "Disable" } ?: "Disable"
+        switches["allowInsecure"] = draft.insecure == true
+        switches["enableSessionResumption"] = draft.enableSessionResumption == true
+
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val boxes = HashMap<String, com.google.android.material.textfield.TextInputLayout>()
+        var rebuild: () -> Unit = {}
+        var fetchingCert = false
+
+        fun addRow(host: LinearLayout, view: View, top: Int = 8) {
+            host.addView(view, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(top) })
+        }
+        fun section(title: String, host: LinearLayout) {
+            addRow(host, label(title, 12f, MUTED, TypefaceStyle.MEDIUM), 16)
+        }
+        // One box shape for every control: the label floats on the outline,
+        // the hint sits inside when the field is empty, the supporting text
+        // goes under the box, as the reference's OutlinedTextField does.
+        fun box(labelText: String): com.google.android.material.textfield.TextInputLayout =
             com.google.android.material.textfield.TextInputLayout(this).apply {
-                isHintEnabled = false
+                isHintEnabled = true
+                hint = labelText
                 boxBackgroundMode = com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE
                 setBoxCornerRadii(dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat(), dp(8).toFloat())
                 boxStrokeColor = dnsBoxStroke(DIVIDER)
+                hintTextColor = android.content.res.ColorStateList.valueOf(dnsPageMuted)
+                setHelperTextColor(android.content.res.ColorStateList.valueOf(dnsPageMuted))
             }
-        val boxes = LinkedHashMap<String, com.google.android.material.textfield.TextInputEditText>()
-        fun field(
-            key: String, initial: String?, host: LinearLayout, numeric: Boolean = false,
-        ): com.google.android.material.textfield.TextInputEditText {
-            val box = outline()
-            val edit = com.google.android.material.textfield.TextInputEditText(box.context).apply {
-                setText(initial.orEmpty())
+        fun text(
+            key: String, labelText: String, host: LinearLayout, numeric: Boolean = false,
+            placeholder: String? = null, helper: String? = null, maxLines: Int = 5,
+        ) {
+            val b = box(labelText)
+            if (placeholder != null) b.placeholderText = placeholder
+            if (helper != null) b.helperText = helper
+            boxes[key] = b
+            val edit = com.google.android.material.textfield.TextInputEditText(this).apply {
+                setText(texts[key].orEmpty())
+                setTextColor(INK)
+                textSize = 14f
+                textDirection = View.TEXT_DIRECTION_LTR
+                if (numeric) {
+                    inputType = InputType.TYPE_CLASS_NUMBER
+                    setSingleLine(true)
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                } else {
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    gravity = Gravity.TOP or Gravity.START
+                    minLines = 1
+                    setMaxLines(maxLines)
+                    setHorizontallyScrolling(false)
+                }
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                    override fun afterTextChanged(s: android.text.Editable?) {
+                        texts[key] = s?.toString().orEmpty()
+                    }
+                })
+            }
+            b.addView(edit)
+            addRow(host, b)
+        }
+        fun pick(
+            key: String, labelText: String, options: List<String>, host: LinearLayout,
+            alsoText: Boolean = false, onPicked: ((String) -> Unit)? = null,
+        ) {
+            val b = box(labelText).apply {
+                setEndIconMode(com.google.android.material.textfield.TextInputLayout.END_ICON_DROPDOWN_MENU)
+                setEndIconTintList(android.content.res.ColorStateList.valueOf(dnsPageMuted))
+            }
+            boxes[key] = b
+            val field = android.widget.AutoCompleteTextView(this).apply {
+                setAdapter(FullListAdapter(this@MainActivity, options))
+                setText(picks[key].orEmpty(), false)
+                inputType = InputType.TYPE_NULL
+                isCursorVisible = false
                 setTextColor(INK)
                 textSize = 14f
                 setSingleLine(true)
-                inputType = if (numeric) InputType.TYPE_CLASS_NUMBER
-                    else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-                textDirection = View.TEXT_DIRECTION_LTR
-                gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
+                setThreshold(0)
+                setOnItemClickListener { parent, _, pos, _ ->
+                    val picked = parent?.getItemAtPosition(pos)?.toString() ?: return@setOnItemClickListener
+                    dismissDropDown()
+                    setText(picked, false)
+                    picks[key] = picked
+                    if (alsoText) texts[key] = picked
+                    onPicked?.invoke(picked)
+                    rebuild()
+                }
             }
-            box.addView(edit)
-            host.addView(group(v2FieldLabel(key), box))
-            boxes[key] = edit
-            return edit
+            b.addView(field)
+            addRow(host, b)
         }
-        fun choice(key: String, labels: List<String>, selected: Int, host: LinearLayout, onPick: (Int) -> Unit) {
-            host.addView(group(
-                v2FieldLabel(key),
-                masterDnsDropdown(labels, selected.coerceIn(0, labels.size - 1), onPick),
-            ))
+        fun switch(key: String, title: String, host: LinearLayout) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(label(title, 14f, INK, TypefaceStyle.REGULAR),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val sw = dnsSwitch(switches[key] == true)
+            sw.setOnCheckedChangeListener { _, checked -> switches[key] = checked }
+            row.addView(sw)
+            addRow(host, row, 4)
+        }
+        // The reference's PresetField: one editable box with the arrow inside
+        // it, the pick writes its value in the box, the box stays editable and
+        // the name of the value it holds is written under it.
+        fun preset(
+            key: String, labelText: String, setting: String, names: List<String>,
+            values: List<String>, match: String, host: LinearLayout,
+        ) {
+            val b = box(labelText).apply {
+                setEndIconMode(com.google.android.material.textfield.TextInputLayout.END_ICON_CUSTOM)
+                setEndIconDrawable(R.drawable.ic_expand_more_24dp)
+                setEndIconTintList(android.content.res.ColorStateList.valueOf(dnsPageMuted))
+            }
+            boxes[key] = b
+            val edit = com.google.android.material.textfield.TextInputEditText(this).apply {
+                setText(texts[key].orEmpty())
+                setTextColor(INK)
+                textSize = 14f
+                textDirection = View.TEXT_DIRECTION_LTR
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                gravity = Gravity.TOP or Gravity.START
+                minLines = 1
+                setMaxLines(8)
+                setHorizontallyScrolling(false)
+            }
+            fun heldIndex(): Int {
+                val now = texts[key].orEmpty()
+                return if (now.isBlank()) V2Configs.PRESET_DEFAULT else V2Configs.presetIndex(values, match, now)
+            }
+            fun refreshHelper() {
+                val held = heldIndex()
+                b.helperText = when (held) {
+                    V2Configs.PRESET_DEFAULT -> Strings.t("default")
+                    V2Configs.PRESET_NONE -> null
+                    else -> names.getOrNull(held)
+                }
+            }
+            fun applyPick(p: Int) {
+                val value = V2Configs.presetText(values, p) ?: ""
+                texts[key] = value
+                edit.setText(value)
+                refreshHelper()
+            }
+            edit.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    texts[key] = s?.toString().orEmpty()
+                    refreshHelper()
+                }
+            })
+            b.setEndIconOnClickListener {
+                val popup = android.widget.PopupMenu(this, b, Gravity.END)
+                popup.menu.add(0, V2Configs.PRESET_DEFAULT, 0, Strings.t("default"))
+                names.forEachIndexed { index, name -> popup.menu.add(0, index, index + 1, name) }
+                popup.setOnMenuItemClickListener { item ->
+                    val p = item.itemId
+                    val held = heldIndex()
+                    if (V2Configs.presetAsksBeforeReplacing(texts[key].orEmpty(), held)) {
+                        val name = if (p == V2Configs.PRESET_DEFAULT) Strings.t("default")
+                        else names.getOrNull(p).orEmpty()
+                        androidx.appcompat.app.AlertDialog.Builder(this)
+                            .setTitle(Strings.t("Replace the %s?").format(setting))
+                            .setMessage(Strings.t("The current %s is not on the list and will be lost. Replace it with %s?")
+                                .format(setting, name))
+                            .setPositiveButton(Strings.t("Replace")) { _, _ -> applyPick(p) }
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .show()
+                    } else {
+                        applyPick(p)
+                    }
+                    true
+                }
+                popup.show()
+            }
+            refreshHelper()
+            b.addView(edit)
+            addRow(host, b)
+        }
+        fun fetchButton(host: LinearLayout) {
+            val button = createSettingsButton(Strings.t("Fetch certificate fingerprint")) {
+                val server = texts["server"].orEmpty().trim()
+                if (server.isBlank()) {
+                    toastShort(Strings.t("address"))
+                    return@createSettingsButton
+                }
+                val port = texts["serverPort"].orEmpty().trim().toIntOrNull() ?: 0
+                if (!isHy2 && port <= 0) {
+                    toastShort(Strings.t("port"))
+                    return@createSettingsButton
+                }
+                if (fetchingCert) return@createSettingsButton
+                fetchingCert = true
+                val sni = texts["sni"].orEmpty().ifBlank { null }
+                Thread {
+                    val sha = com.msnguard.vpn.shard.V2CertFingerprint.fetchTls(
+                        server, if (port > 0) port else 443, sni,
+                    )
+                    runOnUiThread {
+                        fetchingCert = false
+                        if (sha.isNullOrBlank()) {
+                            toastShort(Strings.t("Certificate fingerprint fetch failed"))
+                        } else {
+                            texts["pinnedCA256"] = sha
+                            toastShort(Strings.t("Certificate fingerprint fetched"))
+                            rebuild()
+                        }
+                    }
+                }.start()
+            }
+            addRow(host, button, 10)
         }
 
-        // ---- Basic ----
+        rebuild = {
+            form.removeAllViews()
+            boxes.clear()
+            val network = picks["network"].orEmpty().ifBlank { "tcp" }
+            val security = when {
+                hasNetwork -> picks["security"].orEmpty()
+                isMasque -> "tls"
+                else -> draft.security.orEmpty()
+            }
+            val alpn = picks["alpn"].orEmpty()
 
-        val types = V2Configs.types()
-        field("remarks", draft.remarks, basicBody)
-        val typeLabels = types.map { V2Configs.typeLabel(it) }
-        selectionTracker["type"] = types.indexOf(draft.configType).let { if (it < 0) 0 else it }
-        choice("type", typeLabels, selectionTracker["type"] ?: 0, basicBody) {
-            selectionTracker["type"] = it
+            // ---- CommonBasicFields: the same three boxes for every type.
+            text("remarks", Strings.t("remarks"), form)
+            text("server", Strings.t("address"), form)
+            text("serverPort", Strings.t("port"), form, numeric = true)
+
+            // ---- The type's own fields, in the reference's order.
+            if (isVless) {
+                text("password", Strings.t("ID"), form)
+                text("method", Strings.t("encryption"), form)
+                pick("flow", Strings.t("flow"), V2Configs.flowOptions(), form)
+            }
+            if (isVmess) {
+                text("password", Strings.t("ID"), form)
+                pick("method", Strings.t("security"), V2Configs.vmessSecurityOptions(), form)
+            }
+            if (isTrojan) text("password", Strings.t("ID"), form)
+            if (isSs) {
+                text("password", Strings.t("ID"), form)
+                pick("method", Strings.t("security"), V2Configs.ssMethodOptions(), form)
+            }
+            if (isSocks) {
+                text("username", Strings.t("User (optional)"), form)
+                text("password", Strings.t("Password (optional)"), form)
+                preset("finalMask", Strings.t("finalMask raw JSON, format: { FinalMaskObject }"), "finalMask",
+                    V2Configs.finalMaskPresetNames, V2Configs.finalMaskPresetValues, "JSON", form)
+            }
+            if (isHy2) {
+                text("password", Strings.t("ID"), form)
+                pick("obfs", Strings.t("Obfs type"), V2Configs.obfsOptions(), form, onPicked = { picked ->
+                    picks["obfs"] = if (picked == "none") "" else picked
+                    if (picked == "none") texts["obfsPassword"] = ""
+                    if (picked != "gecko") {
+                        texts["minPacketSize"] = ""
+                        texts["maxPacketSize"] = ""
+                    }
+                })
+                val obfs = picks["obfs"].orEmpty().ifBlank { "none" }
+                if (obfs != "none") {
+                    text("obfsPassword", Strings.t("Obfs password"), form)
+                    if (obfs == "gecko") {
+                        text("minPacketSize", Strings.t("Min packet size (optional, default 512)"), form)
+                        text("maxPacketSize", Strings.t("Max packet size (optional, default 1200)"), form)
+                    }
+                }
+                text("portHopping", Strings.t("Port hopping (overrides the port)"), form)
+                text("portHoppingInterval", Strings.t("Port hopping interval (seconds)"), form)
+                text("bandwidthDown", Strings.t("Download bandwidth (supported units: k/m/g/t)"), form)
+                text("bandwidthUp", Strings.t("Upload bandwidth (supported units: k/m/g/t)"), form)
+                switch("allowInsecure", Strings.t("allowInsecure"), form)
+                text("sni", Strings.t("SNI"), form)
+                text("echConfigList", Strings.t("echConfigList"), form)
+                text("echOutbound", Strings.t("echOutbound raw JSON, format: { OutboundObject }"), form)
+                text("pinnedCA256", Strings.t("Certificate fingerprint (SHA-256)"), form)
+                fetchButton(form)
+                preset("finalMask", Strings.t("finalMask raw JSON, format: { FinalMaskObject }"), "finalMask",
+                    V2Configs.finalMaskPresetNames, V2Configs.finalMaskPresetValues, "JSON", form)
+                preset("dialMode", Strings.t("dialMode"), "dialMode",
+                    V2Configs.dialModePresetNames, V2Configs.dialModePresetValues, "EXACT", form)
+            }
+            if (isWg) {
+                text("password", Strings.t("SecretKey"), form)
+                text("publicKey", Strings.t("PublicKey"), form)
+                text("preSharedKey", Strings.t("PreSharedKey (optional)"), form)
+                text("reserved", Strings.t("Reserved (optional, separated by commas)"), form)
+                text("localAddress", Strings.t("Local address (optional IPv4/IPv6, separated by commas)"), form,
+                    helper = Strings.t("If empty, defaults to %s. IPv6 addresses are used only when IPv6 is enabled.")
+                        .format("172.16.0.2/32,2606:4700:110:8f81:d551:a0:532e:a2b3/128"))
+                text("mtu", Strings.t("MTU (optional, default 1420)"), form, numeric = true)
+                preset("finalMask", Strings.t("finalMask raw JSON, format: { FinalMaskObject }"), "finalMask",
+                    V2Configs.finalMaskPresetNames, V2Configs.finalMaskPresetValues, "JSON", form)
+                text("remoteDNS", Strings.t("remoteDNS (optional, comma-separated IPv4/IPv6)"), form,
+                    helper = Strings.t("If empty, defaults to %s. IPv6 addresses are used only when IPv6 is enabled.")
+                        .format("1.1.1.1,1.0.0.1,2606:4700:4700::1111,2606:4700:4700::1001"))
+                preset("dialMode", Strings.t("dialMode"), "dialMode",
+                    V2Configs.dialModePresetNames, V2Configs.dialModePresetValues, "EXACT", form)
+            }
+            if (isMasque) {
+                text("host", Strings.t("MASQUE host"), form)
+                text("path", Strings.t("MASQUE path"), form)
+                text("headers", Strings.t("Request Headers (JSON format)"), form)
+                text("remoteDNS", Strings.t("remoteDNS (optional, comma-separated IPv4/IPv6)"), form,
+                    helper = Strings.t("If empty, defaults to %s. IPv6 addresses are used only when IPv6 is enabled.")
+                        .format("1.1.1.1,1.0.0.1,2606:4700:4700::1111,2606:4700:4700::1001"))
+                section(Strings.t("WARP"), form)
+                text("localAddress", Strings.t("Local address (optional IPv4/IPv6, separated by commas)"), form,
+                    helper = Strings.t("If empty, defaults to %s. IPv6 addresses are used only when IPv6 is enabled.")
+                        .format("172.16.0.2/32,2606:4700:110:8a36::2/128"))
+                text("password", Strings.t("WARP PrivateKey"), form)
+                text("publicKey", Strings.t("WARP PublicKey"), form)
+                preset("finalMask", Strings.t("finalMask raw JSON, format: { FinalMaskObject }"), "finalMask",
+                    V2Configs.finalMaskPresetNames, V2Configs.finalMaskPresetValues, "JSON", form)
+                preset("dialMode", Strings.t("dialMode"), "dialMode",
+                    V2Configs.dialModePresetNames, V2Configs.dialModePresetValues, "EXACT", form)
+            }
+
+            // ---- CommonNetworkFields, only for the four types that carry one.
+            if (hasNetwork) {
+                pick("network", Strings.t("Network"), V2Configs.networks(), form, onPicked = { picked ->
+                    val headers = when (picked) {
+                        "tcp" -> V2Configs.tcpHeaderOptions()
+                        "kcp" -> V2Configs.kcpHeaderOptions()
+                        else -> null
+                    }
+                    if (headers != null && picks["headerType"] !in headers) picks["headerType"] = "none"
+                })
+                val headerOptions: List<String> = when (network) {
+                    "grpc" -> V2Configs.grpcModeOptions()
+                    "xhttp" -> V2Configs.xhttpModeOptions()
+                    "xdrive" -> V2Configs.xdriveServiceOptions()
+                    "tcp" -> V2Configs.tcpHeaderOptions()
+                    "kcp" -> V2Configs.kcpHeaderOptions()
+                    else -> emptyList()
+                }
+                if (headerOptions.size > 1) {
+                    val key = when (network) {
+                        "grpc" -> "mode"
+                        "xhttp" -> "xhttpMode"
+                        "xdrive" -> "xdriveService"
+                        else -> "headerType"
+                    }
+                    val labelText = when (network) {
+                        "grpc" -> Strings.t("gRPC mode")
+                        "xhttp" -> Strings.t("XHTTP Mode")
+                        "xdrive" -> Strings.t("xdrive service")
+                        else -> Strings.t("head type")
+                    }
+                    pick(key, labelText, headerOptions, form)
+                }
+                if (network != "xdrive") {
+                    when (network) {
+                        "ws" -> text("host", Strings.t("ws host"), form)
+                        "grpc" -> text("authority", Strings.t("gRPC Authority"), form)
+                        "kcp" -> text("host", Strings.t("Host (SNI) (optional)"), form)
+                        else -> text("host", Strings.t("http host"), form)
+                    }
+                }
+                if (network != "kcp") {
+                    when (network) {
+                        "ws" -> text("path", Strings.t("ws path"), form)
+                        "httpupgrade" -> text("path", Strings.t("httpupgrade path"), form)
+                        "xhttp" -> text("path", Strings.t("xhttp path"), form)
+                        "h2" -> text("path", Strings.t("h2 path"), form)
+                        "grpc" -> text("serviceName", Strings.t("gRPC serviceName"), form)
+                        "xdrive" -> text("path", Strings.t("xdrive remote folder"), form)
+                        else -> text("path", Strings.t("path"), form)
+                    }
+                }
+                if (network == "xhttp") {
+                    text("xhttpExtra", Strings.t("XHTTP Extra raw JSON, format: { XHTTPObject }"), form)
+                }
+                if (network == "xdrive") {
+                    text("xdriveSecrets", Strings.t("xdrive secrets, comma separated (Google Drive: ClientID,ClientSecret,RefreshToken; S3: AccessKey,SecretKey[,SessionToken])"), form)
+                    text("xdriveExtra", Strings.t("xdrive Extra raw JSON, format: { XDriveObject } (s3, template, xmux…)"), form)
+                }
+                if (network == "kcp") {
+                    text("seed", Strings.t("kcp seed"), form)
+                    text("kcpMtu", Strings.t("mKCP MTU (optional, default 1350)"), form, numeric = true)
+                    text("kcpTti", Strings.t("mKCP TTI (optional, default 50 ms)"), form, numeric = true)
+                }
+                preset("finalMask", Strings.t("finalMask raw JSON, format: { FinalMaskObject }"), "finalMask",
+                    V2Configs.finalMaskPresetNames, V2Configs.finalMaskPresetValues, "JSON", form)
+                preset("dialMode", Strings.t("dialMode"), "dialMode",
+                    V2Configs.dialModePresetNames, V2Configs.dialModePresetValues, "EXACT", form)
+                if (V2Configs.tcpUserTimeoutApplies(type, network, security, alpn)) {
+                    text("tcpUserTimeout", Strings.t("tcpUserTimeout"), form, numeric = true,
+                        placeholder = Strings.t("Milliseconds (e.g., 10000). Empty = system default."))
+                }
+                if (network == "ws" || network == "xhttp") {
+                    pick("browserDialer", Strings.t("Enable Browser Dialer"), V2Configs.browserDialerOptions(), form)
+                }
+            }
+            if (isMasque) {
+                if (V2Configs.tcpUserTimeoutApplies(type, network, security, alpn)) {
+                    text("tcpUserTimeout", Strings.t("tcpUserTimeout"), form, numeric = true,
+                        placeholder = Strings.t("Milliseconds (e.g., 10000). Empty = system default."))
+                }
+            }
+
+            // ---- CommonTargetStrategyField, after the network block as in the reference.
+            pick("targetStrategy", Strings.t("targetStrategy"), V2Configs.targetStrategyOptions(), form)
+
+            // ---- CommonStreamSecurityFields.
+            if (hasNetwork || isMasque) {
+                if (isMasque) section(Strings.t("TLS"), form)
+                else pick("security", Strings.t("TLS"), V2Configs.streamSecurityOptions(), form)
+                if (security.isNotBlank()) {
+                    text("sni", Strings.t("SNI"), form)
+                    if (hasNetwork || alpn == "h2") {
+                        pick("fingerPrint", Strings.t("Fingerprint"), V2Configs.uTlsOptions(), form, alsoText = true)
+                    }
+                    if (security == "tls") {
+                        if (!isMasque) switch("allowInsecure", Strings.t("allowInsecure"), form)
+                        pick("alpn", Strings.t("ALPN"),
+                            if (isMasque) listOf("h2", "h3") else V2Configs.alpnOptions(), form, alsoText = true)
+                        if (!isMasque || alpn == "h2") {
+                            preset("cipherSuites", Strings.t("Cipher Suites"), "cipherSuites",
+                                V2Configs.cipherSuitesPresetNames, V2Configs.cipherSuitesPresetValues, "NAMES", form)
+                        }
+                        pick("curvePreferences", Strings.t("Curve Preferences"),
+                            V2Configs.curvePreferencesOptions(), form, alsoText = true)
+                        switch("enableSessionResumption", Strings.t("Enable Session Resumption"), form)
+                        text("echConfigList", Strings.t("echConfigList"), form)
+                        text("echOutbound", Strings.t("echOutbound raw JSON, format: { OutboundObject }"), form)
+                        text("verifyPeerCertByName", Strings.t("Verify peer certificate by name"), form)
+                        text("pinnedCA256", Strings.t("Certificate fingerprint (SHA-256)"), form)
+                        fetchButton(form)
+                    } else if (security == "reality") {
+                        text("publicKey", Strings.t("PublicKey"), form)
+                        text("shortId", Strings.t("ShortId"), form)
+                        text("spiderX", Strings.t("SpiderX"), form)
+                        text("mldsa65Verify", Strings.t("mldsa65Verify"), form)
+                    }
+                }
+            }
         }
-        field("server", draft.server, basicBody)
-        field("serverPort", draft.serverPort, basicBody, numeric = true)
-        field("password", draft.password, basicBody)
-        field("method", draft.method, basicBody)
-        field("username", draft.username, basicBody)
-        field("flow", draft.flow, basicBody)
-        field("security", draft.security, basicBody)
-        field("sni", draft.sni, basicBody)
+        rebuild()
 
-        // ---- Advance ----
+        content.addView(form, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) })
 
-        val networks = V2Configs.networks()
-        val networkIndex = networks.indexOf(V2Configs.maxNetworkOf(draft.network))
-        selectionTracker["network"] = networkIndex
-        choice("network", networks, networkIndex, advanceBody) { selectionTracker["network"] = it }
-        field("headerType", draft.headerType, advanceBody)
-        field("host", draft.host, advanceBody)
-        field("path", draft.path, advanceBody)
-        field("seed", draft.seed, advanceBody)
-        field("kcpMtu", draft.kcpMtu?.toString(), advanceBody, numeric = true)
-        field("kcpTti", draft.kcpTti?.toString(), advanceBody, numeric = true)
-        field("quicSecurity", draft.quicSecurity, advanceBody)
-        field("quicKey", draft.quicKey, advanceBody)
-        field("packetEncoding", draft.packetEncoding, advanceBody)
-        field("mode", draft.mode, advanceBody)
-        field("serviceName", draft.serviceName, advanceBody)
-        field("authority", draft.authority, advanceBody)
-        field("xhttpMode", draft.xhttpMode, advanceBody)
-        field("xhttpExtra", draft.xhttpExtra, advanceBody)
-        field("finalMask", draft.finalMask, advanceBody)
-        field("alpn", draft.alpn, advanceBody)
-        field("fingerPrint", draft.fingerPrint, advanceBody)
-        field("cipherSuites", draft.cipherSuites, advanceBody)
-        field("curvePreferences", draft.curvePreferences, advanceBody)
-        field("publicKey", draft.publicKey, advanceBody)
-        field("shortId", draft.shortId, advanceBody)
-        field("spiderX", draft.spiderX, advanceBody)
-        field("mldsa65Verify", draft.mldsa65Verify, advanceBody)
-        field("echConfigList", draft.echConfigList, advanceBody)
-        field("echOutbound", draft.echOutbound, advanceBody)
-        field("pinnedCA256", draft.pinnedCA256, advanceBody)
-        field("verifyPeerCertByName", draft.verifyPeerCertByName, advanceBody)
-        field("tcpUserTimeout", draft.tcpUserTimeout?.toString(), advanceBody, numeric = true)
-        field("targetStrategy", draft.targetStrategy, advanceBody)
-        field("obfs", draft.obfs, advanceBody)
-        field("obfsPassword", draft.obfsPassword, advanceBody)
-        field("minPacketSize", draft.minPacketSize, advanceBody)
-        field("maxPacketSize", draft.maxPacketSize, advanceBody)
-        field("portHopping", draft.portHopping, advanceBody)
-        field("portHoppingInterval", draft.portHoppingInterval, advanceBody)
-        field("bandwidthUp", draft.bandwidthUp, advanceBody)
-        field("bandwidthDown", draft.bandwidthDown, advanceBody)
-        field("alterId", draft.alterId?.toString(), advanceBody, numeric = true)
-
-        // Dial Mode: pick from the dropdown, or edit the picked text in the box
-        // under it. The box is the value — picking fills it, typing wins, and it is
-        // read back by the same key every other field uses.
-        val dialKeys = V2Configs.dialModes()
-        val dialLabels = dialKeys.map { V2Configs.dialModeLabel(it) }
-        val dialIndex = dialKeys.indexOf(draft.dialMode.orEmpty()).let { if (it < 0) 0 else it }
-        val dialBox = field("dialMode", draft.dialMode, advanceBody)
-        advanceBody.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(label(Strings.t("Pick a dial mode, then edit its text — the box is what connects"),
-                11f, palette.muted))
-        })
-        choice("dialMode", dialLabels, dialIndex, advanceBody) { pos ->
-            val picked = dialKeys.getOrElse(pos) { "" }
-            // Picking replaces the box with that mode's text; typing afterwards is
-            // kept verbatim and is what Save reads.
-            dialBox.setText(V2Configs.dialModeText(picked, draft.server, draft.serverPort))
-        }
-
-        content.addView(basicBody)
-        content.addView(advanceBody)
-
-        // Save: one button for both tabs, exactly like the DNS editor.
         content.addView(createSettingsButton(Strings.t("Save")) {
-            fun value(edit: com.google.android.material.textfield.TextInputEditText): String =
-                edit.text?.toString()?.trim().orEmpty()
-            val server = value(boxes["server"]!!)
-            if (server.isBlank()) {
-                toastShort(Strings.t("Enter a server name"))
+            boxes.values.forEach { it.error = null }
+            fun fail(key: String, message: String) {
+                boxes[key]?.error = message
+                toastShort(message)
+            }
+            val remarks = texts["remarks"].orEmpty().trim()
+            val server = texts["server"].orEmpty().trim()
+            val portText = texts["serverPort"].orEmpty().trim()
+            if (remarks.isBlank()) {
+                fail("remarks", Strings.t("remarks"))
                 return@createSettingsButton
             }
-            val chosenType = types[(selectionTracker["type"] ?: 0).coerceIn(0, types.size - 1)]
-            val out = draft.copy(
-                configType = chosenType,
-                remarks = value(boxes["remarks"]!!).ifBlank { server },
-                server = server,
-                serverPort = value(boxes["serverPort"]!!).ifBlank { "443" },
-                password = value(boxes["password"]!!),
-                method = value(boxes["method"]!!),
-                username = value(boxes["username"]!!),
-                flow = value(boxes["flow"]!!),
-                security = value(boxes["security"]!!).ifBlank { null },
-                sni = value(boxes["sni"]!!).ifBlank { null },
-                network = networks[(selectionTracker["network"] ?: 0).coerceIn(0, networks.size - 1)],
-                headerType = value(boxes["headerType"]!!).ifBlank { null },
-                host = value(boxes["host"]!!).ifBlank { null },
-                path = value(boxes["path"]!!).ifBlank { null },
-                seed = value(boxes["seed"]!!).ifBlank { null },
-                kcpMtu = value(boxes["kcpMtu"]!!).toIntOrNull(),
-                kcpTti = value(boxes["kcpTti"]!!).toIntOrNull(),
-                quicSecurity = value(boxes["quicSecurity"]!!).ifBlank { null },
-                quicKey = value(boxes["quicKey"]!!).ifBlank { null },
-                packetEncoding = value(boxes["packetEncoding"]!!).ifBlank { null },
-                mode = value(boxes["mode"]!!).ifBlank { null },
-                serviceName = value(boxes["serviceName"]!!).ifBlank { null },
-                authority = value(boxes["authority"]!!).ifBlank { null },
-                xhttpMode = value(boxes["xhttpMode"]!!).ifBlank { null },
-                xhttpExtra = value(boxes["xhttpExtra"]!!).ifBlank { null },
-                finalMask = value(boxes["finalMask"]!!).ifBlank { null },
-                alpn = value(boxes["alpn"]!!).ifBlank { null },
-                fingerPrint = value(boxes["fingerPrint"]!!).ifBlank { null },
-                cipherSuites = value(boxes["cipherSuites"]!!).ifBlank { null },
-                curvePreferences = value(boxes["curvePreferences"]!!).ifBlank { null },
-                publicKey = value(boxes["publicKey"]!!).ifBlank { null },
-                shortId = value(boxes["shortId"]!!).ifBlank { null },
-                spiderX = value(boxes["spiderX"]!!).ifBlank { null },
-                mldsa65Verify = value(boxes["mldsa65Verify"]!!).ifBlank { null },
-                echConfigList = value(boxes["echConfigList"]!!).ifBlank { null },
-                echOutbound = value(boxes["echOutbound"]!!).ifBlank { null },
-                pinnedCA256 = value(boxes["pinnedCA256"]!!).ifBlank { null },
-                verifyPeerCertByName = value(boxes["verifyPeerCertByName"]!!).ifBlank { null },
-                tcpUserTimeout = value(boxes["tcpUserTimeout"]!!).toIntOrNull(),
-                targetStrategy = value(boxes["targetStrategy"]!!).ifBlank { null },
-                obfs = value(boxes["obfs"]!!).ifBlank { null },
-                obfsPassword = value(boxes["obfsPassword"]!!).ifBlank { null },
-                minPacketSize = value(boxes["minPacketSize"]!!).ifBlank { null },
-                maxPacketSize = value(boxes["maxPacketSize"]!!).ifBlank { null },
-                portHopping = value(boxes["portHopping"]!!).ifBlank { null },
-                portHoppingInterval = value(boxes["portHoppingInterval"]!!).ifBlank { null },
-                bandwidthUp = value(boxes["bandwidthUp"]!!).ifBlank { null },
-                bandwidthDown = value(boxes["bandwidthDown"]!!).ifBlank { null },
-                alterId = value(boxes["alterId"]!!).toIntOrNull(),
-                // The box is the value: an emptied box drops the parameter.
-                dialMode = value(dialBox).ifBlank { null },
-            )
+            if (server.isBlank()) {
+                fail("server", Strings.t("Enter a server name"))
+                return@createSettingsButton
+            }
+            if (!isHy2 && (portText.toIntOrNull() ?: 0) <= 0) {
+                fail("serverPort", Strings.t("Enter a valid port"))
+                return@createSettingsButton
+            }
+            val out = V2Configs.fromEditor(draft, type, texts, picks, switches)
+            if (out.password.isNullOrBlank() && (isVless || isVmess || isTrojan || isSs || isHy2)) {
+                fail("password", Strings.t("ID"))
+                return@createSettingsButton
+            }
+            if (isTrojan && out.security.isNullOrBlank()) {
+                fail("security", Strings.t("TLS"))
+                return@createSettingsButton
+            }
+            fun jsonOk(value: String?): Boolean =
+                value.isNullOrBlank() || try {
+                    org.json.JSONObject(value)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            if (!jsonOk(out.xhttpExtra)) {
+                fail("xhttpExtra", Strings.t("XHTTP Extra raw JSON, format: { XHTTPObject }"))
+                return@createSettingsButton
+            }
+            if (!jsonOk(out.finalMask)) {
+                fail("finalMask", Strings.t("finalMask raw JSON, format: { FinalMaskObject }"))
+                return@createSettingsButton
+            }
+            if (!jsonOk(out.xdriveExtra)) {
+                fail("xdriveExtra", Strings.t("xdrive Extra raw JSON, format: { XDriveObject } (s3, template, xmux…)"))
+                return@createSettingsButton
+            }
+            if (isMasque && !out.headers.isNullOrBlank()) {
+                val headersOk = try {
+                    val obj = org.json.JSONObject(out.headers!!)
+                    obj.keys().asSequence().all { k -> obj.get(k) is String }
+                } catch (_: Exception) {
+                    false
+                }
+                if (!headersOk) {
+                    fail("headers", Strings.t("Request Headers (JSON format)"))
+                    return@createSettingsButton
+                }
+            }
             val link = V2Configs.toLink(out)
             if (v2ProfileFromLink(link) == null) {
                 toastShort(Strings.t("This settings link could not be read"))
@@ -7272,8 +7650,6 @@ class MainActivity : Activity() {
                     toastShort(Strings.t("Another saved setting already holds these values"))
                     return@createSettingsButton
                 }
-                // A removed duplicate's id may still be the selection; the caller
-                // keeps it, the store already holds the new row under the same id.
                 if (preferences().getString(V2Configs.SELECTED_KEY, "") == current.id) {
                     preferences().edit().putString(V2Configs.SELECTED_KEY, current.id).apply()
                 }
@@ -7282,7 +7658,7 @@ class MainActivity : Activity() {
                 return@createSettingsButton
             }
             ConnectionLog.record(
-                "V2 config saved: ${out.remarks} \u00b7 ${typeLabels[(selectionTracker["type"] ?: 0).coerceIn(0, types.size - 1)]} \u00b7 " +
+                "V2 config saved: ${out.remarks} \u00b7 ${V2Configs.typeLabel(out.configType)} \u00b7 " +
                     "${out.server}:${out.serverPort} \u00b7 network=${out.network ?: "tcp"} \u00b7 " +
                     "security=${out.security ?: "none"} \u00b7 dialMode=${out.dialMode ?: "default"}"
             )
@@ -8665,10 +9041,9 @@ class MainActivity : Activity() {
                     return@runOnUiThread
                 }
                 ipRetryAttempt = 0
-                // The HTTP path learns the country too. Store it, so MAIN and
-                // the DNS bar read one shared value. Before this, a country that
-                // only arrived here was shown on MAIN and never kept, which left
-                // the DNS line hidden for the whole session.
+                // The trace's loc is never the country (see fetchPublicIp); the
+                // country is always asked about the exit address itself, so a
+                // stale code from an earlier connection cannot stand in for it.
                 if (IpFormatter.isRealCountry(country)) coreExitCountry = country
                 // And the address itself. This is the ONLY exit measurement
                 // MasterDNS ever gets: its engine runs on Hev and the Go child,
@@ -8683,14 +9058,14 @@ class MainActivity : Activity() {
                 renderMasterDnsBar()
                 if (isTunnelActive() && ip != "IP unavailable") {
                     updateNotificationHealth(ip = ip)
-                    // Tor is the case that needs this: Cloudflare reports loc=T1
-                    // for every exit, fetchPublicIp() drops it as unmappable, and
-                    // without a second lookup the card would keep a globe forever
-                    // while showing a perfectly good address. Asking geojs/ipwho
-                    // about the address itself returns the real country (verified
-                    // on live exits: 171.25.193.25 SE, 80.67.167.81 FR,
-                    // 89.58.26.216 DE, 109.70.100.4 AT).
-                    if (coreExitCountry.isBlank()) resolveExitCountry(ip)
+                    // The country always comes from the exit address itself: the
+                    // trace's loc is the edge's location (Cloudflare answered IR
+                    // for a German exit). Tor's loc=T1 is the same rule; geojs
+                    // and ipwho about the address return the real country
+                    // (verified on live exits: 171.25.193.25 SE, 80.67.167.81 FR,
+                    // 89.58.26.216 DE, 109.70.100.4 AT). Until it answers the
+                    // card says the location is unknown, never a wrong flag.
+                    resolveExitCountry(ip)
                 }
                 exitNodeCard.alpha = 0.45f
                 exitNodeCard.animate().alpha(1f).setDuration(240)
@@ -8716,13 +9091,12 @@ class MainActivity : Activity() {
                     } }.toMap()
                     val ip = values["ip"] ?: body.takeIf { it.matches(IP_ADDRESS) }.orEmpty()
                     check(ip.isNotBlank()) { "IP unavailable" }
-                    // Cloudflare answers loc=T1 for every Tor exit — T1 is its
-                    // pseudo-code for the Tor network, not a country — so it maps
-                    // to no flag. Dropping it here (rather than passing it on as a
-                    // "known" country) is what lets the caller fall back to a geo
-                    // lookup on the address, which does return the real country.
-                    val loc = values["loc"].orEmpty()
-                    return ip to (if (IpFormatter.isRealCountry(loc)) loc.uppercase() else "")
+                    // The trace endpoint's `loc` is where its own edge sits, not
+                    // where this exit is: Cloudflare answered IR for a German
+                    // exit. The code is never taken as the country; the caller
+                    // asks a geo service about the address itself, and the card
+                    // says the location is unknown until that answer arrives.
+                    return ip to ""
                 } finally {
                     connection.disconnect()
                 }

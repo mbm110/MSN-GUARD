@@ -234,8 +234,8 @@ class Item3SaveOnlyScanned(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 643" in GRADLE, "")
-        self.assertTrue('versionName = "3.5.41"' in GRADLE, "")
+        self.assertTrue("versionCode = 644" in GRADLE, "")
+        self.assertTrue('versionName = "3.5.42"' in GRADLE, "")
 
 
 if __name__ == "__main__":

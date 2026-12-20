@@ -182,8 +182,8 @@ class DirectClearsForeignEverywhere(unittest.TestCase):
 class Version(unittest.TestCase):
     def test_version_is_3_5_36_code_638(self):
         gradle = (ROOT / 'app/build.gradle.kts').read_text()
-        self.assertIn('versionCode = 643', gradle)
-        self.assertIn('versionName = "3.5.41"', gradle)
+        self.assertIn('versionCode = 644', gradle)
+        self.assertIn('versionName = "3.5.42"', gradle)
 
 
 if __name__ == '__main__':

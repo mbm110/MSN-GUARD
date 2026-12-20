@@ -57,6 +57,19 @@ data class ShardProfile(
     var bandwidthDown: String? = null,
     var bandwidthUp: String? = null,
     var alterId: Int? = null,       // vmess only
+    // 3.5.42: the reference editor's own fields. Each is a parameter the
+    // reference profile carries; the link the editor writes carries them in the
+    // same query keys the reference reads (see V2Configs.toLink).
+    var headers: String? = null,            // MASQUE request headers JSON
+    var preSharedKey: String? = null,       // WireGuard
+    var reserved: String? = null,           // WireGuard
+    var localAddress: String? = null,       // WireGuard/MASQUE `address`
+    var remoteDNS: String? = null,          // WireGuard/MASQUE `dns`
+    var mtu: String? = null,                // WireGuard local MTU
+    var xdriveService: String? = null,      // xdrive transport: service
+    var xdriveSecrets: String? = null,      // xdrive transport: comma-separated secrets
+    var xdriveExtra: String? = null,        // xdrive transport: extra JSON
+    var browserDialerMode: String? = null,  // Disable / OkHttp / WebView
 ) {
     companion object {
         fun create(type: ShardType) = ShardProfile(configType = type)

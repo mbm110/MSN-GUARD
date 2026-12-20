@@ -55,6 +55,12 @@ internal object ShardOutboundBuilder {
         if (!p.quicSecurity.isNullOrBlank() || !p.quicKey.isNullOrBlank()) {
             out.add("quicSecurity/quicKey: belong to the QUIC transport, which the core removed; ignored")
         }
+        if (!p.browserDialerMode.isNullOrBlank() && !p.browserDialerMode.equals("Disable", true)) {
+            out.add(
+                "browserDialer=${p.browserDialerMode}: this build starts xray as an external process, which has no reader " +
+                    "for the reference's JNI dialer address; the mode is kept but ignored"
+            )
+        }
         if (!p.packetEncoding.isNullOrBlank()) {
             // The pinned core (be084ade) has no packetEncoding field — its
             // outbound configs are `settings` only, and UDP framing is chosen
@@ -147,6 +153,13 @@ internal object ShardOutboundBuilder {
         val net = p.network?.lowercase().orEmpty().ifEmpty { ShardNetwork.TCP }
         if (net == "h2" || net == "http" || net == "quic") {
             throw Unsupported("network=$net: the core removed the HTTP/QUIC transports")
+        }
+        // 3.5.42: the reference's xdrive transport needs its own xdriveSettings
+        // (CoreOutboundBuilder.buildXdriveSettings) plus a muxed outbound; this
+        // build writes neither, so the network is refused in words rather than
+        // handed to the core without its settings object.
+        if (net == "xdrive") {
+            throw Unsupported("network=xdrive: this build does not build an xdrive outbound; connect refused")
         }
         stream.put("network", net)
         var sni: String? = null
