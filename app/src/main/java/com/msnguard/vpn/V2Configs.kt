@@ -466,6 +466,7 @@ object V2Configs {
         (p.method.orEmpty()) + ":" + (p.password.orEmpty())
 
     private fun vmessJson(p: ShardProfile): String {
+        val net = ShardNetwork.fromString(p.network ?: ShardNetwork.TCP)
         val j = JSONObject().apply {
             put("v", "2")
             put("ps", p.remarks)
@@ -474,22 +475,65 @@ object V2Configs {
             put("id", p.password.orEmpty())
             put("aid", (p.alterId ?: 0).toString())
             put("scy", p.method?.ifBlank { "auto" } ?: "auto")
-            put("net", p.network.orEmpty().ifBlank { "tcp" })
-            put("type", p.headerType.orEmpty())
-            put("host", p.host.orEmpty())
-            put("path", p.path.orEmpty())
+            put("net", net)
+            // The classic JSON carries type/host/path per network, as the
+            // reference's VmessFmt.toUri writes them.
+            when (net) {
+                ShardNetwork.KCP -> {
+                    put("type", p.headerType.orEmpty())
+                    put("host", p.host.orEmpty())
+                    put("path", p.seed.orEmpty())
+                }
+                ShardNetwork.GRPC -> {
+                    put("type", p.mode.orEmpty())
+                    put("host", p.authority.orEmpty())
+                    put("path", p.serviceName.orEmpty())
+                }
+                else -> {
+                    put("type", p.headerType.orEmpty())
+                    put("host", p.host.orEmpty())
+                    put("path", p.path.orEmpty())
+                }
+            }
             put("tls", p.security.orEmpty())
             put("sni", p.sni.orEmpty())
             put("alpn", p.alpn.orEmpty())
             put("fp", p.fingerPrint.orEmpty())
             put("cs", p.cipherSuites.orEmpty())
             put("cp", p.curvePreferences.orEmpty())
-            if (p.enableSessionResumption == true) put("esr", "1")
-            if (p.insecure == true) put("insecure", "1")
+            put("esr", if (p.enableSessionResumption == true) "1" else "")
+            put("insecure", if (p.insecure == true) "1" else "0")
             put("vcn", p.verifyPeerCertByName.orEmpty())
             put("pcs", p.pinnedCA256.orEmpty())
             put("dialMode", p.dialMode.orEmpty())
-            p.tcpUserTimeout?.let { put("tut", it.toString()) }
+            put("tut", p.tcpUserTimeout?.toString().orEmpty())
+            // 3.5.43: everything the classic JSON has no key for, under the same
+            // names the other schemes' links use (V2Configs.toLink), so a saved
+            // VMess config keeps finalMask, ECH, the transport details and the
+            // rest of what the editor and an imported link can set.
+            put("fm", p.finalMask.orEmpty())
+            put("ech", p.echConfigList.orEmpty())
+            put("echOutbound", p.echOutbound.orEmpty())
+            put("mode", p.mode.orEmpty())
+            put("xhttpMode", p.xhttpMode.orEmpty())
+            put("serviceName", p.serviceName.orEmpty())
+            put("authority", p.authority.orEmpty())
+            put("seed", p.seed.orEmpty())
+            put("mtu", p.kcpMtu?.toString().orEmpty())
+            put("tti", p.kcpTti?.toString().orEmpty())
+            put("extra", p.xhttpExtra.orEmpty())
+            put("xdriveService", p.xdriveService.orEmpty())
+            put("xdriveSecrets", p.xdriveSecrets.orEmpty())
+            put("xdriveExtra", p.xdriveExtra.orEmpty())
+            put("browserDialer", p.browserDialerMode.orEmpty())
+            put("targetStrategy", p.targetStrategy.orEmpty())
+            put("quicSecurity", p.quicSecurity.orEmpty())
+            put("key", p.quicKey.orEmpty())
+            put("packetEncoding", p.packetEncoding.orEmpty())
+            put("pbk", p.publicKey.orEmpty())
+            put("sid", p.shortId.orEmpty())
+            put("spx", p.spiderX.orEmpty())
+            put("pqv", p.mldsa65Verify.orEmpty())
         }
         return "vmess://" + ShardUtils.encode(j.toString())
     }
@@ -501,16 +545,19 @@ object V2Configs {
     fun networkOptions(): List<String> = listOf("tcp", "kcp", "ws", "httpupgrade", "xhttp", "h2", "grpc", "xdrive")
     fun tcpHeaderOptions(): List<String> = listOf("none", "http")
     fun kcpHeaderOptions(): List<String> = listOf("none", "srtp", "utp", "wechat-video", "dtls", "wireguard", "dns")
-    fun grpcModeOptions(): List<String> = listOf("gun", "multi", "guna")
+    fun grpcModeOptions(): List<String> = listOf("gun", "multi")
     fun xhttpModeOptions(): List<String> = listOf("auto", "packet-up", "stream-up", "stream-one")
     fun xdriveServiceOptions(): List<String> = listOf("google-drive", "s3", "template", "local")
-    fun streamSecurityOptions(): List<String> = listOf("tls", "reality")
-    fun uTlsOptions(): List<String> = listOf("chrome", "hellochrome_120", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized", "unsafe")
-    fun alpnOptions(): List<String> = listOf("h3", "h2", "http/1.1", "h3,h2,http/1.1", "h3,h2", "h2,http/1.1")
-    fun curvePreferencesOptions(): List<String> = listOf("X25519MLKEM768", "X25519", "X25519MLKEM768,X25519")
+    // 3.5.43: the reference's arrays keep a blank first item (security,
+    // fingerprint, ALPN, curvePreferences, flow), so a choice can always be
+    // put back to blank; grpc's guna stays commented out there.
+    fun streamSecurityOptions(): List<String> = listOf("", "tls", "reality")
+    fun uTlsOptions(): List<String> = listOf("", "chrome", "hellochrome_120", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized", "unsafe")
+    fun alpnOptions(): List<String> = listOf("", "h3", "h2", "http/1.1", "h3,h2,http/1.1", "h3,h2", "h2,http/1.1")
+    fun curvePreferencesOptions(): List<String> = listOf("", "X25519MLKEM768", "X25519", "X25519MLKEM768,X25519")
     fun browserDialerOptions(): List<String> = listOf("Disable", "OkHttp", "WebView")
     fun targetStrategyOptions(): List<String> = listOf("AsIs", "UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4", "ForceIP", "ForceIPv4", "ForceIPv6", "ForceIPv4v6", "ForceIPv6v4")
-    fun flowOptions(): List<String> = listOf("xtls-rprx-vision", "xtls-rprx-vision-udp443")
+    fun flowOptions(): List<String> = listOf("", "xtls-rprx-vision", "xtls-rprx-vision-udp443")
     fun vmessSecurityOptions(): List<String> = listOf("chacha20-poly1305", "aes-128-gcm", "auto", "none", "zero")
     fun ssMethodOptions(): List<String> = listOf("aes-256-gcm", "aes-128-gcm", "chacha20-poly1305", "chacha20-ietf-poly1305", "xchacha20-poly1305", "xchacha20-ietf-poly1305", "none", "plain", "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305")
     fun obfsOptions(): List<String> = listOf("none", "salamander", "gecko")
@@ -543,7 +590,7 @@ object V2Configs {
      */
     fun presetIndex(presetValues: List<String>, match: String, text: String): Int {
         fun key(value: String): Any? = when (match) {
-            "JSON" -> try { org.json.JSONObject(value) } catch (_: Exception) { null }
+            "JSON" -> jsonValue(value)
             "NAMES" -> value.split(':').map { it.trim() }.filter { it.isNotEmpty() }
             else -> value
         }
@@ -553,8 +600,50 @@ object V2Configs {
         }
         val k = key(text) ?: return PRESET_NONE
         if (match == "NAMES" && (k as List<*>).isEmpty()) return PRESET_NONE
-        val i = presetValues.indexOfFirst { key(it) == k }
+        val i = presetValues.indexOfFirst {
+            val other = key(it) ?: return@indexOfFirst false
+            if (match == "JSON") jsonEqual(other, k) else other == k
+        }
         return if (i >= 0) i else PRESET_NONE
+    }
+
+    /**
+     * 3.5.43: a JSON value parsed strictly, or null when the text is not one
+     * whole JSON value (trailing text makes it none, as the reference's
+     * JsonParser does).
+     */
+    private fun jsonValue(text: String): Any? = try {
+        val tok = org.json.JSONTokener(text)
+        val v = tok.nextValue()
+        if (tok.nextClean() != '\u0000') null else v
+    } catch (_: Exception) { null }
+
+    /**
+     * 3.5.43: structural equality of two parsed JSON values. org.json's
+     * JSONObject compares by identity, so the same finalMask written with
+     * another spacing or key order never matched its preset; here objects
+     * compare by key set and values, arrays in order, numbers by value.
+     */
+    private fun jsonEqual(a: Any?, b: Any?): Boolean {
+        if (a === b) return true
+        if (a == null || b == null) return false
+        if (a is JSONObject && b is JSONObject) {
+            if (a.length() != b.length()) return false
+            val keys = a.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!b.has(k)) return false
+                if (!jsonEqual(a.opt(k), b.opt(k))) return false
+            }
+            return true
+        }
+        if (a is JSONArray && b is JSONArray) {
+            if (a.length() != b.length()) return false
+            for (i in 0 until a.length()) if (!jsonEqual(a.opt(i), b.opt(i))) return false
+            return true
+        }
+        if (a is Number && b is Number) return a.toDouble() == b.toDouble()
+        return a == b
     }
 
     /** The pick a field holding [text] shows: DEFAULT when blank, else the index or NONE. */
@@ -683,7 +772,9 @@ object V2Configs {
             localAddress = if (isWg || isMasque) nb("localAddress") else null,
             remoteDNS = if (isWg || isMasque) nb("remoteDNS") else null,
             mtu = if (isWg) t("mtu").ifBlank { "1420" } else null,
-            obfs = if (isHy2) picks["obfs"]?.ifBlank { null } else null,
+            // 3.5.43: "none" is a pick, not a mask: the field shows it after a
+            // pick and the profile stores no obfs for it.
+            obfs = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else null,
             obfsPassword = if (isHy2) nb("obfsPassword") else null,
             minPacketSize = if (isHy2) nb("minPacketSize") else null,
             maxPacketSize = if (isHy2) nb("maxPacketSize") else null,

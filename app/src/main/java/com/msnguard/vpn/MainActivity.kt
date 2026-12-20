@@ -7167,19 +7167,17 @@ class MainActivity : Activity() {
             val edit = com.google.android.material.textfield.TextInputEditText(this).apply {
                 setText(texts[key].orEmpty())
                 setTextColor(INK)
-                textSize = 14f
+                // 3.5.43: the reference's FormTextField is 16sp and multi-line
+                // for every text box, numeric ones included (maxLines 5), so
+                // the boxes are not all one uniform height.
+                textSize = 16f
                 textDirection = View.TEXT_DIRECTION_LTR
-                if (numeric) {
-                    inputType = InputType.TYPE_CLASS_NUMBER
-                    setSingleLine(true)
-                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                } else {
-                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                    gravity = Gravity.TOP or Gravity.START
-                    minLines = 1
-                    setMaxLines(maxLines)
-                    setHorizontallyScrolling(false)
-                }
+                inputType = if (numeric) InputType.TYPE_CLASS_NUMBER
+                    else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                gravity = Gravity.TOP or Gravity.START
+                minLines = 1
+                setMaxLines(maxLines)
+                setHorizontallyScrolling(false)
                 addTextChangedListener(object : android.text.TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -7193,7 +7191,8 @@ class MainActivity : Activity() {
         }
         fun pick(
             key: String, labelText: String, options: List<String>, host: LinearLayout,
-            alsoText: Boolean = false, onPicked: ((String) -> Unit)? = null,
+            alsoText: Boolean = false, rebuilds: Boolean = false,
+            onPicked: ((String) -> Unit)? = null,
         ) {
             val b = box(labelText).apply {
                 setEndIconMode(com.google.android.material.textfield.TextInputLayout.END_ICON_DROPDOWN_MENU)
@@ -7216,7 +7215,10 @@ class MainActivity : Activity() {
                     picks[key] = picked
                     if (alsoText) texts[key] = picked
                     onPicked?.invoke(picked)
-                    rebuild()
+                    // 3.5.43: only a pick that changes the form's fields rebuilds
+                    // it; the rest just write the value in place, so the page
+                    // neither flickers nor jumps after a pick.
+                    if (rebuilds) rebuild()
                 }
             }
             b.addView(field)
@@ -7250,7 +7252,7 @@ class MainActivity : Activity() {
             val edit = com.google.android.material.textfield.TextInputEditText(this).apply {
                 setText(texts[key].orEmpty())
                 setTextColor(INK)
-                textSize = 14f
+                textSize = 16f
                 textDirection = View.TEXT_DIRECTION_LTR
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 gravity = Gravity.TOP or Gravity.START
@@ -7313,7 +7315,11 @@ class MainActivity : Activity() {
             addRow(host, b)
         }
         fun fetchButton(host: LinearLayout) {
-            val button = createSettingsButton(Strings.t("Fetch certificate fingerprint")) {
+            val button = createSettingsButton(
+                Strings.t("Fetch certificate fingerprint"),
+                backgroundOverride = primary,
+                textColorOverride = primaryContainer,
+            ) {
                 val server = texts["server"].orEmpty().trim()
                 if (server.isBlank()) {
                     toastShort(Strings.t("address"))
@@ -7322,6 +7328,21 @@ class MainActivity : Activity() {
                 val port = texts["serverPort"].orEmpty().trim().toIntOrNull() ?: 0
                 if (!isHy2 && port <= 0) {
                     toastShort(Strings.t("port"))
+                    return@createSettingsButton
+                }
+                // 3.5.43: the reference fetches over QUIC for Hysteria2 and for
+                // MASQUE unless its alpn is h2 alone (CertificateFingerprintManager
+                // useQuic). This build has no QUIC client, so it says so in the
+                // screen and the log instead of running a TCP handshake that
+                // cannot answer.
+                val built = V2Configs.fromEditor(draft, type, texts, picks, switches)
+                if (com.msnguard.vpn.shard.V2CertFingerprint.usesQuic(built.configType, built.alpn)) {
+                    val msg = Strings.t("This build cannot fetch a QUIC certificate fingerprint")
+                    toastShort(msg)
+                    ConnectionLog.record(
+                        "V2 cert fetch: $msg \u00b7 ${V2Configs.typeLabel(built.configType)} \u00b7 " +
+                            "alpn=${built.alpn.orEmpty()}"
+                    )
                     return@createSettingsButton
                 }
                 if (fetchingCert) return@createSettingsButton
@@ -7334,19 +7355,28 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         fetchingCert = false
                         if (sha.isNullOrBlank()) {
+                            ConnectionLog.record("V2 cert fetch: TLS $server:${if (port > 0) port else 443} failed")
                             toastShort(Strings.t("Certificate fingerprint fetch failed"))
                         } else {
                             texts["pinnedCA256"] = sha
+                            ConnectionLog.record("V2 cert fetch: TLS $server:${if (port > 0) port else 443} ok")
                             toastShort(Strings.t("Certificate fingerprint fetched"))
                             rebuild()
                         }
                     }
                 }.start()
             }
-            addRow(host, button, 10)
+            // The reference's Button: a filled button that wraps its text,
+            // aligned with the boxes' start edge, not another full-width row.
+            host.addView(button, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(48),
+            ).apply { topMargin = dp(10) })
         }
 
         rebuild = {
+            // 3.5.43: a rebuild that follows a pick keeps the reader where they
+            // were, instead of letting the scroll snap when the views return.
+            val keepY = scroll.scrollY
             form.removeAllViews()
             boxes.clear()
             val network = picks["network"].orEmpty().ifBlank { "tcp" }
@@ -7382,17 +7412,28 @@ class MainActivity : Activity() {
                 text("password", Strings.t("Password (optional)"), form)
                 preset("finalMask", Strings.t("finalMask raw JSON, format: { FinalMaskObject }"), "finalMask",
                     V2Configs.finalMaskPresetNames, V2Configs.finalMaskPresetValues, "JSON", form)
+                // 3.5.43: the reference's ServerSocksActivity also carries
+                // dialMode and tcpUserTimeout, as its protocol fields end there.
+                preset("dialMode", Strings.t("dialMode"), "dialMode",
+                    V2Configs.dialModePresetNames, V2Configs.dialModePresetValues, "EXACT", form)
+                if (V2Configs.tcpUserTimeoutApplies(type, network, security, alpn)) {
+                    text("tcpUserTimeout", Strings.t("tcpUserTimeout"), form, numeric = true,
+                        placeholder = Strings.t("Milliseconds (e.g., 10000). Empty = system default."))
+                }
             }
             if (isHy2) {
                 text("password", Strings.t("ID"), form)
-                pick("obfs", Strings.t("Obfs type"), V2Configs.obfsOptions(), form, onPicked = { picked ->
-                    picks["obfs"] = if (picked == "none") "" else picked
-                    if (picked == "none") texts["obfsPassword"] = ""
-                    if (picked != "gecko") {
-                        texts["minPacketSize"] = ""
-                        texts["maxPacketSize"] = ""
-                    }
-                })
+                pick("obfs", Strings.t("Obfs type"), V2Configs.obfsOptions(), form, rebuilds = true,
+                    onPicked = { picked ->
+                        // 3.5.43: the pick stays in the field ("none" included);
+                        // fromEditor stores no obfs for it.
+                        picks["obfs"] = picked
+                        if (picked == "none") texts["obfsPassword"] = ""
+                        if (picked != "gecko") {
+                            texts["minPacketSize"] = ""
+                            texts["maxPacketSize"] = ""
+                        }
+                    })
                 val obfs = picks["obfs"].orEmpty().ifBlank { "none" }
                 if (obfs != "none") {
                     text("obfsPassword", Strings.t("Obfs password"), form)
@@ -7417,6 +7458,11 @@ class MainActivity : Activity() {
                     V2Configs.dialModePresetNames, V2Configs.dialModePresetValues, "EXACT", form)
             }
             if (isWg) {
+                // 3.5.43: the reference's ServerWireguardActivity puts dialMode
+                // and targetStrategy before its protocol fields.
+                preset("dialMode", Strings.t("dialMode"), "dialMode",
+                    V2Configs.dialModePresetNames, V2Configs.dialModePresetValues, "EXACT", form)
+                pick("targetStrategy", Strings.t("targetStrategy"), V2Configs.targetStrategyOptions(), form)
                 text("password", Strings.t("SecretKey"), form)
                 text("publicKey", Strings.t("PublicKey"), form)
                 text("preSharedKey", Strings.t("PreSharedKey (optional)"), form)
@@ -7430,8 +7476,6 @@ class MainActivity : Activity() {
                 text("remoteDNS", Strings.t("remoteDNS (optional, comma-separated IPv4/IPv6)"), form,
                     helper = Strings.t("If empty, defaults to %s. IPv6 addresses are used only when IPv6 is enabled.")
                         .format("1.1.1.1,1.0.0.1,2606:4700:4700::1111,2606:4700:4700::1001"))
-                preset("dialMode", Strings.t("dialMode"), "dialMode",
-                    V2Configs.dialModePresetNames, V2Configs.dialModePresetValues, "EXACT", form)
             }
             if (isMasque) {
                 text("host", Strings.t("MASQUE host"), form)
@@ -7454,7 +7498,7 @@ class MainActivity : Activity() {
 
             // ---- CommonNetworkFields, only for the four types that carry one.
             if (hasNetwork) {
-                pick("network", Strings.t("Network"), V2Configs.networks(), form, onPicked = { picked ->
+                pick("network", Strings.t("Network"), V2Configs.networks(), form, rebuilds = true, onPicked = { picked ->
                     val headers = when (picked) {
                         "tcp" -> V2Configs.tcpHeaderOptions()
                         "kcp" -> V2Configs.kcpHeaderOptions()
@@ -7536,12 +7580,13 @@ class MainActivity : Activity() {
             }
 
             // ---- CommonTargetStrategyField, after the network block as in the reference.
-            pick("targetStrategy", Strings.t("targetStrategy"), V2Configs.targetStrategyOptions(), form)
+            // WireGuard's screen carries it before its protocol fields, above.
+            if (!isWg) pick("targetStrategy", Strings.t("targetStrategy"), V2Configs.targetStrategyOptions(), form)
 
             // ---- CommonStreamSecurityFields.
             if (hasNetwork || isMasque) {
                 if (isMasque) section(Strings.t("TLS"), form)
-                else pick("security", Strings.t("TLS"), V2Configs.streamSecurityOptions(), form)
+                else pick("security", Strings.t("TLS"), V2Configs.streamSecurityOptions(), form, rebuilds = true)
                 if (security.isNotBlank()) {
                     text("sni", Strings.t("SNI"), form)
                     if (hasNetwork || alpn == "h2") {
@@ -7550,7 +7595,12 @@ class MainActivity : Activity() {
                     if (security == "tls") {
                         if (!isMasque) switch("allowInsecure", Strings.t("allowInsecure"), form)
                         pick("alpn", Strings.t("ALPN"),
-                            if (isMasque) listOf("h2", "h3") else V2Configs.alpnOptions(), form, alsoText = true)
+                            if (isMasque) listOf("h2", "h3") else V2Configs.alpnOptions(), form,
+                            alsoText = true,
+                            // MASQUE shows its fingerprint and cipherSuites for h2
+                            // alone, and xhttp/xdrive show tcpUserTimeout unless
+                            // h3-only, so those picks rebuild; the rest do not.
+                            rebuilds = isMasque || (hasNetwork && (network == "xhttp" || network == "xdrive")))
                         if (!isMasque || alpn == "h2") {
                             preset("cipherSuites", Strings.t("Cipher Suites"), "cipherSuites",
                                 V2Configs.cipherSuitesPresetNames, V2Configs.cipherSuitesPresetValues, "NAMES", form)
@@ -7571,6 +7621,8 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            // 3.5.43: put the reader back where the pick left them.
+            if (keepY > 0) scroll.post { scroll.scrollTo(0, keepY) }
         }
         rebuild()
 

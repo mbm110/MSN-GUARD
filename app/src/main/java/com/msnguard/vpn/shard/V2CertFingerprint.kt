@@ -19,11 +19,23 @@ import javax.net.ssl.X509TrustManager
  * fetchQuicCertSha256. This build starts the core as an external process and
  * carries no QUIC client, so only the TLS half lives here — a plain TLS
  * handshake to server:port, the SHA-256 of the leaf certificate's DER as
- * lower-case hex, which is what the pinned core's `pcs` expects. The editor
- * refuses the QUIC half (Hysteria2, and MASQUE over h3) with its own message
- * instead of showing a button that cannot work.
+ * lower-case hex, which is what the pinned core's `pcs` expects. The QUIC half
+ * (Hysteria2, and MASQUE unless its alpn is h2 alone) is named by [usesQuic]:
+ * the editor tells the user in the screen and the log that this build cannot
+ * fetch it, rather than running a TCP handshake that cannot answer.
  */
 internal object V2CertFingerprint {
+
+    /**
+     * 3.5.43: the reference's CertificateFingerprintManager.useQuic — Hysteria2
+     * always, MASQUE when h2 is not in its alpn or h3 is.
+     */
+    fun usesQuic(type: ShardType, alpn: String?): Boolean {
+        if (type == ShardType.HYSTERIA2) return true
+        if (type != ShardType.MASQUE) return false
+        val parts = alpn.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        return "h2" !in parts || "h3" in parts
+    }
 
     fun fetchTls(server: String, port: Int, sni: String?, timeoutMs: Int = 5000): String? = try {
         val trustAll = object : X509TrustManager {

@@ -4177,6 +4177,12 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                         "network=${profile.network ?: "tcp"} · security=${profile.security ?: "none"} · " +
                         "dialMode=${profile.dialMode ?: "default"}"
                 )
+                // 3.5.43: the builder's notes — allowInsecure, alterId, quic
+                // security/key, browserDialer, packetEncoding — were never
+                // logged on this path. They are now, and the node carries them
+                // so startPinned records them too.
+                val v2Notes = com.msnguard.vpn.shard.ShardOutboundBuilder.notes(profile)
+                v2Notes.forEach { ConnectionLog.record("V2 note: $it") }
 
                 val address = Tun2SocksManager.selectPrivateAddress()
                 ConnectionLog.record("V2: creating TUN before xray starts")
@@ -4199,7 +4205,10 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 vpnModeActive.set(true)
 
                 sendStatus(STATUS_CONNECTING, Strings.t("Starting device routing…"), 30)
-                val node = profile.toShardNode().copy(label = profile.remarks.ifBlank { entry.label })
+                val node = profile.toShardNode().copy(
+                    label = profile.remarks.ifBlank { entry.label },
+                    unsupported = v2Notes,
+                )
                 if (!ShardManager.startPinned(
                         this,
                         node,

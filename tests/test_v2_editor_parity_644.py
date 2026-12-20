@@ -1,4 +1,4 @@
-"""3.5.42 (644): the exit country comes from the exit address, never from the
+"""3.5.43 (644): the exit country comes from the exit address, never from the
 trace endpoint's edge; and the editor's option lists are the reference's own.
 
 Static source contracts (no phone, no Kotlin compiler).
@@ -61,7 +61,7 @@ class ReferenceOptions(unittest.TestCase):
             V2)
 
     def test_grpc_xhttp_and_xdrive(self):
-        self.assertIn('fun grpcModeOptions(): List<String> = listOf("gun", "multi", "guna")', V2)
+        self.assertIn('fun grpcModeOptions(): List<String> = listOf("gun", "multi")', V2)
         self.assertIn(
             'fun xhttpModeOptions(): List<String> = listOf("auto", "packet-up", "stream-up", "stream-one")',
             V2)
@@ -69,17 +69,17 @@ class ReferenceOptions(unittest.TestCase):
             'fun xdriveServiceOptions(): List<String> = listOf("google-drive", "s3", "template", "local")',
             V2)
 
-    def test_security_and_alpn_lists_have_no_blank_first_item(self):
-        self.assertIn('fun streamSecurityOptions(): List<String> = listOf("tls", "reality")', V2)
-        self.assertIn('fun uTlsOptions(): List<String> = listOf("chrome", ', V2)
+    def test_security_and_alpn_lists_keep_the_blank_first_item(self):
+        self.assertIn('fun streamSecurityOptions(): List<String> = listOf("", "tls", "reality")', V2)
+        self.assertIn('fun uTlsOptions(): List<String> = listOf("", "chrome", ', V2)
         self.assertIn(
-            'fun alpnOptions(): List<String> = listOf("h3", "h2", "http/1.1", "h3,h2,http/1.1", "h3,h2", "h2,http/1.1")',
+            'fun alpnOptions(): List<String> = listOf("", "h3", "h2", "http/1.1", "h3,h2,http/1.1", "h3,h2", "h2,http/1.1")',
             V2)
         self.assertIn(
-            'fun curvePreferencesOptions(): List<String> = listOf("X25519MLKEM768", "X25519", "X25519MLKEM768,X25519")',
+            'fun curvePreferencesOptions(): List<String> = listOf("", "X25519MLKEM768", "X25519", "X25519MLKEM768,X25519")',
             V2)
         self.assertIn(
-            'fun flowOptions(): List<String> = listOf("xtls-rprx-vision", "xtls-rprx-vision-udp443")', V2)
+            'fun flowOptions(): List<String> = listOf("", "xtls-rprx-vision", "xtls-rprx-vision-udp443")', V2)
 
     def test_method_target_and_dialer_lists(self):
         self.assertIn(

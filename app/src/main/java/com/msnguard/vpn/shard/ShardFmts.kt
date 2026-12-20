@@ -208,6 +208,7 @@ internal object VmessFmt {
         if (srv.isEmpty() || j.optString("id").isBlank()) return null
         val net = ShardNetwork.fromString(j.optString("net").ifEmpty { "tcp" })
         val tlsFlag = j.optString("tls").trim().lowercase()
+        fun s(k: String): String? = j.optString(k).takeIf { it.isNotBlank() }
         ShardProfile.create(ShardType.VMESS).apply {
             remarks = j.optString("ps").ifEmpty { "none" }
             server = srv
@@ -218,13 +219,65 @@ internal object VmessFmt {
             network = net
             host = j.optString("host")
             path = j.optString("path").ifEmpty { "/" }
-            if (net == ShardNetwork.TCP && j.optString("type") == "http") headerType = "http"
-            if (net == ShardNetwork.GRPC && serviceName.isNullOrBlank())
-                serviceName = j.optString("path").takeIf { it.isNotBlank() }
-            security = if (tlsFlag == "tls") "tls" else ""
-            sni = j.optString("sni").takeIf { it.isNotBlank() }
-            fingerPrint = j.optString("fp").takeIf { it.isNotBlank() }
-            alpn = j.optString("alpn").takeIf { it.isNotBlank() }
+            // The classic JSON's type/host/path carry per-network values, read
+            // as the reference's VmessFmt.parse reads them.
+            when (net) {
+                ShardNetwork.KCP -> {
+                    headerType = s("type")
+                    seed = s("path")
+                }
+                ShardNetwork.GRPC -> {
+                    mode = s("type")
+                    serviceName = s("path")
+                    authority = s("host")
+                }
+                else -> headerType = s("type")
+            }
+            // 3.5.43: the keys this build writes beyond the classic JSON
+            // (V2Configs.vmessJson), so a saved config reopens whole.
+            if (mode == null) mode = s("mode")
+            xhttpMode = s("xhttpMode")
+            if (serviceName == null) serviceName = s("serviceName")
+            if (authority == null) authority = s("authority")
+            if (seed == null) seed = s("seed")
+            kcpMtu = s("mtu")?.toIntOrNull()
+            kcpTti = s("tti")?.toIntOrNull()
+            xhttpExtra = s("extra")
+            xdriveService = s("xdriveService")
+            xdriveSecrets = s("xdriveSecrets")
+            xdriveExtra = s("xdriveExtra")
+            browserDialerMode = s("browserDialer")
+            targetStrategy = s("targetStrategy")
+            quicSecurity = s("quicSecurity")
+            quicKey = s("key")
+            packetEncoding = s("packetEncoding")
+            security = when (tlsFlag) {
+                "tls" -> "tls"
+                "reality" -> "reality"
+                else -> ""
+            }
+            sni = s("sni")
+            fingerPrint = s("fp")
+            alpn = s("alpn")
+            cipherSuites = s("cs")
+            curvePreferences = s("cp")
+            enableSessionResumption = j.optString("esr") == "1"
+            insecure = when (j.optString("insecure")) {
+                "1" -> true
+                "0" -> false
+                else -> null
+            }
+            verifyPeerCertByName = s("vcn")
+            pinnedCA256 = s("pcs")
+            echConfigList = s("ech")
+            echOutbound = s("echOutbound")
+            finalMask = s("fm")
+            dialMode = s("dialMode")
+            tcpUserTimeout = ShardTcpUserTimeout.parse(j.optString("tut"))
+            publicKey = s("pbk")
+            shortId = s("sid")
+            spiderX = s("spx")
+            mldsa65Verify = s("pqv")
         }
     } catch (_: Exception) { null }
 }

@@ -14,7 +14,7 @@ Static source contracts (no phone, no Kotlin compiler):
  5. the service dispatches on the "V2-<TYPE>" marker from the config JSON,
     starts the pinned xray, the same front-end and the same HEV routing, and
     stops/fails/rotates with the SHARD paths;
- 6. 3.5.42: the editor is the reference's editor (patterniha/PattNG) field for
+ 6. 3.5.43: the editor is the reference's editor (patterniha/PattNG) field for
     field — floating labels, the type's own fields only, network/security
     conditions, one editable preset box with the arrow inside for finalMask,
     cipherSuites and dialMode, and V2Configs.fromEditor is what Save writes.
@@ -209,7 +209,7 @@ class ServicePath(unittest.TestCase):
 
 
 class Editor(unittest.TestCase):
-    """3.5.42: the editor is the reference's editor, field for field."""
+    """3.5.43: the editor is the reference's editor, field for field."""
 
     EDIT = block(MAIN, "private fun editV2Config(", "private fun importV2Links")
 
@@ -273,7 +273,7 @@ class Editor(unittest.TestCase):
             'text("method", Strings.t("encryption")',
             'pick("flow", Strings.t("flow")',
             'pick("network", Strings.t("Network")',
-            'pick("targetStrategy", Strings.t("targetStrategy")',
+            'if (!isWg) pick("targetStrategy", Strings.t("targetStrategy")',
             'pick("security", Strings.t("TLS")',
         ]
         pos = -1
@@ -391,7 +391,7 @@ class Editor(unittest.TestCase):
     def test_obfs_fields_follow_the_obfs_pick(self):
         for pin in (
             'pick("obfs", Strings.t("Obfs type"), V2Configs.obfsOptions(), form',
-            'picks["obfs"] = if (picked == "none") "" else picked',
+            'picks["obfs"] = picked',
             'if (picked == "none") texts["obfsPassword"] = ""',
             'if (picked != "gecko") {',
             'val obfs = picks["obfs"].orEmpty().ifBlank { "none" }',
@@ -403,7 +403,14 @@ class Editor(unittest.TestCase):
 
     def test_the_certificate_fingerprint_button(self):
         for pin in (
-            'createSettingsButton(Strings.t("Fetch certificate fingerprint"))',
+            'Strings.t("Fetch certificate fingerprint"),',
+            "backgroundOverride = primary,",
+            "textColorOverride = primaryContainer,",
+            "V2CertFingerprint.usesQuic(built.configType, built.alpn)",
+            'Strings.t("This build cannot fetch a QUIC certificate fingerprint")',
+            "V2 cert fetch:",
+            "LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)",
+
             "com.msnguard.vpn.shard.V2CertFingerprint.fetchTls(",
             'Strings.t("Certificate fingerprint fetched")',
             'Strings.t("Certificate fingerprint fetch failed")',
