@@ -169,7 +169,7 @@ class ShardParityTest {
     fun trojanOutboundIsFlatNotServers() {
         val p = TrojanFmt.parse(
             "trojan://secret@104.21.70.21:443?security=tls&type=ws&host=example.com&path=%2Ft&sni=example.com#t"
-        )
+        )!!
         val out = ShardOutboundBuilder.outbound(p, "out-1")
         val s = out.getJSONObject("settings")
         assertEquals("secret", s.getString("password"))
