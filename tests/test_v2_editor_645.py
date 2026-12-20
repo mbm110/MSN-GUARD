@@ -1,4 +1,4 @@
-"""3.5.43 (645): the V2 editor closed against the reference (patterniha/PattNG).
+"""3.5.44 (645): the V2 editor closed against the reference (patterniha/PattNG).
 
 Static source contracts (no phone, no Kotlin compiler):
 

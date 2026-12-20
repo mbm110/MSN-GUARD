@@ -14,7 +14,7 @@ Static source contracts (no phone, no Kotlin compiler):
  5. the service dispatches on the "V2-<TYPE>" marker from the config JSON,
     starts the pinned xray, the same front-end and the same HEV routing, and
     stops/fails/rotates with the SHARD paths;
- 6. 3.5.43: the editor is the reference's editor (patterniha/PattNG) field for
+ 6. 3.5.44: the editor is the reference's editor (patterniha/PattNG) field for
     field — floating labels, the type's own fields only, network/security
     conditions, one editable preset box with the arrow inside for finalMask,
     cipherSuites and dialMode, and V2Configs.fromEditor is what Save writes.
@@ -209,7 +209,7 @@ class ServicePath(unittest.TestCase):
 
 
 class Editor(unittest.TestCase):
-    """3.5.43: the editor is the reference's editor, field for field."""
+    """3.5.44: the editor is the reference's editor, field for field."""
 
     EDIT = block(MAIN, "private fun editV2Config(", "private fun importV2Links")
 

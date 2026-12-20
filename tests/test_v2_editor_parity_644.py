@@ -1,4 +1,4 @@
-"""3.5.43 (644): the exit country comes from the exit address, never from the
+"""3.5.44 (644): the exit country comes from the exit address, never from the
 trace endpoint's edge; and the editor's option lists are the reference's own.
 
 Static source contracts (no phone, no Kotlin compiler).

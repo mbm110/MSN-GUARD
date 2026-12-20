@@ -13,7 +13,9 @@ internal open class ShardFmtBase {
     }
 
     fun getItemFormQuery(config: ShardProfile, qp: Map<String, String>) {
-        config.network = qp["type"] ?: ShardNetwork.TCP
+        // 3.5.44: the link's type may be an alias (splithttp, raw); the profile
+        // stores the transport it means, so the builder and the editor see one name.
+        config.network = ShardNetwork.fromString(qp["type"] ?: ShardNetwork.TCP)
         config.headerType = qp["headerType"]
         config.host = qp["host"]
         config.path = qp["path"]

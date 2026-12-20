@@ -99,12 +99,14 @@ object ShardNetwork {
     fun fromString(t: String?): String = when (t?.lowercase(Locale.US)) {
         "ws" -> WS
         "httpupgrade" -> HTTP_UPGRADE
-        "xhttp" -> XHTTP
+        // 3.5.44: the aliases links in the wild carry — xray's old name for
+        // xhttp, and its new name for tcp — map to the transport they mean.
+        "xhttp", "splithttp" -> XHTTP
         "grpc" -> GRPC
         "h2", "http2" -> H2
         "hysteria" -> HYSTERIA
         "kcp", "mkcp" -> KCP
-        "tcp" -> TCP
+        "tcp", "raw" -> TCP
         else -> t?.lowercase(Locale.US) ?: TCP
     }
 }

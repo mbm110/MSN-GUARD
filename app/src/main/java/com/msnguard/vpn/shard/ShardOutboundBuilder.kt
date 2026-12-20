@@ -72,6 +72,15 @@ internal object ShardOutboundBuilder {
                     "UDP is carried by settings.multiplex (xudpMaxInnerConns=16), so the link's value is ignored"
             )
         }
+        if (p.configType == ShardType.SOCKS && p.username.isNullOrEmpty() && !p.password.isNullOrEmpty()) {
+            // The core sets server.User only when the username is non-empty
+            // (infra/conf/socks.go: if len(v.Username) > 0), so a password on its
+            // own cannot be sent. It stays in the link; say so instead of dropping it.
+            out.add(
+                "socks password without a username: the core sends credentials only with a user; " +
+                    "the password stays in the link but is not sent"
+            )
+        }
         if (p.configType == ShardType.HYSTERIA2) {
             val obfs = p.obfs?.trim()?.lowercase().orEmpty()
             when {
@@ -95,7 +104,90 @@ internal object ShardOutboundBuilder {
                 out.add("fm: replaces the finalmask built from obfs/mport (the reference does the same); the built masks are not sent")
             }
         }
+        // 3.5.44: the ECH outbound, and the two raw JSON fields the builder
+        // parses. A text the core cannot read is named here instead of being
+        // dropped in silence.
+        if (!p.echOutbound.isNullOrBlank()) {
+            if (!echApplies(p)) {
+                out.add(
+                    "echOutbound: kept but not used — it applies under TLS on VMess/VLESS/Shadowsocks/Trojan, " +
+                        "and on Hysteria2 and MASQUE only"
+                )
+            } else {
+                echProblem(p)?.let { out.add(it) }
+            }
+        }
+        if (!p.xhttpExtra.isNullOrBlank()) {
+            try {
+                JSONObject(p.xhttpExtra)
+            } catch (_: Exception) {
+                out.add("xhttp extra: not a JSON object; ignored, the transport runs without it")
+            }
+        }
+        if (!p.finalMask.isNullOrBlank()) {
+            try {
+                JSONObject(p.finalMask)
+            } catch (_: Exception) {
+                out.add("fm: not a JSON object; ignored, no finalmask is written")
+            }
+        }
         return out
+    }
+
+    // ---- ECH outbound (3.5.44) ----
+
+    const val ECH_INVALID_JSON =
+        "echOutbound: not a JSON object; the ECH config query would go direct, so the profile is refused"
+    const val ECH_NEEDS_CONFIG_LIST =
+        "echOutbound: needs echConfigList; the ECH config query would go direct, so the profile is refused"
+    const val ECH_INVALID_TAG =
+        "echOutbound: needs a tag of its own (not empty, not direct or block, not starting with proxy); " +
+            "the ECH config query would go direct, so the profile is refused"
+
+    /**
+     * The reference's EchOutbound.appliesTo: under TLS on VMess, VLESS,
+     * Shadowsocks and Trojan; on Hysteria2 (whose blank security is saved as
+     * TLS); and on MASQUE, which always runs over TLS. Elsewhere the text is
+     * kept in the link but neither checked nor used.
+     */
+    fun echApplies(p: ShardProfile): Boolean = when (p.configType) {
+        ShardType.VMESS, ShardType.VLESS, ShardType.SHADOWSOCKS, ShardType.TROJAN -> p.security == "tls"
+        ShardType.HYSTERIA2 -> p.security.isNullOrBlank() || p.security == "tls"
+        ShardType.MASQUE -> true
+        else -> false
+    }
+
+    private fun echProblem(p: ShardProfile): String? {
+        val text = p.echOutbound?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        val obj = try { JSONObject(text) } catch (_: Exception) { return ECH_INVALID_JSON }
+        if (p.echConfigList.isNullOrBlank()) return ECH_NEEDS_CONFIG_LIST
+        val tag = obj.opt("tag") as? String
+        if (tag.isNullOrBlank() || tag == "direct" || tag == "block" || tag.startsWith("proxy")) {
+            return ECH_INVALID_TAG
+        }
+        return null
+    }
+
+    /**
+     * 3.5.44: the profile's ECH outbound as the reference's EchOutbound builds
+     * it: a whole xray outbound in JSON, appended to the config's outbounds
+     * after every other one, with the proxy's tlsSettings.echSockopt.dialerProxy
+     * naming its tag. The pinned core reads `echSockopt` (its libxray.so carries
+     * the key), not the reference's transient `echOutbound` field — the text
+     * this builder used to put in tlsSettings was ignored, so the ECH config
+     * query went direct.
+     *
+     * Null when the profile carries none or it does not apply. Throws
+     * Unsupported when the text cannot be used, so the refusal names it in the
+     * screen and the log, as the reference fails the configuration.
+     */
+    fun echOutbound(p: ShardProfile): JSONObject? {
+        if (!echApplies(p)) return null
+        val text = p.echOutbound?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        echProblem(p)?.let { throw Unsupported(it) }
+        return JSONObject(text)
     }
 
     // ---- settings (flat) ----
@@ -369,7 +461,11 @@ internal object ShardOutboundBuilder {
             if (!p.mldsa65Verify.isNullOrBlank()) put("mldsa65Verify", p.mldsa65Verify)
         }
         if (sec == "tls") {
-            if (!p.echOutbound.isNullOrBlank()) tls.put("echOutbound", p.echOutbound)
+            // 3.5.44: the ECH outbound is a whole outbound, appended to the
+            // config's outbounds by ShardConfigs.tunnelConfig; tlsSettings only
+            // names its tag, through echSockopt.dialerProxy, as the pinned core
+            // reads it. The reference's `echOutbound` field is transient there.
+            echOutbound(p)?.let { tls.put("echSockopt", JSONObject().put("dialerProxy", it.getString("tag"))) }
             stream.put("tlsSettings", tls)
         } else {
             stream.put("realitySettings", tls)

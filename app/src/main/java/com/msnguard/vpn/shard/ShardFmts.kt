@@ -21,22 +21,27 @@ internal object VlessFmt : ShardFmtBase() {
 }
 
 internal object TrojanFmt : ShardFmtBase() {
-    fun parse(str: String): ShardProfile = ShardProfile.create(ShardType.TROJAN).apply {
+    // 3.5.44: nullable, like the other parsers, so a port outside 1..65535 is
+    // refused at import instead of reaching the outbound.
+    fun parse(str: String): ShardProfile? = try {
         val uri = URI(ShardUtils.fixIllegalUrl(str))
-        remarks = ShardUtils.decodeURIComponent(uri.fragment.orEmpty()).let { if (it.isEmpty()) "none" else it }
-        server = ShardUtils.idnHost(uri)
-        serverPort = uri.port.toString()
-        password = uri.userInfo
-        if (uri.rawQuery.isNullOrEmpty()) {
-            network = ShardNetwork.TCP
-            security = "tls"
-            insecure = false
-        } else {
-            val qp = getQueryParam(uri)
-            getItemFormQuery(this, qp)
-            security = qp["security"] ?: "tls"
+        if (ShardUtils.idnHost(uri).isEmpty() || uri.port !in 1..65535) return null
+        ShardProfile.create(ShardType.TROJAN).apply {
+            remarks = ShardUtils.decodeURIComponent(uri.fragment.orEmpty()).let { if (it.isEmpty()) "none" else it }
+            server = ShardUtils.idnHost(uri)
+            serverPort = uri.port.toString()
+            password = uri.userInfo
+            if (uri.rawQuery.isNullOrEmpty()) {
+                network = ShardNetwork.TCP
+                security = "tls"
+                insecure = false
+            } else {
+                val qp = getQueryParam(uri)
+                getItemFormQuery(this, qp)
+                security = qp["security"] ?: "tls"
+            }
         }
-    }
+    } catch (_: Exception) { null }
 }
 
 internal object ShadowsocksFmt : ShardFmtBase() {
@@ -44,7 +49,7 @@ internal object ShadowsocksFmt : ShardFmtBase() {
 
     private fun parseSip002(str: String): ShardProfile? = try {
         val uri = URI(ShardUtils.fixIllegalUrl(str))
-        if (ShardUtils.idnHost(uri).isEmpty() || uri.port <= 0 || uri.userInfo.isNullOrEmpty()) return null
+        if (ShardUtils.idnHost(uri).isEmpty() || uri.port !in 1..65535 || uri.userInfo.isNullOrEmpty()) return null
         val config = ShardProfile.create(ShardType.SHADOWSOCKS)
         config.remarks = ShardUtils.decodeURIComponent(uri.fragment.orEmpty()).let { if (it.isEmpty()) "none" else it }
         config.server = ShardUtils.idnHost(uri)
@@ -54,6 +59,11 @@ internal object ShadowsocksFmt : ShardFmtBase() {
         if (parts.size == 2) { config.method = parts[0]; config.password = parts[1] }
         if (!uri.rawQuery.isNullOrEmpty()) {
             val qp = getQueryParam(uri)
+            // 3.5.44: the link is this app's store, so the shared query
+            // (type, security, fm, dialMode, tut, targetStrategy…) is read back
+            // before the plugin's obfs=http shape is laid over it, as the
+            // reference lays its editor values over the same fields.
+            getItemFormQuery(config, qp)
             if (qp["plugin"]?.contains("obfs=http") == true) {
                 val pairs = HashMap<String, String>()
                 for (p in qp["plugin"]?.split(";") ?: emptyList()) {
@@ -87,7 +97,7 @@ internal object ShadowsocksFmt : ShardFmtBase() {
 internal object SocksFmt : ShardFmtBase() {
     fun parse(str: String): ShardProfile? = try {
         val uri = URI(ShardUtils.fixIllegalUrl(str))
-        if (ShardUtils.idnHost(uri).isEmpty() || uri.port <= 0) return null
+        if (ShardUtils.idnHost(uri).isEmpty() || uri.port !in 1..65535) return null
         val c = ShardProfile.create(ShardType.SOCKS)
         c.remarks = ShardUtils.decodeURIComponent(uri.fragment.orEmpty()).let { if (it.isEmpty()) "none" else it }
         c.server = ShardUtils.idnHost(uri)
@@ -95,8 +105,14 @@ internal object SocksFmt : ShardFmtBase() {
         if (!uri.userInfo.isNullOrEmpty()) {
             val parts = if (uri.userInfo.contains(":")) uri.userInfo.split(":", limit = 2)
                         else ShardUtils.decode(uri.userInfo).split(":", limit = 2)
+            // 3.5.44: ":password" (a password without a username, as toLink
+            // writes it) keeps the password instead of being dropped.
             if (parts.size == 2) { c.username = parts[0]; c.password = parts[1] }
         }
+        // 3.5.44: the reference's SocksFmt.parse reads no query because its
+        // profile lives in its store; here the link IS the store, so the shared
+        // query (dialMode, fm, tut, targetStrategy, the rest) must be read back.
+        if (!uri.rawQuery.isNullOrEmpty()) getItemFormQuery(c, getQueryParam(uri))
         c
     } catch (_: Exception) { null }
 }
@@ -160,7 +176,9 @@ internal object Hysteria2Fmt : ShardFmtBase() {
                 portHoppingInterval = qp["hop-interval"]?.trim()?.nullIfBlank()
                 bandwidthUp = (qp["up"] ?: qp["upmbps"])?.trim()?.nullIfBlank()
                 bandwidthDown = (qp["down"] ?: qp["downmbps"])?.trim()?.nullIfBlank()
-                pinnedCA256 = qp["pinSHA256"]
+                // 3.5.44: pinSHA256 is the reference's key; pcs (set by
+                // getItemFormQuery) stays accepted for links saved before it.
+                pinnedCA256 = qp["pinSHA256"]?.trim()?.nullIfBlank() ?: pinnedCA256
             }
         }
     } catch (_: Exception) { null }
@@ -309,6 +327,9 @@ internal object WireguardFmt : ShardFmtBase() {
             reserved = qp["reserved"] ?: "0,0,0"
             finalMask = (qp["fm"] ?: qp["finalmask"] ?: qp["finalMask"])?.takeIf { it.isNotBlank() }
             dialMode = qp["dialMode"]
+            // 3.5.44: the editor offers targetStrategy for WireGuard, so the
+            // link's value is read back instead of being dropped on import.
+            targetStrategy = qp["targetStrategy"]?.trim()?.takeIf { it.isNotBlank() }
         }
     } catch (_: Exception) { null }
 }

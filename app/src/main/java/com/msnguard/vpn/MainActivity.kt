@@ -7402,7 +7402,13 @@ class MainActivity : Activity() {
                 text("password", Strings.t("ID"), form)
                 pick("method", Strings.t("security"), V2Configs.vmessSecurityOptions(), form)
             }
-            if (isTrojan) text("password", Strings.t("ID"), form)
+            if (isTrojan) {
+                text("password", Strings.t("ID"), form)
+                // 3.5.44: the reference has no flow field on Trojan, but the
+                // prompt asks that Trojan's flow is kept like VLESS's; the
+                // field is here so it is visible and editable, not only kept.
+                pick("flow", Strings.t("flow"), V2Configs.flowOptions(), form)
+            }
             if (isSs) {
                 text("password", Strings.t("ID"), form)
                 pick("method", Strings.t("security"), V2Configs.ssMethodOptions(), form)
@@ -7647,11 +7653,23 @@ class MainActivity : Activity() {
                 fail("server", Strings.t("Enter a server name"))
                 return@createSettingsButton
             }
-            if (!isHy2 && (portText.toIntOrNull() ?: 0) <= 0) {
+            // 3.5.44: a port above 65535 is refused at save; an empty port stays
+            // allowed for Hysteria2 only (it defaults to 443).
+            val portNum = portText.toIntOrNull()
+            val portOk = if (portText.isEmpty()) isHy2 else portNum != null && portNum in 1..65535
+            if (!portOk) {
                 fail("serverPort", Strings.t("Enter a valid port"))
                 return@createSettingsButton
             }
             val out = V2Configs.fromEditor(draft, type, texts, picks, switches)
+            // 3.5.44: the core's own dialMode grammar (ShardDialMode), so a
+            // broken text is refused here with the core's reason instead of
+            // failing the connect.
+            com.msnguard.vpn.shard.ShardDialMode.problem(out.dialMode)?.let { why ->
+                ConnectionLog.record("V2 config not saved: $why")
+                fail("dialMode", why)
+                return@createSettingsButton
+            }
             if (out.password.isNullOrBlank() && (isVless || isVmess || isTrojan || isSs || isHy2)) {
                 fail("password", Strings.t("ID"))
                 return@createSettingsButton
@@ -7677,6 +7695,14 @@ class MainActivity : Activity() {
             }
             if (!jsonOk(out.xdriveExtra)) {
                 fail("xdriveExtra", Strings.t("xdrive Extra raw JSON, format: { XDriveObject } (s3, template, xmux…)"))
+                return@createSettingsButton
+            }
+            // 3.5.44: the reference validates the ECH outbound as JSON at save
+            // (EchOutbound.INVALID_JSON); the tag and echConfigList rules are
+            // the builder's, and a profile that breaks them is refused at
+            // connect with its reason in the screen and the log.
+            if (!jsonOk(out.echOutbound)) {
+                fail("echOutbound", Strings.t("echOutbound raw JSON, format: { OutboundObject }"))
                 return@createSettingsButton
             }
             if (isMasque && !out.headers.isNullOrBlank()) {

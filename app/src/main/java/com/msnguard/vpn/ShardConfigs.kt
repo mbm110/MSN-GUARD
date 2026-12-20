@@ -652,6 +652,22 @@ object ShardConfigs {
                     )
                 })
         }
+        // 3.5.44: the profile's ECH outbound goes after every other outbound,
+        // as the reference's EchOutbound.serialize appends it; the proxy's
+        // tlsSettings.echSockopt.dialerProxy names its tag. A tag another
+        // outbound already has is a conflict, not a redirect of the ECH query.
+        com.msnguard.vpn.shard.ShardOutboundBuilder.echOutbound(node.toShardProfile())?.let { ech ->
+            val tag = ech.optString("tag")
+            for (i in 0 until outbounds.length()) {
+                if (outbounds.optJSONObject(i)?.optString("tag") == tag) {
+                    throw com.msnguard.vpn.shard.ShardOutboundBuilder.Unsupported(
+                        "echOutbound: tag \"$tag\" is already used by another outbound; " +
+                            "the ECH config query would go direct, so the config is refused"
+                    )
+                }
+            }
+            outbounds.put(ech)
+        }
         return JSONObject().apply {
             put("policy", policy())
             put(

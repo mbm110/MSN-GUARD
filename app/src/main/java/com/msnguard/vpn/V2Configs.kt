@@ -365,6 +365,9 @@ object V2Configs {
             p.remoteDNS?.let { wadd("dns", it.replace(" ", "")) }
             wadd("fm", p.finalMask)
             wadd("dialMode", p.dialMode)
+            // 3.5.44: the editor offers targetStrategy for WireGuard too; the
+            // link is the store, so it is written like every other parameter.
+            wadd("targetStrategy", p.targetStrategy)
             val query = if (wq.isEmpty()) "" else "?" + wq.joinToString("&")
             return "wireguard://" + ShardUtils.encodeURIComponent(p.password.orEmpty()) + "@" + hostPort + query + "#" + label
         }
@@ -380,10 +383,12 @@ object V2Configs {
         }
         val user = when (p.configType) {
             ShardType.SHADOWSOCKS -> ShardUtils.encode(SHADOWSOCKS_SEP(p))
-            // The reference's SocksFmt.toUri: base64 of "user:password", or ":" when
-            // no user is set, without padding. SocksFmt.parse reads it back.
+            // The reference's SocksFmt.toUri: base64 of "user:password", or ":"
+            // when nothing is set, without padding. SocksFmt.parse reads it back.
+            // 3.5.44: a password with no user keeps its ":password" form, so
+            // saving no longer drops it.
             ShardType.SOCKS -> ShardUtils.encode(
-                if (!p.username.isNullOrEmpty()) p.username + ":" + p.password.orEmpty() else ":",
+                p.username.orEmpty() + ":" + p.password.orEmpty(),
                 true,
             )
             else -> ShardUtils.encodeURIComponent(p.password.orEmpty())
@@ -422,7 +427,9 @@ object V2Configs {
         add("ech", p.echConfigList)
         add("echOutbound", p.echOutbound)
         add("vcn", p.verifyPeerCertByName)
-        add("pcs", p.pinnedCA256)
+        // 3.5.44: the reference's Hysteria2Fmt spells the pin `pinSHA256`; the
+        // other schemes keep `pcs`. Hysteria2Fmt.parse still accepts pcs.
+        add(if (p.configType == ShardType.HYSTERIA2) "pinSHA256" else "pcs", p.pinnedCA256)
         // MASQUE spells the peer key `publickey` (MasqueFmt.parse); the rest use pbk.
         add(if (p.configType == ShardType.MASQUE) "publickey" else "pbk", p.publicKey)
         add("sid", p.shortId)
@@ -699,7 +706,7 @@ object V2Configs {
         // Only these four carry a transport the Network dropdown picks.
         val hasNetwork = isVless || isVmess || type == ShardType.TROJAN || isSs
         val network = if (hasNetwork) {
-            picks["network"] ?: draft.network ?: ShardNetwork.TCP
+            ShardNetwork.fromString(picks["network"] ?: draft.network ?: ShardNetwork.TCP)
         } else {
             draft.network ?: if (isHy2) ShardNetwork.HYSTERIA else ShardNetwork.TCP
         }
@@ -722,7 +729,9 @@ object V2Configs {
                 isVless -> nb("method")
                 else -> null
             },
-            flow = if (isVless) picks["flow"]?.ifBlank { null } else null,
+            // 3.5.44: Trojan's flow is kept like VLESS's — it was dropped on
+            // every edit/save, though the builder writes it for TROJAN too.
+            flow = if (isVless || type == ShardType.TROJAN) picks["flow"]?.ifBlank { null } else null,
             username = if (isSocks) nb("username") else null,
             network = network,
             headerType = if (hasNetwork) picks["headerType"]?.ifBlank { null } else null,
