@@ -360,9 +360,11 @@ class Editor(unittest.TestCase):
             self.assertNotIn('text("%s"' % key, self.EDIT)
             self.assertNotIn('pick("%s"' % key, self.EDIT)
         # fromEditor keeps them from the draft and the builder logs them.
-        self.assertIn("quicSecurity = if (hasNetwork) draft.quicSecurity else null", V2)
-        self.assertIn("packetEncoding = if (hasNetwork) draft.packetEncoding else null", V2)
-        self.assertIn("alterId = if (isVmess) draft.alterId else null", V2)
+        # 3.5.45: kept for EVERY type, not only hasNetwork/VMess — the link is
+        # the store and the editor has no control for these to write.
+        self.assertIn("quicSecurity = draft.quicSecurity,", V2)
+        self.assertIn("packetEncoding = draft.packetEncoding,", V2)
+        self.assertIn("alterId = draft.alterId,", V2)
 
     def test_type_comes_from_the_link_not_a_picker(self):
         self.assertIn("val type = draft.configType", self.EDIT)

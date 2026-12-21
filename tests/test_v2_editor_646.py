@@ -104,7 +104,7 @@ class Hysteria2PinAndWireguardStrategy(unittest.TestCase):
 
 class TrojanFlow(unittest.TestCase):
     def test_from_editor_keeps_trojan_flow(self):
-        has(self, V2, 'flow = if (isVless || type == ShardType.TROJAN) picks["flow"]?.ifBlank { null } else null,')
+        has(self, V2, 'flow = if (isVless || type == ShardType.TROJAN) picks["flow"]?.ifBlank { null } else draft.flow,')
 
     def test_editor_shows_flow_for_trojan(self):
         trojan = block(MAIN, "if (isTrojan) {", "if (isSs) {")

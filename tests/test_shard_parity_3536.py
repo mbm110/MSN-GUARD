@@ -268,8 +268,8 @@ class Hysteria(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version_is_3_5_38(self):
-        self.assertIn("versionCode = 646", GRADLE)
-        self.assertIn('versionName = "3.5.44"', GRADLE)
+        self.assertIn("versionCode = 647", GRADLE)
+        self.assertIn('versionName = "3.5.45"', GRADLE)
 
     def test_unit_tests_for_the_shard_exist(self):
         self.assertTrue((ROOT / "app/src/test/java/com/msnguard/vpn/ShardParityTest.kt").exists())

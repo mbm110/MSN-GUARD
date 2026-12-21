@@ -479,15 +479,32 @@ object ShardConfigs {
         val rules = JSONArray()
         val ports = IntArray(nodes.size) { -1 }
         val buildErrors = HashMap<Int, String>()
+        // 3.5.45: every tag this batch already owns — the inbounds and the
+        // outbound tags of every position, not only the ones written so far —
+        // so an ECH helper outbound cannot take a tag a later node needs.
+        val usedTags = HashSet<String>()
+        usedTags.add("blackhole")
+        for (i in nodes.indices) {
+            usedTags.add("in-$i")
+            usedTags.add("out-$i")
+        }
         nodes.forEachIndexed { index, node ->
             val tag = "out-$index"
-            val outboundJson = try {
-                outbound(context, node, tag, mux = false)
+            // 3.5.45: the ECH helper outbound is built here as well, in the same
+            // try as the node's own outbound: the proxy names it through
+            // tlsSettings.echSockopt.dialerProxy, and a config that names a tag
+            // it does not carry is refused by the core — so the delay test of a
+            // config with echConfigList/echOutbound used to break the whole
+            // batch instead of measuring the node.
+            val built = try {
+                outbound(context, node, tag, mux = false) to
+                    com.msnguard.vpn.shard.ShardOutboundBuilder.echOutbound(node.toShardProfile())
             } catch (e: Exception) {
                 buildErrors[index] = e.message ?: e.javaClass.simpleName
                 null
             }
-            if (outboundJson == null) return@forEachIndexed
+            if (built == null) return@forEachIndexed
+            val outboundJson = built.first
             ports[index] = basePort + index
             inbounds.put(
                 JSONObject().apply {
@@ -510,6 +527,10 @@ object ShardConfigs {
             // connection would add setup for no benefit, and the number being
             // measured must be the node's own latency.
             outbounds.put(outboundJson)
+            // 3.5.45: the helper the proxy names, appended after the proxy as
+            // the reference appends it; a tag another config in this batch
+            // already owns is renumbered and the proxy follows it.
+            built.second?.let { ech -> appendEchOutbound(outbounds, outboundJson, ech, usedTags) }
             rules.put(
                 JSONObject().apply {
                     put("type", "field")
@@ -532,6 +553,49 @@ object ShardConfigs {
             put("routing", JSONObject().put("rules", rules))
         }.toString()
         return ProbeBatch(config, ports, buildErrors)
+    }
+
+    /**
+     * 3.5.45: appends one ECH helper outbound to [outbounds] after every other
+     * outbound — the order the reference's EchOutbound.serialize uses — and
+     * keeps the proxy's tlsSettings.echSockopt.dialerProxy pointing at its tag.
+     *
+     * [used] is null for the single tunnel: a tag another outbound already has
+     * is refused there, as the reference refuses it. For the probe batch [used]
+     * holds every tag the batch owns; two configs may legitimately carry the
+     * same helper tag, so a taken tag is renumbered and the proxy's dialerProxy
+     * is pointed at the new one instead of losing the node's test.
+     */
+    private fun appendEchOutbound(
+        outbounds: JSONArray,
+        proxy: JSONObject,
+        ech: JSONObject,
+        used: MutableSet<String>?,
+    ) {
+        val original = ech.optString("tag")
+        if (used == null) {
+            for (i in 0 until outbounds.length()) {
+                if (outbounds.optJSONObject(i)?.optString("tag") == original) {
+                    throw com.msnguard.vpn.shard.ShardOutboundBuilder.Unsupported(
+                        "echOutbound: tag \"$original\" is already used by another outbound; " +
+                            "the ECH config query would go direct, so the config is refused"
+                    )
+                }
+            }
+            outbounds.put(ech)
+            return
+        }
+        var tag = original
+        if (used.contains(tag)) {
+            var n = 1
+            while (used.contains("$original-$n")) n++
+            tag = "$original-$n"
+            ech.put("tag", tag)
+            proxy.optJSONObject("streamSettings")?.optJSONObject("tlsSettings")
+                ?.optJSONObject("echSockopt")?.put("dialerProxy", tag)
+        }
+        used.add(tag)
+        outbounds.put(ech)
     }
 
     /**
@@ -657,16 +721,7 @@ object ShardConfigs {
         // tlsSettings.echSockopt.dialerProxy names its tag. A tag another
         // outbound already has is a conflict, not a redirect of the ECH query.
         com.msnguard.vpn.shard.ShardOutboundBuilder.echOutbound(node.toShardProfile())?.let { ech ->
-            val tag = ech.optString("tag")
-            for (i in 0 until outbounds.length()) {
-                if (outbounds.optJSONObject(i)?.optString("tag") == tag) {
-                    throw com.msnguard.vpn.shard.ShardOutboundBuilder.Unsupported(
-                        "echOutbound: tag \"$tag\" is already used by another outbound; " +
-                            "the ECH config query would go direct, so the config is refused"
-                    )
-                }
-            }
-            outbounds.put(ech)
+            appendEchOutbound(outbounds, proxy, ech, null)
         }
         return JSONObject().apply {
             put("policy", policy())

@@ -232,7 +232,7 @@ class ObfsAndRebuild(unittest.TestCase):
         has(self, MAIN, 'picks["obfs"] = picked')
         self.assertNotIn('picks["obfs"] = if (picked == "none") "" else picked', MAIN)
         # fromEditor still stores no obfs for "none".
-        has(self, V2, 'obfs = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else null,')
+        has(self, V2, 'obfs = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else draft.obfs,')
 
     def test_only_a_structural_pick_rebuilds(self):
         pick = block(MAIN, "fun pick(", "fun switch(")

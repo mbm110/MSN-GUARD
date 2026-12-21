@@ -670,6 +670,99 @@ object V2Configs {
     /** The reference's default targetStrategy: AsIs, which its outbound leaves out. */
     const val TARGET_STRATEGY_AS_IS = "AsIs"
 
+    /** What the editor opens with: the three maps [fromEditor] reads. */
+    data class EditorState(
+        val texts: LinkedHashMap<String, String>,
+        val picks: LinkedHashMap<String, String>,
+        val switches: LinkedHashMap<String, Boolean>,
+    )
+
+    /**
+     * 3.5.45: the editor's starting state for a stored profile — every text
+     * box, dropdown and switch seeded from the profile the link parsed to, so
+     * a Save without touching a control keeps the stored value. The screen and
+     * the round-trip test call this one function, so the test runs the same
+     * seeding the editor runs (no android.* here, it is a JVM unit test).
+     */
+    fun editorState(draft: ShardProfile): EditorState {
+        val type = draft.configType
+        val isMasque = type == ShardType.MASQUE
+        val texts = LinkedHashMap<String, String>()
+        val picks = LinkedHashMap<String, String>()
+        val switches = LinkedHashMap<String, Boolean>()
+        fun seed(key: String, value: String?) { texts[key] = value.orEmpty() }
+        seed("remarks", draft.remarks)
+        seed("server", draft.server)
+        seed("serverPort", draft.serverPort)
+        seed("password", draft.password)
+        seed("method", draft.method)
+        seed("username", draft.username)
+        seed("host", draft.host)
+        seed("path", draft.path)
+        seed("headers", draft.headers)
+        seed("seed", draft.seed)
+        seed("kcpMtu", draft.kcpMtu?.toString())
+        seed("kcpTti", draft.kcpTti?.toString())
+        seed("serviceName", draft.serviceName)
+        seed("authority", draft.authority)
+        seed("xhttpExtra", draft.xhttpExtra)
+        seed("xdriveSecrets", draft.xdriveSecrets)
+        seed("xdriveExtra", draft.xdriveExtra)
+        seed("finalMask", draft.finalMask)
+        seed("dialMode", draft.dialMode)
+        seed("tcpUserTimeout", draft.tcpUserTimeout?.toString())
+        seed("sni", draft.sni)
+        seed("alpn", draft.alpn)
+        seed("fingerPrint", draft.fingerPrint)
+        seed("cipherSuites", draft.cipherSuites)
+        seed("curvePreferences", draft.curvePreferences)
+        seed("echConfigList", draft.echConfigList)
+        seed("echOutbound", draft.echOutbound)
+        seed("verifyPeerCertByName", draft.verifyPeerCertByName)
+        seed("pinnedCA256", draft.pinnedCA256)
+        seed("publicKey", draft.publicKey)
+        seed("shortId", draft.shortId)
+        seed("spiderX", draft.spiderX)
+        seed("mldsa65Verify", draft.mldsa65Verify)
+        seed("preSharedKey", draft.preSharedKey)
+        seed("reserved", draft.reserved)
+        seed("localAddress", draft.localAddress)
+        seed("remoteDNS", draft.remoteDNS)
+        seed("mtu", draft.mtu)
+        seed("obfsPassword", draft.obfsPassword)
+        seed("minPacketSize", draft.minPacketSize)
+        seed("maxPacketSize", draft.maxPacketSize)
+        seed("portHopping", draft.portHopping)
+        seed("portHoppingInterval", draft.portHoppingInterval)
+        seed("bandwidthDown", draft.bandwidthDown)
+        seed("bandwidthUp", draft.bandwidthUp)
+
+        picks["network"] = draft.network ?: "tcp"
+        picks["method"] = draft.method.orEmpty()
+        picks["flow"] = draft.flow.orEmpty()
+        picks["obfs"] = when {
+            draft.obfs.equals("none", ignoreCase = true) -> "none"
+            draft.obfs.equals("gecko", ignoreCase = true) -> "gecko"
+            !draft.minPacketSize.isNullOrBlank() || !draft.maxPacketSize.isNullOrBlank() -> "gecko"
+            draft.obfs.equals("salamander", ignoreCase = true) || !draft.obfsPassword.isNullOrBlank() -> "salamander"
+            else -> "none"
+        }
+        picks["security"] = if (isMasque) "tls" else draft.security.orEmpty()
+        picks["alpn"] = draft.alpn.orEmpty()
+        picks["fingerPrint"] = draft.fingerPrint.orEmpty()
+        picks["curvePreferences"] = draft.curvePreferences.orEmpty()
+        picks["headerType"] = draft.headerType.orEmpty()
+        picks["mode"] = draft.mode.orEmpty()
+        picks["xhttpMode"] = draft.xhttpMode.orEmpty()
+        picks["xdriveService"] = draft.xdriveService?.ifBlank { "google-drive" } ?: "google-drive"
+        picks["targetStrategy"] = draft.targetStrategy?.ifBlank { TARGET_STRATEGY_AS_IS }
+            ?: TARGET_STRATEGY_AS_IS
+        picks["browserDialer"] = draft.browserDialerMode?.ifBlank { "Disable" } ?: "Disable"
+        switches["allowInsecure"] = draft.insecure == true
+        switches["enableSessionResumption"] = draft.enableSessionResumption == true
+        return EditorState(texts, picks, switches)
+    }
+
     /** Where a tcpUserTimeout box is shown: the reference's TcpUserTimeoutRule. */
     fun tcpUserTimeoutApplies(type: ShardType, network: String?, security: String?, alpn: String?): Boolean =
         ShardTcpUserTimeout.applies(type, network, security, alpn)
@@ -707,6 +800,11 @@ object V2Configs {
         val hasNetwork = isVless || isVmess || type == ShardType.TROJAN || isSs
         val network = if (hasNetwork) {
             ShardNetwork.fromString(picks["network"] ?: draft.network ?: ShardNetwork.TCP)
+        } else if (isWg) {
+            // 3.5.45: WireGuard's editor has no network pick and its link carries
+            // no type, so there is nothing here to write: the draft's value is
+            // kept as parsed instead of inventing tcp for the save.
+            draft.network
         } else {
             draft.network ?: if (isHy2) ShardNetwork.HYSTERIA else ShardNetwork.TCP
         }
@@ -718,6 +816,15 @@ object V2Configs {
         }
         val reality = security == "reality"
         val server = t("server")
+        // 3.5.45: a field this type's editor has no control for is not this
+        // save's to clear. The link is the store, so every value the imported
+        // link brought is carried over from the draft verbatim — the
+        // reference's own rule (a hidden field keeps its value, unused). Only
+        // a control that exists for the type writes its map's value; before
+        // this, fields the type's editor never shows (Hysteria2's alpn, fp,
+        // cs, cp, esr, vcn, host, path; a Hysteria2/SOCKS/VMess link's flow;
+        // mode/xhttpMode/xdrive* outside their network; reality fields under
+        // another security) were silently dropped on every save.
         val built = draft.copy(
             configType = type,
             remarks = t("remarks").ifBlank { server },
@@ -727,77 +834,79 @@ object V2Configs {
             method = when {
                 isVmess || isSs -> picks["method"]?.ifBlank { null }
                 isVless -> nb("method")
-                else -> null
+                else -> draft.method
             },
             // 3.5.44: Trojan's flow is kept like VLESS's — it was dropped on
             // every edit/save, though the builder writes it for TROJAN too.
-            flow = if (isVless || type == ShardType.TROJAN) picks["flow"]?.ifBlank { null } else null,
-            username = if (isSocks) nb("username") else null,
+            flow = if (isVless || type == ShardType.TROJAN) picks["flow"]?.ifBlank { null } else draft.flow,
+            username = if (isSocks) nb("username") else draft.username,
             network = network,
-            headerType = if (hasNetwork) picks["headerType"]?.ifBlank { null } else null,
-            host = if (hasNetwork || isMasque) nb("host") else null,
-            path = if (hasNetwork || isMasque) nb("path") else null,
-            headers = if (isMasque) nb("headers") else null,
-            seed = if (hasNetwork) nb("seed") else null,
-            kcpMtu = if (hasNetwork) t("kcpMtu").toIntOrNull() else null,
-            kcpTti = if (hasNetwork) t("kcpTti").toIntOrNull() else null,
-            mode = if (hasNetwork && network == "grpc") picks["mode"]?.ifBlank { null } else null,
-            serviceName = if (hasNetwork) nb("serviceName") else null,
-            authority = if (hasNetwork) nb("authority") else null,
-            xhttpMode = if (hasNetwork && network == "xhttp") picks["xhttpMode"]?.ifBlank { null } else null,
-            xhttpExtra = if (hasNetwork) nb("xhttpExtra") else null,
+            headerType = if (hasNetwork) picks["headerType"]?.ifBlank { null } else draft.headerType,
+            host = if (hasNetwork || isMasque) nb("host") else draft.host,
+            path = if (hasNetwork || isMasque) nb("path") else draft.path,
+            headers = if (isMasque) nb("headers") else draft.headers,
+            seed = if (hasNetwork) nb("seed") else draft.seed,
+            kcpMtu = if (hasNetwork) t("kcpMtu").toIntOrNull() else draft.kcpMtu,
+            kcpTti = if (hasNetwork) t("kcpTti").toIntOrNull() else draft.kcpTti,
+            mode = if (hasNetwork && network == "grpc") picks["mode"]?.ifBlank { null } else draft.mode,
+            serviceName = if (hasNetwork) nb("serviceName") else draft.serviceName,
+            authority = if (hasNetwork) nb("authority") else draft.authority,
+            xhttpMode = if (hasNetwork && network == "xhttp") picks["xhttpMode"]?.ifBlank { null } else draft.xhttpMode,
+            xhttpExtra = if (hasNetwork) nb("xhttpExtra") else draft.xhttpExtra,
             xdriveService = if (isXdrive) {
                 picks["xdriveService"]?.ifBlank { null } ?: draft.xdriveService?.ifBlank { null } ?: "google-drive"
-            } else null,
-            xdriveSecrets = if (isXdrive) nb("xdriveSecrets") else null,
-            xdriveExtra = if (isXdrive) nb("xdriveExtra") else null,
+            } else draft.xdriveService,
+            xdriveSecrets = if (isXdrive) nb("xdriveSecrets") else draft.xdriveSecrets,
+            xdriveExtra = if (isXdrive) nb("xdriveExtra") else draft.xdriveExtra,
             finalMask = nb("finalMask"),
             dialMode = nb("dialMode"),
             tcpUserTimeout = ShardTcpUserTimeout.parse(t("tcpUserTimeout")),
             targetStrategy = picks["targetStrategy"]?.trim()
                 ?.takeIf { it.isNotEmpty() && it != TARGET_STRATEGY_AS_IS },
             security = security,
-            sni = if (hasNetwork || isMasque || isHy2) nb("sni") else null,
-            insecure = switches["allowInsecure"] ?: false,
-            fingerPrint = if (hasNetwork || isMasque) nb("fingerPrint") else null,
-            alpn = if (hasNetwork || isMasque) nb("alpn") else null,
-            cipherSuites = if (hasNetwork || isMasque) nb("cipherSuites") else null,
-            curvePreferences = if (hasNetwork || isMasque) nb("curvePreferences") else null,
-            enableSessionResumption = if (hasNetwork || isMasque) switches["enableSessionResumption"] ?: false else null,
-            echConfigList = if (hasNetwork || isMasque || isHy2) nb("echConfigList") else null,
-            echOutbound = if (hasNetwork || isMasque || isHy2) nb("echOutbound") else null,
-            verifyPeerCertByName = if (hasNetwork || isMasque) nb("verifyPeerCertByName") else null,
-            pinnedCA256 = if (hasNetwork || isMasque || isHy2) nb("pinnedCA256") else null,
+            sni = if (hasNetwork || isMasque || isHy2) nb("sni") else draft.sni,
+            insecure = if (hasNetwork || isMasque || isHy2) switches["allowInsecure"] ?: false else draft.insecure,
+            fingerPrint = if (hasNetwork || isMasque) nb("fingerPrint") else draft.fingerPrint,
+            alpn = if (hasNetwork || isMasque) nb("alpn") else draft.alpn,
+            cipherSuites = if (hasNetwork || isMasque) nb("cipherSuites") else draft.cipherSuites,
+            curvePreferences = if (hasNetwork || isMasque) nb("curvePreferences") else draft.curvePreferences,
+            enableSessionResumption = if (hasNetwork || isMasque) switches["enableSessionResumption"] ?: false else draft.enableSessionResumption,
+            echConfigList = if (hasNetwork || isMasque || isHy2) nb("echConfigList") else draft.echConfigList,
+            echOutbound = if (hasNetwork || isMasque || isHy2) nb("echOutbound") else draft.echOutbound,
+            verifyPeerCertByName = if (hasNetwork || isMasque) nb("verifyPeerCertByName") else draft.verifyPeerCertByName,
+            pinnedCA256 = if (hasNetwork || isMasque || isHy2) nb("pinnedCA256") else draft.pinnedCA256,
             publicKey = when {
                 isWg || isMasque -> nb("publicKey")
                 reality -> nb("publicKey")
-                else -> null
+                else -> draft.publicKey
             },
-            shortId = if (reality) nb("shortId") else null,
-            spiderX = if (reality) nb("spiderX") else null,
-            mldsa65Verify = if (reality) nb("mldsa65Verify") else null,
-            preSharedKey = if (isWg) nb("preSharedKey") else null,
-            reserved = if (isWg) nb("reserved") else null,
-            localAddress = if (isWg || isMasque) nb("localAddress") else null,
-            remoteDNS = if (isWg || isMasque) nb("remoteDNS") else null,
-            mtu = if (isWg) t("mtu").ifBlank { "1420" } else null,
+            shortId = if (reality) nb("shortId") else draft.shortId,
+            spiderX = if (reality) nb("spiderX") else draft.spiderX,
+            mldsa65Verify = if (reality) nb("mldsa65Verify") else draft.mldsa65Verify,
+            preSharedKey = if (isWg) nb("preSharedKey") else draft.preSharedKey,
+            reserved = if (isWg) nb("reserved") else draft.reserved,
+            localAddress = if (isWg || isMasque) nb("localAddress") else draft.localAddress,
+            remoteDNS = if (isWg || isMasque) nb("remoteDNS") else draft.remoteDNS,
+            mtu = if (isWg) t("mtu").ifBlank { "1420" } else draft.mtu,
             // 3.5.43: "none" is a pick, not a mask: the field shows it after a
             // pick and the profile stores no obfs for it.
-            obfs = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else null,
-            obfsPassword = if (isHy2) nb("obfsPassword") else null,
-            minPacketSize = if (isHy2) nb("minPacketSize") else null,
-            maxPacketSize = if (isHy2) nb("maxPacketSize") else null,
-            portHopping = if (isHy2) nb("portHopping") else null,
-            portHoppingInterval = if (isHy2) nb("portHoppingInterval") else null,
-            bandwidthDown = if (isHy2) nb("bandwidthDown") else null,
-            bandwidthUp = if (isHy2) nb("bandwidthUp") else null,
+            obfs = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else draft.obfs,
+            obfsPassword = if (isHy2) nb("obfsPassword") else draft.obfsPassword,
+            minPacketSize = if (isHy2) nb("minPacketSize") else draft.minPacketSize,
+            maxPacketSize = if (isHy2) nb("maxPacketSize") else draft.maxPacketSize,
+            portHopping = if (isHy2) nb("portHopping") else draft.portHopping,
+            portHoppingInterval = if (isHy2) nb("portHoppingInterval") else draft.portHoppingInterval,
+            bandwidthDown = if (isHy2) nb("bandwidthDown") else draft.bandwidthDown,
+            bandwidthUp = if (isHy2) nb("bandwidthUp") else draft.bandwidthUp,
             browserDialerMode = if (hasNetwork && (network == "ws" || network == "xhttp")) {
                 picks["browserDialer"]?.ifBlank { null }
-            } else null,
-            alterId = if (isVmess) draft.alterId else null,
-            quicSecurity = if (hasNetwork) draft.quicSecurity else null,
-            quicKey = if (hasNetwork) draft.quicKey else null,
-            packetEncoding = if (hasNetwork) draft.packetEncoding else null,
+            } else draft.browserDialerMode,
+            // alterId and the QUIC fields have no control on any screen: kept
+            // as imported rather than cleared by every save.
+            alterId = draft.alterId,
+            quicSecurity = draft.quicSecurity,
+            quicKey = draft.quicKey,
+            packetEncoding = draft.packetEncoding,
         )
         // Hysteria2 keeps TLS (the reference's validateProtocolConfig sets it);
         // MASQUE is TLS with allowInsecure off and alpn h3 unless h2/h3 is set.

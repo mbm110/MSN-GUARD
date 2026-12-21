@@ -7056,79 +7056,12 @@ class MainActivity : Activity() {
         // ---- The form's whole state: what was typed, picked and switched.
         // V2Configs.fromEditor turns the three maps into the profile on Save;
         // the condition of every field is read from them on every rebuild.
-        val texts = LinkedHashMap<String, String>()
-        val picks = LinkedHashMap<String, String>()
-        val switches = LinkedHashMap<String, Boolean>()
-        fun seed(key: String, value: String?) { texts[key] = value.orEmpty() }
-        seed("remarks", draft.remarks)
-        seed("server", draft.server)
-        seed("serverPort", draft.serverPort)
-        seed("password", draft.password)
-        seed("method", draft.method)
-        seed("username", draft.username)
-        seed("host", draft.host)
-        seed("path", draft.path)
-        seed("headers", draft.headers)
-        seed("seed", draft.seed)
-        seed("kcpMtu", draft.kcpMtu?.toString())
-        seed("kcpTti", draft.kcpTti?.toString())
-        seed("serviceName", draft.serviceName)
-        seed("authority", draft.authority)
-        seed("xhttpExtra", draft.xhttpExtra)
-        seed("xdriveSecrets", draft.xdriveSecrets)
-        seed("xdriveExtra", draft.xdriveExtra)
-        seed("finalMask", draft.finalMask)
-        seed("dialMode", draft.dialMode)
-        seed("tcpUserTimeout", draft.tcpUserTimeout?.toString())
-        seed("sni", draft.sni)
-        seed("alpn", draft.alpn)
-        seed("fingerPrint", draft.fingerPrint)
-        seed("cipherSuites", draft.cipherSuites)
-        seed("curvePreferences", draft.curvePreferences)
-        seed("echConfigList", draft.echConfigList)
-        seed("echOutbound", draft.echOutbound)
-        seed("verifyPeerCertByName", draft.verifyPeerCertByName)
-        seed("pinnedCA256", draft.pinnedCA256)
-        seed("publicKey", draft.publicKey)
-        seed("shortId", draft.shortId)
-        seed("spiderX", draft.spiderX)
-        seed("mldsa65Verify", draft.mldsa65Verify)
-        seed("preSharedKey", draft.preSharedKey)
-        seed("reserved", draft.reserved)
-        seed("localAddress", draft.localAddress)
-        seed("remoteDNS", draft.remoteDNS)
-        seed("mtu", draft.mtu)
-        seed("obfsPassword", draft.obfsPassword)
-        seed("minPacketSize", draft.minPacketSize)
-        seed("maxPacketSize", draft.maxPacketSize)
-        seed("portHopping", draft.portHopping)
-        seed("portHoppingInterval", draft.portHoppingInterval)
-        seed("bandwidthDown", draft.bandwidthDown)
-        seed("bandwidthUp", draft.bandwidthUp)
-
-        picks["network"] = draft.network ?: "tcp"
-        picks["method"] = draft.method.orEmpty()
-        picks["flow"] = draft.flow.orEmpty()
-        picks["obfs"] = when {
-            draft.obfs.equals("none", ignoreCase = true) -> "none"
-            draft.obfs.equals("gecko", ignoreCase = true) -> "gecko"
-            !draft.minPacketSize.isNullOrBlank() || !draft.maxPacketSize.isNullOrBlank() -> "gecko"
-            draft.obfs.equals("salamander", ignoreCase = true) || !draft.obfsPassword.isNullOrBlank() -> "salamander"
-            else -> "none"
-        }
-        picks["security"] = if (isMasque) "tls" else draft.security.orEmpty()
-        picks["alpn"] = draft.alpn.orEmpty()
-        picks["fingerPrint"] = draft.fingerPrint.orEmpty()
-        picks["curvePreferences"] = draft.curvePreferences.orEmpty()
-        picks["headerType"] = draft.headerType.orEmpty()
-        picks["mode"] = draft.mode.orEmpty()
-        picks["xhttpMode"] = draft.xhttpMode.orEmpty()
-        picks["xdriveService"] = draft.xdriveService?.ifBlank { "google-drive" } ?: "google-drive"
-        picks["targetStrategy"] = draft.targetStrategy?.ifBlank { V2Configs.TARGET_STRATEGY_AS_IS }
-            ?: V2Configs.TARGET_STRATEGY_AS_IS
-        picks["browserDialer"] = draft.browserDialerMode?.ifBlank { "Disable" } ?: "Disable"
-        switches["allowInsecure"] = draft.insecure == true
-        switches["enableSessionResumption"] = draft.enableSessionResumption == true
+        // 3.5.45: seeded by V2Configs.editorState — the one function the
+        // round-trip unit test calls too, so the test runs this seeding.
+        val state = V2Configs.editorState(draft)
+        val texts = state.texts
+        val picks = state.picks
+        val switches = state.switches
 
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val boxes = HashMap<String, com.google.android.material.textfield.TextInputLayout>()
