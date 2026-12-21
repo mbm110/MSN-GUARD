@@ -1,0 +1,305 @@
+"""3.5.46 (648): the review's open items closed — core check before the batch,
+the link's own keys read per parser, no invented obfs kind, one `mode` key for
+two networks, host/path per network in the editor, a cleared box stays cleared,
+extra link keys named in the log, and the round-trip test tightened."""
+
+import os
+import re
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def read(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+        return f.read()
+
+
+GRADLE = read("app", "build.gradle.kts")
+V2 = read("app", "src", "main", "java", "com", "msnguard", "vpn", "V2Configs.kt")
+CONFIGS = read("app", "src", "main", "java", "com", "msnguard", "vpn", "ShardConfigs.kt")
+TESTER = read("app", "src", "main", "java", "com", "msnguard", "vpn", "ShardRealDelayTester.kt")
+CORE_CHECK = read("app", "src", "main", "java", "com", "msnguard", "vpn", "ShardCoreCheck.kt")
+BASE = read("app", "src", "main", "java", "com", "msnguard", "vpn", "shard", "ShardFmtBase.kt")
+FMTS = read("app", "src", "main", "java", "com", "msnguard", "vpn", "shard", "ShardFmts.kt")
+BUILDER = read("app", "src", "main", "java", "com", "msnguard", "vpn", "shard", "ShardOutboundBuilder.kt")
+MAIN = read("app", "src", "main", "java", "com", "msnguard", "vpn", "MainActivity.kt")
+JVM = read("app", "src", "test", "java", "com", "msnguard", "vpn", "V2RoundTripTest.kt")
+
+
+class Version(unittest.TestCase):
+    def test_version_is_648_and_3_5_46(self):
+        self.assertIn("versionCode = 648", GRADLE)
+        self.assertIn('versionName = "3.5.46"', GRADLE)
+
+
+class HelperIsCheckedByTheCore(unittest.TestCase):
+    """item 1 — the ECH helper is tested by the core before it joins the batch."""
+
+    def test_probe_batch_takes_a_helper_check_and_runs_it(self):
+        batch = CONFIGS[CONFIGS.index("fun probeBatch("):]
+        batch = batch[:batch.index("ProbeBatch(")]
+        self.assertIn("helperCheck: ((JSONObject) -> String?)? = null,", batch)
+        self.assertIn("val why = helperCheck?.invoke(ech)", batch)
+        self.assertIn('buildErrors[index] = "echOutbound: $why"', batch)
+        # the body was built and the helper exists only when the node has one
+        self.assertIn("built.second?.let { ech ->", batch)
+
+    def test_the_tester_passes_the_cores_own_verdict(self):
+        self.assertIn("ShardCoreCheck.outboundProblem(context, ech)", TESTER)
+        fn = CONFIGS[CONFIGS.index("fun probeBatch("):]
+        fn = fn[:fn.index("ProbeBatch(")]
+        # the helper check runs before the node enters the batch
+        self.assertLess(fn.index("helperCheck?.invoke"), fn.index("outbounds.put(outboundJson)"))
+
+    def test_core_check_runs_the_core_with_test_config(self):
+        self.assertIn("libxray.so", CORE_CHECK)
+        self.assertIn("run", CORE_CHECK)
+        self.assertIn("-test", CORE_CHECK)
+        self.assertIn("fun outboundProblem(", CORE_CHECK)
+
+    def test_helper_check_defaults_to_null_so_jvm_tests_keep_their_shape(self):
+        self.assertIn("helperCheck: ((JSONObject) -> String?)? = null,", CONFIGS)
+
+
+class QueryKeys(unittest.TestCase):
+    """item 7 — every query key a parser reads is in its own queryKeys."""
+
+    base_keys = set(re.findall(r'"([^"]+)"', re.search(
+        r"val BASE_QUERY_KEYS: Set<String> = setOf\((.*?)\n        \)", BASE, re.S).group(1)))
+
+    def _objects(self):
+        parts = re.split(r"\n(?:internal |)object (\w+)", FMTS)
+        out = {}
+        for i in range(1, len(parts), 2):
+            out[parts[i]] = parts[i + 1]
+        return out
+
+    def allowed_of(self, body):
+        allowed = set(self.base_keys)
+        for m in re.finditer(
+                r'queryKeys: Set<String> get\(\) = (?:BASE_QUERY_KEYS \+ setOf\((.*?)\)|BASE_QUERY_KEYS \+ "([^"]+)"|BASE_QUERY_KEYS)\n',
+                body, re.S):
+            allowed |= set(re.findall(r'"([^"]+)"', m.group(1) or ""))
+            if m.group(2):
+                allowed.add(m.group(2))
+        return allowed
+
+    def test_every_parser_declares_its_query_keys(self):
+        for name, body in self._objects().items():
+            if "getQueryParam" in body or "qp[" in body:
+                self.assertRegex(body, r"override val queryKeys", f"{name} reads query keys")
+                self.assertGreaterEqual(len(self.allowed_of(body)), len(self.base_keys), name)
+
+    def test_no_parser_reads_a_key_it_does_not_declare(self):
+        base_read = set(re.findall(r'qp\["([^"]+)"\]', BASE))
+        # insecure travels through an array of spellings in the base
+        self.assertIn('val allowKeys = arrayOf("insecure", "allowInsecure", "allow_insecure")', BASE)
+        self.assertTrue(set(re.findall(r'"([^"]+)"', re.search(r'val allowKeys = arrayOf\((.*)\)', BASE).group(1)))
+                        <= self.base_keys)
+        for name, body in self._objects().items():
+            if name == "VmessFmt":
+                continue
+            read = set(re.findall(r'qp\["([^"]+)"\]', body)) | base_read
+            unread = sorted(read - self.allowed_of(body))
+            self.assertEqual([], unread, f"{name} reads keys it does not declare: {unread}")
+
+    def test_vmess_json_keys_are_declared(self):
+        self.assertIn("val JSON_KEYS: Set<String>", FMTS)
+        body = self._objects()["VmessFmt"]
+        declared = set(re.findall(r'"([^"]+)"', re.search(
+            r"val JSON_KEYS: Set<String> = setOf\((.*?)\n\s*\)", body, re.S).group(1)))
+        # the key the test puts in a VMess JSON as an unknown one is not declared
+        self.assertNotIn("unknownKey", declared)
+        for a_key in ("v", "ps", "add", "port", "id", "aid", "net", "type", "host", "path", "tls", "sni"):
+            self.assertIn(a_key, declared, a_key)
+        # every JSON key the parser reads is declared
+        read = set(re.findall(r'json\.optString\("([^"]+)"|s\("([^"]+)"\)|s\("([^"]+)"\)', body))
+        read = {x for tup in read for x in tup if x}
+        self.assertEqual([], sorted(read - declared), f"vmess reads undeclared: {sorted(read - declared)}")
+
+    def test_unkept_keys_names_what_the_parser_never_reads(self):
+        self.assertIn("fun unkeptKeys(link: String): List<String>", V2)
+        self.assertIn("names.filter { it.isNotEmpty() && it !in VmessFmt.JSON_KEYS }", V2)
+        self.assertIn("return qp.keys.filter { it.isNotEmpty() && it !in parser.queryKeys }", V2)
+        # the import logs them instead of losing them without a word
+        imp = V2[V2.index("fun importText("):]
+        self.assertIn("val extra = unkeptKeys(line)", imp)
+        self.assertIn('"V2 import: ${typeName(profile.configType)} link carries key(s) no parser reads: "', imp)
+        self.assertIn("ConnectionLog.record(", imp)
+
+
+class ObfsNoInference(unittest.TestCase):
+    """item 3 — the obfs kind is only what the link carried."""
+
+    def test_editor_state_does_not_guess_the_obfs_kind(self):
+        state = V2[V2.index("fun editorState("):]
+        state = state[:state.index("fun tcpUserTimeoutApplies(")] if "fun tcpUserTimeoutApplies(" in state else state
+        self.assertNotIn('picks["obfs"] = when', state)
+        self.assertIn('picks["obfs"] = draft.obfs?.trim()?.takeIf { it.isNotEmpty() } ?: "none"', state)
+
+    def test_jvm_test_pins_the_three_cases(self):
+        self.assertIn("fun obfsKindIsOnlyWhatTheLinkCarried", JVM)
+        self.assertIn('assertEquals("a save must not invent an obfs kind", null, reopened.obfs)', JVM)
+        self.assertIn('assertEquals("a save must not invent gecko", null, assertRoundTrip(sizes).obfs)', JVM)
+
+
+class ModeIsOneKey(unittest.TestCase):
+    """item 4 — `mode` is read for the network the link names."""
+
+    def test_parser_reads_mode_for_its_own_network(self):
+        self.assertIn(
+            'config.mode = if (config.network == ShardNetwork.XHTTP) qp["grpcMode"] else qp["mode"]', BASE)
+        self.assertIn(
+            'config.xhttpMode = if (config.network == ShardNetwork.XHTTP) qp["mode"] else qp["xhttpMode"]', BASE)
+        self.assertIn('"grpcMode"', BASE)
+        self.assertIn('add("grpcMode", p.mode)', V2)
+
+    def test_to_link_writes_both_modes(self):
+        self.assertIn('add("mode", if (netKind == ShardNetwork.XHTTP) p.xhttpMode else p.mode)', V2)
+        self.assertIn('if (netKind == ShardNetwork.XHTTP) add("grpcMode", p.mode) else add("xhttpMode", p.xhttpMode)', V2)
+
+    def test_jvm_test_switches_the_network_and_keeps_both(self):
+        self.assertIn("fun xhttpAndGrpcModesDoNotOverwriteEachOther", JVM)
+        self.assertIn('assertEquals("packet-up", grpc.xhttpMode)', JVM)
+        self.assertIn('assertEquals("multi", grpc.mode)', JVM)
+
+
+class HostPathPerNetwork(unittest.TestCase):
+    """item 5 — the host/path boxes belong to the network that shows them."""
+
+    def test_memory_class_and_its_use_in_the_editor(self):
+        self.assertIn("class NetworkFieldMemory(initialNetwork: String?, host: String?, path: String?)", V2)
+        self.assertIn("fun switch(from: String?, to: String?, host: String, path: String): Pair<String, String>", V2)
+        self.assertIn('val netFields = V2Configs.NetworkFieldMemory(picks["network"], texts["host"], texts["path"])', MAIN)
+        self.assertIn("netFields.switch(", MAIN)
+        self.assertIn("shownNetwork = V2Configs.NetworkFieldMemory.networkKey(picked)", MAIN)
+
+    def test_from_editor_writes_host_path_only_for_the_network_that_shows_them(self):
+        self.assertIn('val showsHost = network != ShardNetwork.GRPC && network != "xdrive"', V2)
+        self.assertIn("val showsPath = network != ShardNetwork.KCP && network != ShardNetwork.GRPC", V2)
+        self.assertIn('host = if ((hasNetwork && showsHost) || isMasque) nb("host") else draft.host,', V2)
+        self.assertIn('path = if ((hasNetwork && showsPath) || isMasque) nb("path") else draft.path,', V2)
+
+    @staticmethod
+    def _objects():
+        parts = re.split(r"\n(?:internal |)object (\w+)", FMTS)
+        return {parts[i]: parts[i + 1] for i in range(1, len(parts), 2)}
+
+    def test_vmess_json_keeps_each_networks_host_path(self):
+        body = self._objects()["VmessFmt"]
+        kcp = body[body.index("ShardNetwork.KCP -> {"):]
+        kcp = kcp[:kcp.index("}")]
+        self.assertIn('seed = s("path")', kcp)
+        self.assertIn('host = s("host")', kcp)
+        self.assertNotIn('path = s("path")', kcp)
+        grpc = body[body.index("ShardNetwork.GRPC -> {"):]
+        grpc = grpc[:grpc.index("}")]
+        self.assertIn('serviceName = s("path")', grpc)
+        self.assertIn('authority = s("host")', grpc)
+        self.assertNotIn('path = s("path")', grpc)
+        self.assertNotIn('host = s("host")', grpc)
+
+    def test_jvm_tests_cover_the_memory_and_the_vmess_json(self):
+        self.assertIn("fun hostAndPathAreRememberedPerNetwork", JVM)
+        self.assertIn("fun switchingTheNetworkAndBackKeepsHostAndPathOnSave", JVM)
+        self.assertIn("fun vmessJsonKeepsEachNetworksHostAndPathApart", JVM)
+
+
+class ClearedBoxStaysCleared(unittest.TestCase):
+    """item 6 — a cleared box must not get its default back on save."""
+
+    def test_from_editor_stores_what_the_box_holds(self):
+        body = V2[V2.index("fun fromEditor("):]
+        body = body[:body.index("\n    }\n")]
+        self.assertIn('remarks = t("remarks"),', body)
+        self.assertIn('serverPort = t("serverPort"),', body)
+        self.assertIn('mtu = if (isWg) nb("mtu") else draft.mtu,', body)
+        self.assertNotIn('ifBlank { "443" }', body)
+        self.assertNotIn('ifBlank { "1420" }', body)
+        self.assertNotIn('ifBlank { server }', body)
+
+    def test_the_label_is_the_remarks_verbatim(self):
+        self.assertIn("val label = ShardUtils.encodeURIComponent(p.remarks.orEmpty())", V2)
+        self.assertNotIn("p.remarks.ifBlank { p.server.orEmpty() }", V2)
+
+    def test_the_editor_no_longer_refuses_clear_remarks(self):
+        edit = MAIN[MAIN.index("private fun editV2Config("):]
+        edit = edit[:edit.index("\n    private fun ")]
+        self.assertNotIn('fail("remarks"', edit)
+        self.assertNotIn('if (remarks.isBlank())', edit)
+
+    def test_the_references_own_defaults_are_kept(self):
+        # because the reference forces these itself
+        self.assertIn('isHy2 && built.security.isNullOrBlank() -> built.copy(security = "tls")', V2)
+        self.assertIn('isMasque -> built.copy(', V2)
+        self.assertIn('security = "tls",', V2)
+        self.assertIn('picks["xdriveService"]?.ifBlank { null } ?: draft.xdriveService?.ifBlank { null } ?: "google-drive"', V2)
+        self.assertIn('mtu = qp["mtu"]?.takeIf { it.isNotBlank() } ?: "1420"', FMTS)
+
+    def test_jvm_test_clears_all_three_boxes(self):
+        self.assertIn("fun aClearedBoxStaysClearedThroughSave", JVM)
+        self.assertIn('state.texts["remarks"] = ""', JVM)
+        self.assertIn('hyState.texts["serverPort"] = ""', JVM)
+        self.assertIn('wgState.texts["mtu"] = ""', JVM)
+        self.assertIn('assertEquals("1420", profileOf(V2Configs.toLink(wgSaved)).mtu)', JVM)
+
+
+class RoundTripIsTightened(unittest.TestCase):
+    """item 8 — the first save is compared with the imported profile."""
+
+    def test_first_save_is_compared_with_the_imported_profile(self):
+        start = JVM.index("private fun assertRoundTrip(link: String): ShardProfile {")
+        fn = JVM[start:JVM.index("\n    }", start)]
+        self.assertIn('assertEquals("the first save must keep the imported profile", V2Configs.key(draft), V2Configs.key(saved))', fn)
+        self.assertIn("val saved = save(draft, V2Configs.editorState(draft))", fn)
+        self.assertLess(fn.index("V2Configs.key(draft), V2Configs.key(saved)"), fn.index("val reopened"))
+
+
+class TypeTestsForTheUncoveredType(unittest.TestCase):
+    """item 9 — MASQUE has neither a round trip nor an outbound test."""
+
+    def test_masque_round_trip_and_outbound(self):
+        self.assertIn("fun masqueRoundTripsAndBuildsItsOutbound", JVM)
+        self.assertIn("private fun masqueLink()", JVM)
+        self.assertIn('assertEquals("masque", out.getString("protocol"))', JVM)
+        self.assertIn('assertEquals("h3", reopened.alpn)', JVM)
+        self.assertIn('assertEquals("cHVibGlja2V5", reopened.publicKey)', JVM)
+        self.assertIn('assertEquals(false, reopened.insecure)', JVM)
+
+    def test_every_protocol_type_has_an_outbound_test(self):
+        self.assertIn("fun everyProtocolTypeBuildsAnOutbound", JVM)
+        self.assertIn('"masque"', JVM)
+
+    def test_masque_parser_reads_its_own_keys(self):
+        parts = re.split(r"\n(?:internal |)object (\w+)", FMTS)
+        body = next(parts[i + 1] for i in range(1, len(parts), 2) if parts[i] == "MasqueFmt")
+        for key in ('address', 'dns', 'headers', 'publickey'):
+            self.assertIn(f'{key}', body)
+        self.assertIn('network = "masque"', body)
+
+
+class ReleaseScope(unittest.TestCase):
+    """item 11 — the release carries only the 3.5.46 work."""
+
+    def test_the_round_trip_test_keeps_the_647_tests(self):
+        for name in (
+            "fun vlessTlsKeepsEveryFeatureThroughSaveReopenAndOutbound",
+            "fun trojanFlowSurvivesAndReachesTheOutbound",
+            "fun hysteria2PinAndHiddenFieldsSurviveSave",
+            "fun vmessXhttpRoundTripsWithEchAndMask",
+        ):
+            self.assertIn(name, JVM)
+
+    def test_no_stale_647_pin_survives_elsewhere(self):
+        for f in os.listdir(os.path.join(ROOT, "tests")):
+            if not f.startswith("test_") or not f.endswith(".py") or f == "test_v2_gaps_648.py":
+                continue
+            with open(os.path.join(ROOT, "tests", f), encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertNotIn("versionCode = 647", text, f)
+            self.assertNotIn('versionName = "3.5.45"', text, f)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -468,7 +468,18 @@ object ShardConfigs {
         val buildErrors: Map<Int, String>,
     )
 
-    fun probeBatch(context: Context, nodes: List<ShardNode>, basePort: Int): ProbeBatch {
+    fun probeBatch(
+        context: Context,
+        nodes: List<ShardNode>,
+        basePort: Int,
+        /**
+         * 3.5.46: the core's own verdict over an ECH helper body — null when it
+         * loads, else the core's words. ShardRealDelayTester passes
+         * [ShardCoreCheck.outboundProblem]; a null here keeps the shape check
+         * only (JVM tests have no core binary to run).
+         */
+        helperCheck: ((JSONObject) -> String?)? = null,
+    ): ProbeBatch {
         val inbounds = JSONArray()
         val outbounds = JSONArray().put(
             JSONObject().apply {
@@ -505,6 +516,18 @@ object ShardConfigs {
             }
             if (built == null) return@forEachIndexed
             val outboundJson = built.first
+            // 3.5.46: a helper body the core itself refuses (unknown protocol,
+            // settings it cannot build) would make the core refuse the WHOLE
+            // batch config, taking every healthy node with it. Ask the core
+            // before the node enters the batch: the broken one leaves alone
+            // with the core's own reason in its buildErrors entry.
+            built.second?.let { ech ->
+                val why = helperCheck?.invoke(ech)
+                if (why != null) {
+                    buildErrors[index] = "echOutbound: $why"
+                    return@forEachIndexed
+                }
+            }
             ports[index] = basePort + index
             inbounds.put(
                 JSONObject().apply {

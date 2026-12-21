@@ -9,10 +9,12 @@ import com.msnguard.vpn.shard.ShardType
 import com.msnguard.vpn.shard.ShardUtils
 import com.msnguard.vpn.shard.SocksFmt
 import com.msnguard.vpn.shard.Hysteria2Fmt
+import com.msnguard.vpn.shard.MasqueFmt
 import com.msnguard.vpn.shard.ShadowsocksFmt
 import com.msnguard.vpn.shard.TrojanFmt
 import com.msnguard.vpn.shard.VlessFmt
 import com.msnguard.vpn.shard.VmessFmt
+import com.msnguard.vpn.shard.WireguardFmt
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -134,6 +136,45 @@ object V2Configs {
 
     fun keyOfLink(link: String): String? = parseLine(link)?.let(::key)
 
+    /**
+     * 3.5.46: keys a link carries that its own parser never reads. The link is
+     * the store, so such a key is gone on the first save; [importText] names
+     * each one in the log instead of losing it without a word. A VMess link's
+     * keys are its JSON's top level (VmessFmt.JSON_KEYS); every other scheme's
+     * are its query keys (ShardFmtBase.queryKeys, per parser).
+     */
+    fun unkeptKeys(link: String): List<String> {
+        val trimmed = link.trim()
+        val type = schemeOf(trimmed) ?: return emptyList()
+        if (type == ShardType.VMESS) {
+            val json = try {
+                JSONObject(ShardUtils.decode(trimmed.removePrefix("vmess://").substringBefore('#')))
+            } catch (_: Exception) {
+                null
+            } ?: return emptyList()
+            val names = ArrayList<String>()
+            val keys = json.keys()
+            while (keys.hasNext()) names += keys.next()
+            return names.filter { it.isNotEmpty() && it !in VmessFmt.JSON_KEYS }
+        }
+        val parser = when (type) {
+            ShardType.VLESS -> VlessFmt
+            ShardType.TROJAN -> TrojanFmt
+            ShardType.SHADOWSOCKS -> ShadowsocksFmt
+            ShardType.SOCKS -> SocksFmt
+            ShardType.HYSTERIA2 -> Hysteria2Fmt
+            ShardType.WIREGUARD -> WireguardFmt
+            ShardType.MASQUE -> MasqueFmt
+            else -> return emptyList()
+        }
+        val qp = try {
+            parser.getQueryParam(URI(ShardUtils.fixIllegalUrl(trimmed)))
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        return qp.keys.filter { it.isNotEmpty() && it !in parser.queryKeys }
+    }
+
     // ---- storage ----
 
     fun all(context: Context): List<V2ConfigEntry> {
@@ -184,6 +225,15 @@ object V2Configs {
         for (line in linkLines) {
             val profile = parseLine(line) ?: run { failed++; null }
             if (profile == null) continue
+            // 3.5.46: a key the scheme's parser never reads is named here — the
+            // link is the store, so the first save would drop it without a word.
+            val extra = unkeptKeys(line)
+            if (extra.isNotEmpty()) {
+                ConnectionLog.record(
+                    "V2 import: ${typeName(profile.configType)} link carries key(s) no parser reads: " +
+                        extra.joinToString(),
+                )
+            }
             val k = key(profile)
             if (!existing.add(k)) { duplicates++; continue }
             val entry = V2ConfigEntry(
@@ -349,7 +399,10 @@ object V2Configs {
     /** The link a saved config is shared as and reopened from. Everything the
      *  profile carries is written, so an edit never loses a parameter. */
     fun toLink(p: ShardProfile): String {
-        val label = ShardUtils.encodeURIComponent(p.remarks.ifBlank { p.server.orEmpty() })
+        // 3.5.46: the label is the profile's remarks verbatim, as the
+        // reference's FmtBase.toUri writes it; the old fallback to the server
+        // name put a value back into a remarks box the user had cleared.
+        val label = ShardUtils.encodeURIComponent(p.remarks.orEmpty())
         val hostPort = (if ((p.server ?: "").contains(":")) "[" + p.server + "]" else p.server.orEmpty()) + ":" + (p.serverPort ?: "")
         if (p.configType == ShardType.VMESS) return vmessJson(p)
         // wireguard:// — the reference's own toUri: publickey, reserved, address,
@@ -410,7 +463,14 @@ object V2Configs {
         add("seed", p.seed)
         add("mtu", p.kcpMtu?.toString())
         add("tti", p.kcpTti?.toString())
-        add("mode", p.xhttpMode ?: p.mode)
+        // 3.5.46: `mode` is the active network's own mode (gRPC's multiMode, or
+        // XHTTP's mode), as the reference writes it; the OTHER network's value
+        // travels under its own key, so a save keeps both and switching the
+        // network never loses the previous one (getItemFormQuery reads them back
+        // the same way).
+        val netKind = ShardNetwork.fromString(p.network)
+        add("mode", if (netKind == ShardNetwork.XHTTP) p.xhttpMode else p.mode)
+        if (netKind == ShardNetwork.XHTTP) add("grpcMode", p.mode) else add("xhttpMode", p.xhttpMode)
         add("serviceName", p.serviceName)
         add("authority", p.authority)
         add("extra", p.xhttpExtra)
@@ -678,6 +738,44 @@ object V2Configs {
     )
 
     /**
+     * 3.5.46: the host and path boxes are one pair shared by every network, but
+     * the profile's host and path are the ACTIVE network's own (ws/h2/xhttp host
+     * and path, gRPC authority+serviceName, KCP host+seed, xdrive's remote
+     * folder). Without this, ws -> h2 -> ws showed the h2 host in the ws box and
+     * the next save wrote it into ws. Each network keeps the pair it showed,
+     * seeded with the draft's network so the first switch knows what the link
+     * brought. Lives with the open editor; the link still stores one host/path.
+     */
+    class NetworkFieldMemory(initialNetwork: String?, host: String?, path: String?) {
+        private val hosts = HashMap<String, String>()
+        private val paths = HashMap<String, String>()
+
+        init {
+            val start = networkKey(initialNetwork)
+            hosts[start] = host.orEmpty()
+            paths[start] = path.orEmpty()
+        }
+
+        fun hostOf(network: String?): String = hosts[networkKey(network)].orEmpty()
+
+        fun pathOf(network: String?): String = paths[networkKey(network)].orEmpty()
+
+        /** Leaving [from] for [to]: store what the boxes hold under [from], hand back [to]'s own pair. */
+        fun switch(from: String?, to: String?, host: String, path: String): Pair<String, String> {
+            val was = networkKey(from)
+            hosts[was] = host
+            paths[was] = path
+            return hostOf(to) to pathOf(to)
+        }
+
+        companion object {
+            /** The aliases links carry (splithttp, raw) land on the transport they mean. */
+            fun networkKey(network: String?): String =
+                ShardNetwork.fromString(network?.trim()?.takeIf { it.isNotEmpty() })
+        }
+    }
+
+    /**
      * 3.5.45: the editor's starting state for a stored profile — every text
      * box, dropdown and switch seeded from the profile the link parsed to, so
      * a Save without touching a control keeps the stored value. The screen and
@@ -740,13 +838,11 @@ object V2Configs {
         picks["network"] = draft.network ?: "tcp"
         picks["method"] = draft.method.orEmpty()
         picks["flow"] = draft.flow.orEmpty()
-        picks["obfs"] = when {
-            draft.obfs.equals("none", ignoreCase = true) -> "none"
-            draft.obfs.equals("gecko", ignoreCase = true) -> "gecko"
-            !draft.minPacketSize.isNullOrBlank() || !draft.maxPacketSize.isNullOrBlank() -> "gecko"
-            draft.obfs.equals("salamander", ignoreCase = true) || !draft.obfsPassword.isNullOrBlank() -> "salamander"
-            else -> "none"
-        }
+        // 3.5.46: the obfs kind is only what the link carried. "gecko" guessed
+        // from a packet size or "salamander" from a password wrote a kind the
+        // draft never had on a save that touched nothing (toLink then put the
+        // guessed name back into the link). No inference: blank reads as none.
+        picks["obfs"] = draft.obfs?.trim()?.takeIf { it.isNotEmpty() } ?: "none"
         picks["security"] = if (isMasque) "tls" else draft.security.orEmpty()
         picks["alpn"] = draft.alpn.orEmpty()
         picks["fingerPrint"] = draft.fingerPrint.orEmpty()
@@ -754,10 +850,17 @@ object V2Configs {
         picks["headerType"] = draft.headerType.orEmpty()
         picks["mode"] = draft.mode.orEmpty()
         picks["xhttpMode"] = draft.xhttpMode.orEmpty()
-        picks["xdriveService"] = draft.xdriveService?.ifBlank { "google-drive" } ?: "google-drive"
+        // 3.5.46: as the reference's fromProfileItem seeds it (`?: ""`); the
+        // google-drive default is the reference's toProfileItem writing it for
+        // an xdrive profile whose own value is blank, which fromEditor does.
+        picks["xdriveService"] = draft.xdriveService.orEmpty()
         picks["targetStrategy"] = draft.targetStrategy?.ifBlank { TARGET_STRATEGY_AS_IS }
             ?: TARGET_STRATEGY_AS_IS
-        picks["browserDialer"] = draft.browserDialerMode?.ifBlank { "Disable" } ?: "Disable"
+        // 3.5.46: the reference's fromProfileItem seeds this `?: ""` and its
+        // toProfileItem writes `nullIfBlank()`; the "Disable" the list offers
+        // is a pick, not a value a save puts back on its own (the first-save
+        // comparison in the round-trip test would see the difference).
+        picks["browserDialer"] = draft.browserDialerMode.orEmpty()
         switches["allowInsecure"] = draft.insecure == true
         switches["enableSessionResumption"] = draft.enableSessionResumption == true
         return EditorState(texts, picks, switches)
@@ -809,6 +912,13 @@ object V2Configs {
             draft.network ?: if (isHy2) ShardNetwork.HYSTERIA else ShardNetwork.TCP
         }
         val isXdrive = hasNetwork && network == "xdrive"
+        // 3.5.46: host and path belong to the network whose box shows them.
+        // gRPC's box is authority/serviceName, xdrive has no host box, and
+        // KCP carries its path as the seed. Those networks keep the profile's
+        // host/path — a save on one network must not wipe what another
+        // network's link brought (the link stores one host/path).
+        val showsHost = network != ShardNetwork.GRPC && network != "xdrive"
+        val showsPath = network != ShardNetwork.KCP && network != ShardNetwork.GRPC
         val security = when {
             hasNetwork -> picks["security"]?.ifBlank { null }
             isMasque -> "tls"
@@ -827,9 +937,16 @@ object V2Configs {
         // another security) were silently dropped on every save.
         val built = draft.copy(
             configType = type,
-            remarks = t("remarks").ifBlank { server },
+            remarks = t("remarks"),
             server = server,
-            serverPort = t("serverPort").ifBlank { "443" },
+            // 3.5.46: a cleared box is stored cleared. The old fallbacks
+            // (remarks -> server, port -> 443, mtu -> 1420) brought a value
+            // back on every save; the reference writes remarks/port verbatim
+            // and mtu.toIntOrNull(). Where the reference itself forces a
+            // default (xdriveService google-drive, Hysteria2 security tls,
+            // MASQUE tls/h3/insecure off, WireguardFmt's mtu 1420 on parse)
+            // it is kept as the reference does, below.
+            serverPort = t("serverPort"),
             password = nb("password"),
             method = when {
                 isVmess || isSs -> picks["method"]?.ifBlank { null }
@@ -842,8 +959,8 @@ object V2Configs {
             username = if (isSocks) nb("username") else draft.username,
             network = network,
             headerType = if (hasNetwork) picks["headerType"]?.ifBlank { null } else draft.headerType,
-            host = if (hasNetwork || isMasque) nb("host") else draft.host,
-            path = if (hasNetwork || isMasque) nb("path") else draft.path,
+            host = if ((hasNetwork && showsHost) || isMasque) nb("host") else draft.host,
+            path = if ((hasNetwork && showsPath) || isMasque) nb("path") else draft.path,
             headers = if (isMasque) nb("headers") else draft.headers,
             seed = if (hasNetwork) nb("seed") else draft.seed,
             kcpMtu = if (hasNetwork) t("kcpMtu").toIntOrNull() else draft.kcpMtu,
@@ -887,7 +1004,11 @@ object V2Configs {
             reserved = if (isWg) nb("reserved") else draft.reserved,
             localAddress = if (isWg || isMasque) nb("localAddress") else draft.localAddress,
             remoteDNS = if (isWg || isMasque) nb("remoteDNS") else draft.remoteDNS,
-            mtu = if (isWg) t("mtu").ifBlank { "1420" } else draft.mtu,
+            // 3.5.46: cleared stays cleared — the reference's own
+            // toProfileItem stores mtu.toIntOrNull(), it does not put 1420
+            // back. WireguardFmt.parse is what fills an absent mtu with 1420
+            // (reference: parseInt(qp["mtu"] ?: WIREGUARD_LOCAL_MTU)).
+            mtu = if (isWg) nb("mtu") else draft.mtu,
             // 3.5.43: "none" is a pick, not a mask: the field shows it after a
             // pick and the profile stores no obfs for it.
             obfs = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else draft.obfs,

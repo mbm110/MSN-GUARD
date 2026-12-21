@@ -133,7 +133,12 @@ object ShardRealDelayTester {
             return
         }
         val basePort = allocatePorts(items.size)
-        val batch = ShardConfigs.probeBatch(context, items.map { it.second }, basePort)
+        // 3.5.46: the core's own `run -test` verdict over each ECH helper body,
+        // before the node enters the batch — a helper the core cannot build
+        // drops only its own node, with the core's reason.
+        val batch = ShardConfigs.probeBatch(context, items.map { it.second }, basePort) { ech ->
+            ShardCoreCheck.outboundProblem(context, ech)
+        }
         val runners = ArrayList<Triple<Int, ShardNode, Int>>(items.size)
         items.forEachIndexed { pos, (index, node) ->
             val err = batch.buildErrors[pos]

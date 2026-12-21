@@ -7062,6 +7062,10 @@ class MainActivity : Activity() {
         val texts = state.texts
         val picks = state.picks
         val switches = state.switches
+        // 3.5.46: host and path stay per network while the editor is open —
+        // ws -> grpc -> ws shows each network's own pair (NetworkFieldMemory).
+        val netFields = V2Configs.NetworkFieldMemory(picks["network"], texts["host"], texts["path"])
+        var shownNetwork = V2Configs.NetworkFieldMemory.networkKey(picks["network"])
 
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val boxes = HashMap<String, com.google.android.material.textfield.TextInputLayout>()
@@ -7438,6 +7442,15 @@ class MainActivity : Activity() {
             // ---- CommonNetworkFields, only for the four types that carry one.
             if (hasNetwork) {
                 pick("network", Strings.t("Network"), V2Configs.networks(), form, rebuilds = true, onPicked = { picked ->
+                    // 3.5.46: the host/path boxes belonged to the network being
+                    // left; the new one gets its own pair back, so switching
+                    // never writes one network's host over another's.
+                    val (h, p) = netFields.switch(
+                        shownNetwork, picked, texts["host"].orEmpty(), texts["path"].orEmpty(),
+                    )
+                    texts["host"] = h
+                    texts["path"] = p
+                    shownNetwork = V2Configs.NetworkFieldMemory.networkKey(picked)
                     val headers = when (picked) {
                         "tcp" -> V2Configs.tcpHeaderOptions()
                         "kcp" -> V2Configs.kcpHeaderOptions()
@@ -7575,13 +7588,12 @@ class MainActivity : Activity() {
                 boxes[key]?.error = message
                 toastShort(message)
             }
-            val remarks = texts["remarks"].orEmpty().trim()
             val server = texts["server"].orEmpty().trim()
             val portText = texts["serverPort"].orEmpty().trim()
-            if (remarks.isBlank()) {
-                fail("remarks", Strings.t("remarks"))
-                return@createSettingsButton
-            }
+            // 3.5.46: clearing the remarks box is allowed and stays cleared
+            // (the reference keeps remarks verbatim; its empty fragment reads
+            // back as "none" at parse). The list label falls back to the
+            // server name for display only.
             if (server.isBlank()) {
                 fail("server", Strings.t("Enter a server name"))
                 return@createSettingsButton

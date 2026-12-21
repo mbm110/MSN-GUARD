@@ -74,7 +74,14 @@ class V2RoundTripTest {
 
     /** Save, reopen, and assert the reopen carries the very same tunnel. */
     private fun assertRoundTrip(link: String): ShardProfile {
-        val (saved, reopened) = settled(link)
+        val draft = profileOf(link)
+        val saved = save(draft, V2Configs.editorState(draft))
+        // 3.5.46 (item 8): the FIRST save is compared with the profile the link
+        // imported — comparing only saved against reopened let a field the
+        // editor defaulted or derived (mtu 1420, port 443, an inferred obfs
+        // kind) drift once, unseen, on the way into the saved link.
+        assertEquals("the first save must keep the imported profile", V2Configs.key(draft), V2Configs.key(saved))
+        val reopened = profileOf(V2Configs.toLink(saved))
         assertEquals("save/reopen must keep the tunnel", V2Configs.key(saved), V2Configs.key(reopened))
         // A second untouched save must not drift either.
         val again = profileOf(V2Configs.toLink(save(reopened, V2Configs.editorState(reopened))))
@@ -395,5 +402,240 @@ class V2RoundTripTest {
         val outbounds = JSONObject(batch.config).outbounds()
         assertEquals(listOf("blackhole", "out-0"), outbounds.map { it.getString("tag") })
         assertFalse(outbounds.any { it.optString("protocol") == "freedom" })
+    }
+
+    // ---- 3.5.46 item 3: the obfs kind is only what the link carried ----
+
+    @Test fun obfsKindIsOnlyWhatTheLinkCarried() {
+        // obfs-password alone used to invent salamander, a packet size alone
+        // used to invent gecko: an untouched save wrote that kind into the link.
+        val pwOnly = "hysteria2://pw@192.0.2.1:443?obfs-password=s3cr3t#hy2-pw"
+        val draft = profileOf(pwOnly)
+        assertEquals("the link names no obfs", null, draft.obfs)
+        assertEquals("none", V2Configs.editorState(draft).picks["obfs"])
+        val reopened = assertRoundTrip(pwOnly)
+        assertEquals("a save must not invent an obfs kind", null, reopened.obfs)
+        assertEquals("s3cr3t", reopened.obfsPassword)
+
+        val sizes = "hysteria2://pw@192.0.2.1:443?minPacketSize=512&maxPacketSize=1200#hy2-sz"
+        assertEquals("none", V2Configs.editorState(profileOf(sizes)).picks["obfs"])
+        assertEquals("a save must not invent gecko", null, assertRoundTrip(sizes).obfs)
+
+        // what the link DOES name is what the pick shows and the save keeps
+        val named = "hysteria2://pw@192.0.2.1:443?obfs=salamander&obfs-password=s3cr3t#hy2-named"
+        assertEquals("salamander", V2Configs.editorState(profileOf(named)).picks["obfs"])
+        assertEquals("salamander", assertRoundTrip(named).obfs)
+    }
+
+    // ---- 3.5.46 item 4: one `mode` key, two networks ----
+
+    @Test fun xhttpAndGrpcModesDoNotOverwriteEachOther() {
+        val link = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+            "?encryption=none&type=xhttp&security=tls&sni=example.com&host=example.com&path=%2Fx" +
+            "&mode=packet-up&grpcMode=multi#xhttp-mode"
+        val draft = profileOf(link)
+        assertEquals("xhttp", draft.network)
+        assertEquals("packet-up", draft.xhttpMode)
+        assertEquals("multi", draft.mode)
+        val reopened = assertRoundTrip(link)
+        assertEquals("packet-up", reopened.xhttpMode)
+        assertEquals("multi", reopened.mode)
+
+        // switch the network to gRPC: the gRPC mode is its own and XHTTP's moves
+        // to xhttpMode, so neither is lost by the save.
+        val toGrpc = V2Configs.editorState(reopened)
+        toGrpc.picks["network"] = "grpc"
+        val grpc = profileOf(V2Configs.toLink(save(reopened, toGrpc)))
+        assertEquals("grpc", grpc.network)
+        assertEquals("multi", grpc.mode)
+        assertEquals("packet-up", grpc.xhttpMode)
+
+        val back = V2Configs.editorState(grpc)
+        back.picks["network"] = "xhttp"
+        val again = profileOf(V2Configs.toLink(save(grpc, back)))
+        assertEquals("packet-up", again.xhttpMode)
+        assertEquals("multi", again.mode)
+    }
+
+    // ---- 3.5.46 item 5: host and path belong to the network that shows them ----
+
+    @Test fun hostAndPathAreRememberedPerNetwork() {
+        val memory = V2Configs.NetworkFieldMemory("ws", "ws.example", "/ws")
+        // ws -> h2: h2 starts empty, ws keeps its own pair
+        val first = memory.switch("ws", "h2", "ws.example", "/ws")
+        assertEquals("", first.first)
+        assertEquals("", first.second)
+        // h2 gets a host of its own, then back to ws: ws's pair is what it was
+        val second = memory.switch("h2", "ws", "h2.example", "/h2")
+        assertEquals("ws.example", second.first)
+        assertEquals("/ws", second.second)
+        // and h2's own pair survived that round trip
+        val third = memory.switch("ws", "h2", second.first, second.second)
+        assertEquals("h2.example", third.first)
+        assertEquals("/h2", third.second)
+        // gRPC's box is authority/serviceName: its host slot is its own
+        val fourth = memory.switch("h2", "grpc", "h2.example", "/h2")
+        assertEquals("", fourth.first)
+        // the aliases land on the transport they mean
+        assertEquals("xhttp", V2Configs.NetworkFieldMemory.networkKey("splithttp"))
+    }
+
+    @Test fun switchingTheNetworkAndBackKeepsHostAndPathOnSave() {
+        val link = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+            "?encryption=none&type=ws&security=tls&sni=example.com&host=ws.example&path=%2Fws#ws-host"
+        val draft = profileOf(link)
+        val state = V2Configs.editorState(draft)
+        val memory = V2Configs.NetworkFieldMemory(state.picks["network"], state.texts["host"], state.texts["path"])
+        var shown = "ws"
+        state.picks["network"] = "h2"
+        var pair = memory.switch(shown, "h2", state.texts["host"].orEmpty(), state.texts["path"].orEmpty())
+        state.texts["host"] = pair.first
+        state.texts["path"] = pair.second
+        shown = "h2"
+        state.texts["host"] = "h2.example"
+        state.texts["path"] = "/h2"
+        state.picks["network"] = "ws"
+        pair = memory.switch(shown, "ws", state.texts["host"].orEmpty(), state.texts["path"].orEmpty())
+        state.texts["host"] = pair.first
+        state.texts["path"] = pair.second
+        assertEquals("ws.example", state.texts["host"])
+        assertEquals("/ws", state.texts["path"])
+        val reopened = profileOf(V2Configs.toLink(save(draft, state)))
+        assertEquals("ws.example", reopened.host)
+        assertEquals("/ws", reopened.path)
+    }
+
+    @Test fun vmessJsonKeepsEachNetworksHostAndPathApart() {
+        // gRPC JSON: host is authority, path is serviceName — they must not be
+        // copied into the generic host/path the other networks show.
+        val grpcJson = JSONObject().apply {
+            put("v", "2"); put("ps", "vmess-grpc"); put("add", "192.0.2.1"); put("port", "443")
+            put("id", "11111111-2222-3333-4444-555555555555"); put("aid", "0"); put("scy", "auto")
+            put("net", "grpc"); put("type", "multi"); put("host", "grpc.example"); put("path", "svc")
+            put("tls", "tls"); put("sni", "grpc.example")
+        }
+        val grpc = profileOf("vmess://" + b64(grpcJson.toString()))
+        assertEquals("grpc", grpc.network)
+        assertEquals("grpc.example", grpc.authority)
+        assertEquals("svc", grpc.serviceName)
+        assertEquals("multi", grpc.mode)
+        assertEquals("gRPC host must not land in the generic host", null, grpc.host)
+        assertEquals("gRPC path must not land in the generic path", null, grpc.path)
+        val grpcReopened = assertRoundTrip("vmess://" + b64(grpcJson.toString()))
+        assertEquals("grpc.example", grpcReopened.authority)
+        assertEquals("svc", grpcReopened.serviceName)
+
+        // KCP JSON: path is the seed, host stays the host, generic path stays empty
+        val kcpJson = JSONObject().apply {
+            put("v", "2"); put("ps", "vmess-kcp"); put("add", "192.0.2.1"); put("port", "443")
+            put("id", "11111111-2222-3333-4444-555555555555"); put("aid", "0"); put("scy", "auto")
+            put("net", "kcp"); put("type", "dns"); put("host", "kcp.example"); put("path", "seed-value")
+            put("tls", "")
+        }
+        val kcp = profileOf("vmess://" + b64(kcpJson.toString()))
+        assertEquals("seed-value", kcp.seed)
+        assertEquals("kcp.example", kcp.host)
+        assertEquals("KCP's path is its seed, not the generic path", null, kcp.path)
+        val kcpReopened = assertRoundTrip("vmess://" + b64(kcpJson.toString()))
+        assertEquals("seed-value", kcpReopened.seed)
+        assertEquals("kcp.example", kcpReopened.host)
+    }
+
+    // ---- 3.5.46 item 6: a cleared box stays cleared ----
+
+    @Test fun aClearedBoxStaysClearedThroughSave() {
+        val draft = profileOf(
+            "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+                "?encryption=none&type=ws&security=tls&sni=example.com&path=%2Fws#named",
+        )
+        val state = V2Configs.editorState(draft)
+        state.texts["remarks"] = ""
+        val saved = save(draft, state)
+        assertEquals("cleared remarks stay empty, not the server name", "", saved.remarks)
+        // the label the link writes is the remarks verbatim: an empty fragment
+        assertTrue("the saved link must not carry the server name as label", V2Configs.toLink(saved).endsWith("#"))
+
+        // hysteria2: a cleared port stays empty in the profile (not 443)
+        val hy = profileOf("hysteria2://pw@192.0.2.1:443?security=tls&sni=example.com#hy")
+        val hyState = V2Configs.editorState(hy)
+        hyState.texts["serverPort"] = ""
+        assertEquals("cleared port is stored empty", "", save(hy, hyState).serverPort)
+
+        // wireguard: a cleared mtu is null in the profile (not 1420) …
+        val wg = profileOf(
+            "wireguard://${enc("c2VjcmV0a2V5")}@192.0.2.1:51820" +
+                "?publickey=${enc("cHVibGlja2V5")}&address=172.16.0.2%2F32&mtu=1420#wg",
+        )
+        val wgState = V2Configs.editorState(wg)
+        wgState.texts["mtu"] = ""
+        val wgSaved = save(wg, wgState)
+        assertEquals("cleared mtu is stored empty, not 1420", null, wgSaved.mtu)
+        // … and the reference's own WireguardFmt.parse is what fills 1420 again
+        assertEquals("1420", profileOf(V2Configs.toLink(wgSaved)).mtu)
+    }
+
+    // ---- 3.5.46 item 7: an extra link key is named, not dropped in silence ----
+
+    @Test fun anExtraLinkKeyIsNamedNotDroppedInSilence() {
+        val link = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+            "?encryption=none&type=ws&security=tls&sni=example.com&path=%2Fws&fooBar=1#extra"
+        assertEquals(listOf("fooBar"), V2Configs.unkeptKeys(link))
+        // every key the parser does read is not reported
+        assertTrue("no key of this link is unread: ${V2Configs.unkeptKeys(vlessTlsLink())}", V2Configs.unkeptKeys(vlessTlsLink()).isEmpty())
+        // the VMess JSON form: top-level keys its parser never reads
+        val json = JSONObject().apply {
+            put("v", "2"); put("ps", "vmess-extra"); put("add", "192.0.2.1"); put("port", "443")
+            put("id", "11111111-2222-3333-4444-555555555555"); put("aid", "0"); put("scy", "auto")
+            put("net", "ws"); put("host", "example.com"); put("path", "/ws"); put("tls", "tls")
+            put("unknownKey", "x")
+        }
+        assertEquals(listOf("unknownKey"), V2Configs.unkeptKeys("vmess://" + b64(json.toString())))
+        // a link with no scheme is not a link
+        assertTrue(V2Configs.unkeptKeys("not a link").isEmpty())
+    }
+
+    // ---- 3.5.46 item 9: the type with neither a round trip nor an outbound test ----
+
+    private fun masqueLink() = "masque://${enc("key")}@192.0.2.1:443" +
+        "?publickey=${enc("cHVibGlja2V5")}&address=${enc("10.0.0.2")}&dns=${enc("1.1.1.1")}" +
+        "&alpn=h3&sni=example.com&fm=${enc(fmMask)}&dialMode=oob.0&headers=${enc("x-test=1")}#masque-rt"
+
+    @Test fun masqueRoundTripsAndBuildsItsOutbound() {
+        val reopened = assertRoundTrip(masqueLink())
+        assertEquals("masque", reopened.network)
+        assertEquals("tls", reopened.security)
+        assertEquals("h3", reopened.alpn)
+        assertEquals(false, reopened.insecure)
+        assertEquals("cHVibGlja2V5", reopened.publicKey)
+        assertEquals("10.0.0.2", reopened.localAddress)
+        assertEquals("1.1.1.1", reopened.remoteDNS)
+        assertEquals("x-test=1", reopened.headers)
+        assertEquals(fmMask, reopened.finalMask)
+        assertEquals("oob.0", reopened.dialMode)
+        val out = ShardOutboundBuilder.outbound(reopened, "out-0")
+        assertEquals("masque", out.getString("protocol"))
+        assertEquals("192.0.2.1", out.getJSONObject("settings").getString("address"))
+        assertEquals(443, out.getJSONObject("settings").getInt("port"))
+        assertEquals("tls", out.getJSONObject("streamSettings").getString("security"))
+    }
+
+    @Test fun everyProtocolTypeBuildsAnOutbound() {
+        val links = listOf(
+            vlessTlsLink(),
+            "trojan://${enc("pw")}@192.0.2.1:443?security=tls&sni=example.com&type=ws&path=%2Ft#trojan",
+            "socks://${enc("user:pass")}@192.0.2.1:1080#socks",
+            "ss://${b64("aes-256-gcm:pw")}@192.0.2.1:8388#ss",
+            "hysteria2://pw@192.0.2.1:443?security=tls&sni=example.com&obfs=salamander&obfs-password=s3cr3t#hy2",
+            "wireguard://${enc("c2VjcmV0a2V5")}@192.0.2.1:51820?publickey=${enc("cHVibGlja2V5")}&address=172.16.0.2%2F32#wg",
+            masqueLink(),
+        )
+        val protocols = listOf("vless", "trojan", "socks", "shadowsocks", "hysteria", "wireguard", "masque")
+        for ((i, link) in links.withIndex()) {
+            val p = profileOf(link)
+            val out = ShardOutboundBuilder.outbound(p, "out-0")
+            assertEquals("out-0", out.getString("tag"))
+            assertEquals(protocols[i], out.getString("protocol"))
+            assertTrue("${p.configType}: no address", out.getJSONObject("settings").getString("address").isNotEmpty())
+        }
     }
 }

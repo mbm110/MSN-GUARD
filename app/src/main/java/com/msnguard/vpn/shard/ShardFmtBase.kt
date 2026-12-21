@@ -3,6 +3,14 @@ package com.msnguard.vpn.shard
 import java.net.URI
 
 internal open class ShardFmtBase {
+    /**
+     * 3.5.46: every query key [getItemFormQuery] reads. A parser adds the keys
+     * of its own scheme through [queryKeys]; V2Configs.unkeptKeys names, in the
+     * log, any key a link carries that its parser never reads (the link is the
+     * store, so such a key would otherwise vanish without a word).
+     */
+    open val queryKeys: Set<String> get() = BASE_QUERY_KEYS
+
     fun getQueryParam(uri: URI): Map<String, String> {
         val q = uri.rawQuery ?: return emptyMap()
         if (q.isEmpty()) return emptyMap()
@@ -25,10 +33,16 @@ internal open class ShardFmtBase {
         config.quicSecurity = qp["quicSecurity"]
         config.quicKey = qp["key"]
         config.packetEncoding = qp["packetEncoding"]
-        config.mode = qp["mode"]
+        // 3.5.46: `mode` is ONE link key that two networks read with different
+        // meanings — gRPC's multiMode and XHTTP's mode — so the parser used to
+        // fill both profile fields from it and a save wrote whichever came
+        // first back into the same key, losing the other network's value.
+        // Read it for the network the link names, and read the other one from
+        // its own key (V2Configs.toLink writes grpcMode / xhttpMode).
+        config.mode = if (config.network == ShardNetwork.XHTTP) qp["grpcMode"] else qp["mode"]
         config.serviceName = qp["serviceName"]
         config.authority = qp["authority"]
-        config.xhttpMode = qp["mode"]
+        config.xhttpMode = if (config.network == ShardNetwork.XHTTP) qp["mode"] else qp["xhttpMode"]
         config.xhttpExtra = qp["extra"]
         config.finalMask = qp["fm"]
         config.dialMode = qp["dialMode"]
@@ -64,5 +78,16 @@ internal open class ShardFmtBase {
         config.xdriveService = qp["xdriveService"]?.takeIf { it.isNotBlank() }
         config.xdriveSecrets = qp["xdriveSecrets"]?.takeIf { it.isNotBlank() }
         config.xdriveExtra = qp["xdriveExtra"]?.takeIf { it.isNotBlank() }
+    }
+
+    companion object {
+        val BASE_QUERY_KEYS: Set<String> = setOf(
+            "type", "headerType", "host", "path", "seed", "mtu", "tti", "quicSecurity", "key",
+            "packetEncoding", "mode", "grpcMode", "serviceName", "authority", "xhttpMode", "extra",
+            "fm", "dialMode", "tut", "targetStrategy", "ts", "security", "sni", "fp", "alpn", "cs",
+            "cp", "esr", "ech", "echOutbound", "vcn", "pcs", "pbk", "sid", "spx", "pqv", "flow",
+            "browserDialer", "xdriveService", "xdriveSecrets", "xdriveExtra",
+            "insecure", "allowInsecure", "allow_insecure",
+        )
     }
 }

@@ -1,4 +1,4 @@
-"""3.5.45 (647): the fresh V2 gaps — ECH helper in the delay path, untouched
+"""3.5.46 (648): the fresh V2 gaps — ECH helper in the delay path, untouched
 fields kept on Save, real round-trip tests on the JVM, version bump."""
 
 import os
@@ -21,9 +21,9 @@ JVM = read("app", "src", "test", "java", "com", "msnguard", "vpn", "V2RoundTripT
 
 
 class Version(unittest.TestCase):
-    def test_version_is_647_and_3_5_45(self):
-        self.assertIn("versionCode = 647", GRADLE)
-        self.assertIn('versionName = "3.5.45"', GRADLE)
+    def test_version_is_648_and_3_5_46(self):
+        self.assertIn("versionCode = 648", GRADLE)
+        self.assertIn('versionName = "3.5.46"', GRADLE)
 
 
 class EchHelperInTheProbePath(unittest.TestCase):
@@ -135,10 +135,13 @@ class UntouchedFieldsSurviveSave(unittest.TestCase):
         self.assertIn("draft.network\n        } else {", V2)
 
     def test_a_type_still_writes_its_own_controls(self):
-        # the shown controls are still read from the maps
+        # the shown controls are still read from the maps.
+        # 3.5.46: the remarks and port pins that stood here as
+        # `ifBlank { server }` / `ifBlank { "443" }` were the default-filling
+        # 3.5.46 item 6 removes (a cleared box must stay cleared); the fields
+        # are still read from the maps, see test_v2_gaps_648.py.
         for pin in (
-            'remarks = t("remarks").ifBlank { server },',
-            'serverPort = t("serverPort").ifBlank { "443" },',
+            'serverPort = t("serverPort"),',
             'sni = if (hasNetwork || isMasque || isHy2) nb("sni") else draft.sni,',
             'alpn = if (hasNetwork || isMasque) nb("alpn") else draft.alpn,',
             'dialMode = nb("dialMode"),',

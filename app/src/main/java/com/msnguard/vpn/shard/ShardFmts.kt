@@ -3,6 +3,8 @@ package com.msnguard.vpn.shard
 import java.net.URI
 
 internal object VlessFmt : ShardFmtBase() {
+    override val queryKeys: Set<String> get() = BASE_QUERY_KEYS + "encryption"
+
     fun parse(str: String): ShardProfile? = try {
         val config = ShardProfile.create(ShardType.VLESS)
         val uri = URI(ShardUtils.fixIllegalUrl(str))
@@ -21,6 +23,8 @@ internal object VlessFmt : ShardFmtBase() {
 }
 
 internal object TrojanFmt : ShardFmtBase() {
+    override val queryKeys: Set<String> get() = BASE_QUERY_KEYS
+
     // 3.5.44: nullable, like the other parsers, so a port outside 1..65535 is
     // refused at import instead of reaching the outbound.
     fun parse(str: String): ShardProfile? = try {
@@ -45,6 +49,8 @@ internal object TrojanFmt : ShardFmtBase() {
 }
 
 internal object ShadowsocksFmt : ShardFmtBase() {
+    override val queryKeys: Set<String> get() = BASE_QUERY_KEYS + "plugin"
+
     fun parse(str: String): ShardProfile? = parseSip002(str) ?: parseLegacy(str)
 
     private fun parseSip002(str: String): ShardProfile? = try {
@@ -95,6 +101,8 @@ internal object ShadowsocksFmt : ShardFmtBase() {
 }
 
 internal object SocksFmt : ShardFmtBase() {
+    override val queryKeys: Set<String> get() = BASE_QUERY_KEYS
+
     fun parse(str: String): ShardProfile? = try {
         val uri = URI(ShardUtils.fixIllegalUrl(str))
         if (ShardUtils.idnHost(uri).isEmpty() || uri.port !in 1..65535) return null
@@ -130,6 +138,10 @@ internal object SocksFmt : ShardFmtBase() {
  * (salamander / udphop) and the quicParams brutal fields.
  */
 internal object Hysteria2Fmt : ShardFmtBase() {
+    override val queryKeys: Set<String> get() = BASE_QUERY_KEYS + setOf(
+        "obfs", "obfs-password", "minPacketSize", "maxPacketSize", "mport", "hop-interval",
+        "up", "down", "upmbps", "downmbps", "pinSHA256",
+    )
 
     private val PORT_SPEC = Regex("^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$")
 
@@ -235,21 +247,29 @@ internal object VmessFmt {
             alterId = j.optString("aid").toIntOrNull() ?: 0
             method = j.optString("scy").ifEmpty { "auto" }
             network = net
-            host = j.optString("host")
-            path = j.optString("path").ifEmpty { "/" }
-            // The classic JSON's type/host/path carry per-network values, read
-            // as the reference's VmessFmt.parse reads them.
+            // 3.5.46: the classic JSON's host/path carry the ACTIVE network's
+            // values. They are read into that network's own field, not copied
+            // into the generic host/path: a gRPC authority or a KCP seed used to
+            // land in host/path too, so switching the network in the editor
+            // showed (and saved) the other network's value there. gRPC has no
+            // generic host/path and KCP keeps only its host (its path is the
+            // seed), as the builder reads neither of the others.
             when (net) {
                 ShardNetwork.KCP -> {
                     headerType = s("type")
                     seed = s("path")
+                    host = s("host")
                 }
                 ShardNetwork.GRPC -> {
                     mode = s("type")
                     serviceName = s("path")
                     authority = s("host")
                 }
-                else -> headerType = s("type")
+                else -> {
+                    headerType = s("type")
+                    host = s("host")
+                    path = s("path")
+                }
             }
             // 3.5.43: the keys this build writes beyond the classic JSON
             // (V2Configs.vmessJson), so a saved config reopens whole.
@@ -282,8 +302,11 @@ internal object VmessFmt {
             enableSessionResumption = j.optString("esr") == "1"
             insecure = when (j.optString("insecure")) {
                 "1" -> true
-                "0" -> false
-                else -> null
+                // 3.5.46: absent reads false — the reference's own default
+                // (ProfileItem.insecure: Boolean = false) and what every other
+                // parser's getItemFormQuery stores; the editor's switch off then
+                // writes the same false back, so the first save keeps the value.
+                else -> false
             }
             verifyPeerCertByName = s("vcn")
             pinnedCA256 = s("pcs")
@@ -298,6 +321,15 @@ internal object VmessFmt {
             mldsa65Verify = s("pqv")
         }
     } catch (_: Exception) { null }
+
+    /** 3.5.46: every top-level JSON key [parse] reads (V2Configs.unkeptKeys). */
+    val JSON_KEYS: Set<String> = setOf(
+        "v", "ps", "add", "port", "id", "aid", "scy", "net", "type", "host", "path", "tls", "sni",
+        "alpn", "fp", "cs", "cp", "esr", "insecure", "vcn", "pcs", "dialMode", "tut", "fm", "ech",
+        "echOutbound", "mode", "xhttpMode", "serviceName", "authority", "seed", "mtu", "tti",
+        "extra", "xdriveService", "xdriveSecrets", "xdriveExtra", "browserDialer", "targetStrategy",
+        "quicSecurity", "key", "packetEncoding", "pbk", "sid", "spx", "pqv",
+    )
 }
 
 /**
@@ -308,6 +340,10 @@ internal object VmessFmt {
  * link being dropped at import.
  */
 internal object WireguardFmt : ShardFmtBase() {
+    override val queryKeys: Set<String> get() = BASE_QUERY_KEYS + setOf(
+        "publickey", "presharedkey", "address", "dns", "reserved", "finalmask", "finalMask",
+    )
+
     fun parse(str: String): ShardProfile? = try {
         val uri = URI(ShardUtils.fixIllegalUrl(str))
         if (uri.rawQuery.isNullOrEmpty() || ShardUtils.idnHost(uri).isEmpty() || uri.port !in 1..65535) return null
@@ -342,6 +378,10 @@ internal object WireguardFmt : ShardFmtBase() {
  * so the profile is kept and its refusal is stated at connect.
  */
 internal object MasqueFmt : ShardFmtBase() {
+    override val queryKeys: Set<String> get() = BASE_QUERY_KEYS + setOf(
+        "publickey", "address", "dns", "headers",
+    )
+
     fun parse(str: String): ShardProfile? = try {
         val uri = URI(ShardUtils.fixIllegalUrl(str))
         if (uri.rawQuery.isNullOrEmpty() || ShardUtils.idnHost(uri).isEmpty() || uri.port !in 1..65535) return null

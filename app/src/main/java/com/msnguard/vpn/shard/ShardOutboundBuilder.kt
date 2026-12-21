@@ -113,6 +113,11 @@ internal object ShardOutboundBuilder {
                     "echOutbound: kept but not used — it applies under TLS on VMess/VLESS/Shadowsocks/Trojan, " +
                         "and on Hysteria2 and MASQUE only"
                 )
+            } else if (!echReferenced(p)) {
+                out.add(
+                    "echOutbound: not carried — no tlsSettings names it (security is blank), " +
+                        "so the helper has no dialerProxy point at it; set security=tls to use it"
+                )
             } else {
                 echProblem(p)?.let { out.add(it) }
             }
@@ -157,6 +162,22 @@ internal object ShardOutboundBuilder {
         else -> false
     }
 
+    /**
+     * 3.5.46: whether the proxy this builder writes will actually NAME the
+     * helper, through tlsSettings.echSockopt.dialerProxy. [echApplies] alone does
+     * not say that: populateTlsSettings writes tlsSettings only under tls or
+     * reality, so a Hysteria2 profile whose security is blank (which echApplies
+     * reads as TLS) gets no tlsSettings at all. The helper would then travel in
+     * the outbounds pointed at by nothing — carried, inert, and unmentioned.
+     * Such a helper is not carried, and notes() says why.
+     */
+    fun echReferenced(p: ShardProfile): Boolean = when (p.configType) {
+        ShardType.HYSTERIA2 -> !p.security.isNullOrBlank()
+        ShardType.VMESS, ShardType.VLESS, ShardType.SHADOWSOCKS, ShardType.TROJAN -> p.security == "tls"
+        ShardType.MASQUE -> true
+        else -> false
+    }
+
     private fun echProblem(p: ShardProfile): String? {
         val text = p.echOutbound?.trim().orEmpty()
         if (text.isEmpty()) return null
@@ -183,7 +204,8 @@ internal object ShardOutboundBuilder {
      * screen and the log, as the reference fails the configuration.
      */
     fun echOutbound(p: ShardProfile): JSONObject? {
-        if (!echApplies(p)) return null
+        // 3.5.46: an unreferenced helper is not carried (see echReferenced).
+        if (!echApplies(p) || !echReferenced(p)) return null
         val text = p.echOutbound?.trim().orEmpty()
         if (text.isEmpty()) return null
         echProblem(p)?.let { throw Unsupported(it) }
