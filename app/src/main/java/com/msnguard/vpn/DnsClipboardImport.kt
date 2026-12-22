@@ -12,10 +12,6 @@ object DnsClipboardImport {
         data object Unrecognized : Target
     }
 
-    /** 3.5.49 item 29 stub: today's single family only. */
-    fun detectAll(text: String): List<Target> =
-        detect(text).let { if (it == Target.Unrecognized) emptyList() else listOf(it) }
-
     fun detect(text: String): Target = when {
         SlipNetCrypto.isBundle(text) || MasterDnsConfigs.extractShareLinks(text).isNotEmpty() -> Target.Dns
         else -> AetherLink.linkIn(text)?.let { Target.Settings(it) }

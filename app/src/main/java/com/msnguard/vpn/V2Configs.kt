@@ -310,9 +310,6 @@ object V2Configs {
     private fun schemeLines(text: String): List<String> =
         text.lines().map { it.trim() }.filter { it.contains("://") }
 
-    /** 3.5.49 item 29 stub: whole lines only, a link in a sentence is not seen. */
-    fun linksInText(text: String): List<String> = schemeLines(text).filter { schemeOf(it) != null }
-
     /** True when any line of [text] is a link one of the parsers owns. */
     fun looksLikeLink(text: String): Boolean = schemeLines(text).any { schemeOf(it) != null }
 
