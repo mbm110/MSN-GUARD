@@ -940,6 +940,64 @@ class V2RoundTripTest {
         assertEquals(true, vm.enableSessionResumption)
     }
 
+    // ---- 3.5.49 item 22: a cleared box stays cleared across save and reopen ----
+
+    @Test fun clearedBoxesStayCleared() {
+        val wg = profileOf(
+            "wireguard://${enc("c2VjcmV0a2V5")}@192.0.2.1:51820?publickey=${enc("cGVlcg")}" +
+                "&address=172.16.0.2%2F32&mtu=1420#wg"
+        )
+        assertEquals("1420", wg.mtu)
+        val wgState = V2Configs.editorState(wg)
+        wgState.texts["mtu"] = ""
+        val wgSaved = save(wg, wgState)
+        assertEquals("cleared MTU was written back", null, wgSaved.mtu)
+        assertEquals("a cleared MTU must not come back", null, profileOf(V2Configs.toLink(wgSaved)).mtu)
+
+        val kcp = profileOf(
+            "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none&type=kcp&mtu=1350&tti=50#kcp"
+        )
+        assertEquals(1350, kcp.kcpMtu ?: -1)
+        val kcpState = V2Configs.editorState(kcp)
+        kcpState.texts["kcpMtu"] = ""
+        kcpState.texts["kcpTti"] = ""
+        val kcpReopened = profileOf(V2Configs.toLink(save(kcp, kcpState)))
+        assertEquals("cleared kcp MTU must not come back", null, kcpReopened.kcpMtu)
+        assertEquals("cleared kcp TTI must not come back", null, kcpReopened.kcpTti)
+
+        // a cleared host/path/sni on a ws link stay empty
+        val ws = profileOf(
+            "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+                "?encryption=none&type=ws&path=%2Fws&host=a.example&security=tls&sni=b.example#ws"
+        )
+        val wsState = V2Configs.editorState(ws)
+        wsState.texts["host"] = ""
+        wsState.texts["path"] = ""
+        wsState.texts["sni"] = ""
+        val wsReopened = profileOf(V2Configs.toLink(save(ws, wsState)))
+        assertEquals(null, wsReopened.host)
+        assertEquals(null, wsReopened.path)
+        assertEquals(null, wsReopened.sni)
+
+        // the reference's own defaults, named in the report: an empty remarks
+        // fragment reads back as "none", and a Hysteria2 link with no port is 443
+        val r = profileOf(
+            "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none#name"
+        )
+        val rState = V2Configs.editorState(r)
+        rState.texts["remarks"] = ""
+        val rSaved = save(r, rState)
+        assertEquals("", rSaved.remarks)
+        assertEquals("none", profileOf(V2Configs.toLink(rSaved)).remarks)
+
+        val hy = profileOf("hysteria2://pw@192.0.2.1:8443#hy2")
+        val hyState = V2Configs.editorState(hy)
+        hyState.texts["serverPort"] = ""
+        val hySaved = save(hy, hyState)
+        assertEquals("", hySaved.serverPort)
+        assertEquals("443", profileOf(V2Configs.toLink(hySaved)).serverPort)
+    }
+
     @Test fun everyProtocolTypeBuildsAnOutbound() {
         val links = listOf(
             vlessTlsLink(),
