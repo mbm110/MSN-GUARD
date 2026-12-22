@@ -7403,12 +7403,11 @@ class MainActivity : Activity() {
                     onPicked = { picked ->
                         // 3.5.43: the pick stays in the field ("none" included);
                         // fromEditor stores no obfs for it.
+                        // 3.5.49 item 23: the pick only records the kind. What the
+                        // boxes held stays in texts while they are hidden, so
+                        // picking none (or salamander) no longer wipes a password
+                        // or a packet size the user had typed.
                         picks["obfs"] = picked
-                        if (picked == "none") texts["obfsPassword"] = ""
-                        if (picked != "gecko") {
-                            texts["minPacketSize"] = ""
-                            texts["maxPacketSize"] = ""
-                        }
                     })
                 val obfs = picks["obfs"].orEmpty().ifBlank { "none" }
                 if (obfs != "none") {

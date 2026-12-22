@@ -45,14 +45,16 @@ internal object ShardOutboundBuilder {
         // 3.5.49 item 21: what the parser already noted (forced MASQUE values,
         // duplicate or valueless query keys) is named here too.
         p.parseNotes?.split("\n")?.forEach { if (it.isNotBlank()) out.add(it) }
-        if (!p.ssPlugin.isNullOrBlank() && !p.ssPlugin.contains("obfs=http")) {
-            out.add("plugin=${p.ssPlugin}: only the reference's obfs=http Shadowsocks plugin is read; the plugin is not carried")
+        val ssPlugin = p.ssPlugin
+        if (!ssPlugin.isNullOrBlank() && !ssPlugin.contains("obfs=http")) {
+            out.add("plugin=$ssPlugin: only the reference's obfs=http Shadowsocks plugin is read; the plugin is not carried")
         }
         if (p.socksVersion == 4) {
             out.add("socks4: the core's socks outbound speaks SOCKS5 only; the version stays in the link but is not honoured")
         }
-        if (p.configType == ShardType.HYSTERIA2 && !p.alpn.isNullOrBlank() && p.alpn.trim() != "h3") {
-            out.add("alpn=${p.alpn}: hysteria2 always uses h3 (as the reference); wrote h3")
+        val alpnValue = p.alpn
+        if (p.configType == ShardType.HYSTERIA2 && !alpnValue.isNullOrBlank() && alpnValue.trim() != "h3") {
+            out.add("alpn=$alpnValue: hysteria2 always uses h3 (as the reference); wrote h3")
         }
         if (p.insecure == true && p.pinnedCA256.isNullOrBlank()) {
             out.add("insecure: the core removed allowInsecure; verification stays on (use pcs/vcn)")
