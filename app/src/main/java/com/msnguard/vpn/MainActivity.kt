@@ -6693,12 +6693,22 @@ class MainActivity : Activity() {
             toastShort(Strings.t("Clipboard is empty"))
             return
         }
-        when (val target = DnsClipboardImport.detect(text)) {
-            DnsClipboardImport.Target.Dns -> importMasterDnsLinks(text, openPage = false)
-            is DnsClipboardImport.Target.Settings -> showSettingsLinkCard(target.link, editing = null)
-            is DnsClipboardImport.Target.V2 -> importV2Links(target.text)
-            DnsClipboardImport.Target.Unrecognized -> toastShort(Strings.t(
-                "Clipboard contains neither a DNS config link nor a Warp settings link"))
+        // 3.5.49 item 29: every family in the text goes to its own destination,
+        // so a mixed clipboard no longer imports one and drops the rest.
+        val targets = DnsClipboardImport.detectAll(text)
+        if (targets.isEmpty()) {
+            toastShort(Strings.t(
+                "Clipboard has no link this app reads: DNS (masterdns, stormdns, cottendns, slipnet), " +
+                    "Warp settings (aether), or a V2 link (vless, trojan, ss, socks, hysteria2, vmess, wireguard, masque)"))
+            return
+        }
+        for (target in targets) {
+            when (target) {
+                DnsClipboardImport.Target.Dns -> importMasterDnsLinks(text, openPage = false)
+                is DnsClipboardImport.Target.Settings -> showSettingsLinkCard(target.link, editing = null)
+                is DnsClipboardImport.Target.V2 -> importV2Links(target.text)
+                DnsClipboardImport.Target.Unrecognized -> {}
+            }
         }
     }
 

@@ -271,7 +271,9 @@ object V2Configs {
         val decoded = ShardUtils.decode(trimmed)
         val body = if (schemeLines(trimmed).isEmpty() && schemeLines(decoded).isNotEmpty()) decoded else trimmed
         val lines = body.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
-        val linkLines = lines.filter { it.contains("://") }
+        // 3.5.49 item 29: a link inside a sentence is taken from its scheme to
+        // the next whitespace (linksInText), not the whole line.
+        val linkLines = linksInText(lines.joinToString("\n"))
         if (linkLines.isEmpty()) return ImportResult(false, 0, 0, 0)
 
         val existing = all(context).mapNotNull { keyOfLink(it.link) }.toMutableSet()
@@ -310,8 +312,28 @@ object V2Configs {
     private fun schemeLines(text: String): List<String> =
         text.lines().map { it.trim() }.filter { it.contains("://") }
 
-    /** True when any line of [text] is a link one of the parsers owns. */
-    fun looksLikeLink(text: String): Boolean = schemeLines(text).any { schemeOf(it) != null }
+    /**
+     * 3.5.49 item 29: a link inside a sentence — from its scheme to the next
+     * whitespace, the way the reference's own aether linkIn finds its scheme
+     * anywhere in the text.
+     */
+    fun linksInText(text: String): List<String> {
+        val out = ArrayList<String>()
+        for (line in text.lines()) {
+            val at = line.indexOf("://")
+            if (at < 0) continue
+            var start = at
+            while (start > 0 && !line[start - 1].isWhitespace()) start--
+            val rest = line.substring(start)
+            val end = rest.indexOfFirst { it.isWhitespace() }
+            val link = if (end < 0) rest else rest.substring(0, end)
+            if (schemeOf(link) != null) out.add(link)
+        }
+        return out
+    }
+
+    /** True when [text] carries a link one of the parsers owns, alone or in a sentence. */
+    fun looksLikeLink(text: String): Boolean = linksInText(text).isNotEmpty()
 
     /** Replaces the link and name of [id]; false when the new settings belong
      *  to another entry, so an edit cannot quietly create a duplicate. */

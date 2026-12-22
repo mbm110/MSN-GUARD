@@ -12,9 +12,18 @@ object DnsClipboardImport {
         data object Unrecognized : Target
     }
 
-    fun detect(text: String): Target = when {
-        SlipNetCrypto.isBundle(text) || MasterDnsConfigs.extractShareLinks(text).isNotEmpty() -> Target.Dns
-        else -> AetherLink.linkIn(text)?.let { Target.Settings(it) }
-            ?: if (V2Configs.looksLikeLink(text)) Target.V2(text) else Target.Unrecognized
+    fun detect(text: String): Target = detectAll(text).firstOrNull() ?: Target.Unrecognized
+
+    /**
+     * 3.5.49 item 29: every family a text carries, each for its own destination —
+     * a mixed clipboard no longer leaves the other families behind in silence.
+     * A DNS payload still comes first, so [detect] keeps its old answer.
+     */
+    fun detectAll(text: String): List<Target> {
+        val out = ArrayList<Target>()
+        if (SlipNetCrypto.isBundle(text) || MasterDnsConfigs.extractShareLinks(text).isNotEmpty()) out.add(Target.Dns)
+        AetherLink.linkIn(text)?.let { out.add(Target.Settings(it)) }
+        if (V2Configs.looksLikeLink(text)) out.add(Target.V2(text))
+        return out
     }
 }
