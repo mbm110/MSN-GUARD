@@ -274,6 +274,8 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
      */
     private var plainTransportRecorded = false
     private var storedConfig: String? = null
+    /** 3.5.49 item 27: the V2 card id the running session was started for. */
+    @Volatile private var pinnedV2Id: String? = null
 
     /**
      * [storedConfig] without the exit pin, kept so retries can drop a dead pin.
@@ -2937,6 +2939,8 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             ACTION_CONNECT -> intent.getStringExtra(EXTRA_CONFIG)?.let { config ->
                 savedSettingsSession = intent.getStringExtra(EXTRA_SAVED_SETTINGS_SESSION)
                 savedV2Session = intent.getStringExtra(EXTRA_SAVED_V2_SESSION)
+                // A fresh user-initiated start re-reads the selection (item 27).
+                pinnedV2Id = null
                 // A fresh user-initiated connect clears both the "user switched it
                 // off" latch and the backoff counter, so a manual retry always
                 // starts from the first, shortest delay.
@@ -4160,8 +4164,12 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
     private fun startV2Tunnel() {
         worker.execute {
             try {
-                val id = profiled().getString(V2Configs.SELECTED_KEY, "") ?: ""
+                // 3.5.49 item 27: the reconnect target is the card this session was
+                // started for, not whatever is selected now.
+                val selectedId = profiled().getString(V2Configs.SELECTED_KEY, "") ?: ""
+                val id = V2Session.reconnectLink(pinnedV2Id, selectedId).orEmpty()
                 val entry = V2Configs.byId(this, id)
+                if (entry != null) pinnedV2Id = entry.id
                 if (entry == null) {
                     error(Strings.t("Select a V2Ray config first"))
                 }
@@ -7415,6 +7423,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
     private fun stopTunnel(notify: Boolean = true, teardownService: Boolean = true) {
         savedSettingsSession = null
         savedV2Session = null
+        pinnedV2Id = null
         stopRequested.set(true)
         // Work 6: one line per chained session with the facts a speed report needs
         // — what carried it, which country it exited from, how long the warm-up

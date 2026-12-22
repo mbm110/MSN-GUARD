@@ -6833,8 +6833,9 @@ class MainActivity : Activity() {
     private var v2ConfigSwitchId: String? = null
     private var v2ConfigPage: View? = null
 
+    /** 3.5.49 item 28: ownership is by card id, so editing the connected card keeps it. */
     private fun ownsV2Session(entry: V2ConfigEntry): Boolean =
-        MsnGuardVpnService.savedV2Session == v2SessionKey(entry)
+        V2Session.owns(MsnGuardVpnService.savedV2Session, entry.id, entry.link)
 
     private fun selectedV2Config(): V2ConfigEntry? {
         val id = preferences().getString(V2Configs.SELECTED_KEY, "").orEmpty()
@@ -6934,12 +6935,15 @@ class MainActivity : Activity() {
             .setTitle(Strings.t("Delete"))
             .setMessage(Strings.tf("Delete %s?", entry.label))
             .setPositiveButton(Strings.t("Delete")) { _, _ ->
+                // 3.5.49 item 28: deleting the connected card ends its session.
+                val wasConnected = ownsV2Session(entry)
                 V2Configs.remove(this, entry.id)
                 if (preferences().getString(V2Configs.SELECTED_KEY, "") == entry.id) {
                     preferences().edit().remove(V2Configs.SELECTED_KEY).apply()
                 }
                 rebuildMasterDnsCards()
                 renderMasterDnsBar()
+                if (wasConnected) disconnectTunnelFromUi()
             }
             .setNegativeButton(Strings.t("Cancel"), null)
             .show()
