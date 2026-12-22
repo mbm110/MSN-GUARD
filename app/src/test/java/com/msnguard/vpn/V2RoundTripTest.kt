@@ -873,6 +873,73 @@ class V2RoundTripTest {
         assertNotNull(V2Configs.parseLine("hysteria2://pw@192.0.2.1#hy2-default-port"))
     }
 
+    // ---- 3.5.49 item 21: what a link carries but the parser overrides or does not read is named ----
+
+    @Test fun aShadowsocksPluginOtherThanObfsHttpIsNamed() {
+        val link = "ss://" + b64("aes-256-gcm:pw") + "@192.0.2.1:8388?plugin=" +
+            enc("v2ray-plugin;tls") + "#ss-plugin"
+        val p = profileOf(link)
+        val notes = ShardOutboundBuilder.notes(p)
+        assertTrue("plugin not named: $notes", notes.any { it.contains("plugin=") && it.contains("v2ray-plugin") })
+        // the reference's obfs=http form is still read and not called dropped
+        val obfs = profileOf("ss://" + b64("aes-256-gcm:pw") + "@192.0.2.1:8388?plugin=" +
+            enc("obfs-local;obfs=http;obfs-host=a.example;path=/x") + "#ss-obfs")
+        assertEquals("http", obfs.headerType)
+        assertEquals("a.example", obfs.host)
+        assertEquals("/x", obfs.path)
+        assertTrue(ShardOutboundBuilder.notes(obfs).none { it.contains("plugin=") })
+    }
+
+    @Test fun socksVersionDistinctionIsKeptAndNamed() {
+        val four = profileOf("socks4://192.0.2.1:1080#s4")
+        assertTrue("socks4 scheme lost: ${V2Configs.toLink(four)}", V2Configs.toLink(four).startsWith("socks4://"))
+        assertTrue(ShardOutboundBuilder.notes(four).any { it.contains("socks4") })
+        val five = profileOf("socks5://192.0.2.1:1080#s5")
+        assertTrue(V2Configs.toLink(five).startsWith("socks://"))
+    }
+
+    @Test fun forcedMasqueAndHysteria2ValuesAreNamed() {
+        val m = profileOf("masque://pw@192.0.2.1:443?publickey=" + enc("cGVlcg") + "&security=none&insecure=1#m")
+        val mn = ShardOutboundBuilder.notes(m).joinToString("\n")
+        assertTrue("forced security not named: $mn", mn.contains("masque: security="))
+        assertTrue("forced insecure not named: $mn", mn.contains("insecure=1"))
+
+        val hy = profileOf("hysteria2://pw@192.0.2.1:443?alpn=h2#hy2")
+        val hyNotes = ShardOutboundBuilder.notes(hy).joinToString("\n")
+        assertTrue("forced alpn not named: $hyNotes", hyNotes.contains("alpn=h2") && hyNotes.contains("h3"))
+        val alpn = ShardOutboundBuilder.outbound(hy, "out-0").getJSONObject("streamSettings")
+            .getJSONObject("tlsSettings").getJSONArray("alpn")
+        assertEquals(1, alpn.length())
+        assertEquals("h3", alpn.getString(0))
+    }
+
+    @Test fun duplicateAndValuelessQueryKeysAreNamed() {
+        val p = profileOf("vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+            "?encryption=none&security=tls&sni=a.example&sni=b.example&fp#dup")
+        val n = ShardOutboundBuilder.notes(p).joinToString("\n")
+        assertTrue("duplicate key not named: $n", n.contains("sni") && n.contains("2 times"))
+        assertTrue("valueless key not named: $n", n.contains("fp") && n.contains("no value"))
+    }
+
+    @Test fun commonBooleanSpellingsAreRead() {
+        val t = profileOf("vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+            "?encryption=none&security=tls&insecure=true&esr=true#bool")
+        assertEquals(true, t.insecure)
+        assertEquals(true, t.enableSessionResumption)
+        val f = profileOf("vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+            "?encryption=none&security=tls&insecure=0&esr=false#bool2")
+        assertEquals(false, f.insecure)
+        assertEquals(false, f.enableSessionResumption)
+        // vmess JSON booleans
+        val vm = profileOf("vmess://" + b64(JSONObject().apply {
+            put("v", "2"); put("ps", "x"); put("add", "192.0.2.1"); put("port", "443")
+            put("id", "11111111-2222-3333-4444-555555555555"); put("aid", "0"); put("net", "tcp")
+            put("tls", "tls"); put("esr", true); put("insecure", true)
+        }.toString()))
+        assertEquals(true, vm.insecure)
+        assertEquals(true, vm.enableSessionResumption)
+    }
+
     @Test fun everyProtocolTypeBuildsAnOutbound() {
         val links = listOf(
             vlessTlsLink(),
