@@ -797,10 +797,17 @@ object V2Configs {
         fun headerOf(network: String?): String = headers[networkKey(network)].orEmpty()
 
         /** Leaving [from] for [to] with its own header pick, the way host/path switch. */
-        fun headerSwitch(from: String?, to: String?, headerType: String?): String =
-            headerType.orEmpty()
+        fun headerSwitch(from: String?, to: String?, headerType: String?): String {
+            val was = networkKey(from)
+            if (hasHeaderPick(was)) headers[was] = headerType.orEmpty()
+            return if (hasHeaderPick(networkKey(to))) headerOf(to) else ""
+        }
 
         companion object {
+            /** Only tcp and kcp show a header type box; the others never store one. */
+            fun hasHeaderPick(network: String?): Boolean =
+                networkKey(network).let { it == "tcp" || it == "kcp" }
+
             /** The aliases links carry (splithttp, raw) land on the transport they mean. */
             fun networkKey(network: String?): String =
                 ShardNetwork.fromString(network?.trim()?.takeIf { it.isNotEmpty() })
@@ -990,7 +997,11 @@ object V2Configs {
             flow = if (isVless || type == ShardType.TROJAN) picks["flow"]?.ifBlank { null } else draft.flow,
             username = if (isSocks) nb("username") else draft.username,
             network = network,
-            headerType = if (hasNetwork) picks["headerType"]?.ifBlank { null } else draft.headerType,
+            // 3.5.49 item 16: only tcp and kcp have a header type box; a
+            // network without one keeps the profile's own value, never the
+            // pick that was left behind by the network switched away from.
+            headerType = if (hasNetwork && NetworkFieldMemory.hasHeaderPick(network))
+                picks["headerType"]?.ifBlank { null } else draft.headerType,
             host = if ((hasNetwork && showsHost) || isMasque) nb("host") else draft.host,
             path = if ((hasNetwork && showsPath) || isMasque) nb("path") else draft.path,
             headers = if (isMasque) nb("headers") else draft.headers,

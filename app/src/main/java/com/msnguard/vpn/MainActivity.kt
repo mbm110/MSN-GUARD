@@ -7069,7 +7069,7 @@ class MainActivity : Activity() {
         val switches = state.switches
         // 3.5.46: host and path stay per network while the editor is open —
         // ws -> grpc -> ws shows each network's own pair (NetworkFieldMemory).
-        val netFields = V2Configs.NetworkFieldMemory(picks["network"], texts["host"], texts["path"])
+        val netFields = V2Configs.NetworkFieldMemory(picks["network"], texts["host"], texts["path"], picks["headerType"])
         var shownNetwork = V2Configs.NetworkFieldMemory.networkKey(picks["network"])
 
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -7483,13 +7483,19 @@ class MainActivity : Activity() {
                     )
                     texts["host"] = h
                     texts["path"] = p
-                    shownNetwork = V2Configs.NetworkFieldMemory.networkKey(picked)
                     val headers = when (picked) {
                         "tcp" -> V2Configs.tcpHeaderOptions()
                         "kcp" -> V2Configs.kcpHeaderOptions()
                         else -> null
                     }
-                    if (headers != null && picks["headerType"] !in headers) picks["headerType"] = "none"
+                    if (headers != null) {
+                        // 3.5.49 item 16: the header type is remembered per
+                        // network too; a network seen for the first time starts
+                        // at none, and a network without a box never borrows one.
+                        picks["headerType"] = netFields
+                            .headerSwitch(shownNetwork, picked, picks["headerType"]).ifEmpty { "none" }
+                    }
+                    shownNetwork = V2Configs.NetworkFieldMemory.networkKey(picked)
                 })
                 val headerOptions: List<String> = when (network) {
                     "grpc" -> V2Configs.grpcModeOptions()

@@ -312,7 +312,9 @@ class Editor(unittest.TestCase):
             '"xhttp" -> "xhttpMode"',
             '"xdrive" -> "xdriveService"',
             'else -> "headerType"',
-            'if (headers != null && picks["headerType"] !in headers) picks["headerType"] = "none"',
+            'if (headers != null) {',
+            # 3.5.49 item 16: the header pick is remembered per network too.
+            '.headerSwitch(shownNetwork, picked, picks["headerType"]).ifEmpty { "none" }',
         ):
             self.assertIn(pin, self.EDIT)
 
