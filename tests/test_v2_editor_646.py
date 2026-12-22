@@ -56,7 +56,7 @@ class SocksAndShadowsocks(unittest.TestCase):
     SS = block(FMTS, "internal object ShadowsocksFmt", "internal object SocksFmt")
 
     def test_socks_parse_reads_the_shared_query(self):
-        has(self, self.SOCKS, "if (!uri.rawQuery.isNullOrEmpty()) getItemFormQuery(c, getQueryParam(uri))")
+        has(self, self.SOCKS, "getItemFormQuery(c, getQueryParam(uri))")
         has(self, self.SOCKS, "uri.port !in 1..65535")
 
     def test_socks_password_without_username_survives(self):

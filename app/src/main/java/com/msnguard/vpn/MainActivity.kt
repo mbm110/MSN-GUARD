@@ -7662,6 +7662,14 @@ class MainActivity : Activity() {
                 fail("security", Strings.t("TLS"))
                 return@createSettingsButton
             }
+            // 3.5.49 items 18/19: the rest of what the core would refuse — an
+            // unknown security, an unlisted targetStrategy, a Shadowsocks
+            // method left empty — is refused here with its own reason.
+            V2Configs.inputProblem(out)?.let { (field, why) ->
+                ConnectionLog.record("V2 config not saved: $why")
+                fail(field, why)
+                return@createSettingsButton
+            }
             fun jsonOk(value: String?): Boolean =
                 value.isNullOrBlank() || try {
                     org.json.JSONObject(value)

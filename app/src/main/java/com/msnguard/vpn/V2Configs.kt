@@ -1,6 +1,7 @@
 package com.msnguard.vpn
 
 import android.content.Context
+import com.msnguard.vpn.shard.ShardDialMode
 import com.msnguard.vpn.shard.ShardNetwork
 import com.msnguard.vpn.shard.ShardOutboundBuilder
 import com.msnguard.vpn.shard.ShardProfile
@@ -89,7 +90,7 @@ object V2Configs {
     fun parseLine(line: String): ShardProfile? {
         val trimmed = line.trim()
         val type = schemeOf(trimmed) ?: return null
-        return try {
+        val parsed = try {
             when (type) {
                 ShardType.VLESS -> VlessFmt.parse(trimmed)
                 ShardType.TROJAN -> TrojanFmt.parse(trimmed)
@@ -103,6 +104,9 @@ object V2Configs {
         } catch (_: Exception) {
             null
         }
+        // 3.5.49 item 19: a link the core could not dial is not imported at all.
+        if (parsed == null || inputProblem(parsed) != null) return null
+        return parsed
     }
 
     /**
@@ -110,7 +114,27 @@ object V2Configs {
      * before it is imported or built. Null when it is complete and valid; else
      * the editor field to show the reason on and the reason itself.
      */
-    fun inputProblem(p: ShardProfile): Pair<String, String>? = null
+    fun inputProblem(p: ShardProfile): Pair<String, String>? {
+        val port = p.serverPort
+        val portOk = if (p.configType == ShardType.HYSTERIA2 && port.isNullOrBlank()) true
+        else port?.toIntOrNull()?.let { it in 1..65535 } == true
+        if (!portOk) return "serverPort" to "Enter a valid port"
+
+        val type = p.configType
+        val needsSecret = type == ShardType.VLESS || type == ShardType.VMESS ||
+            type == ShardType.TROJAN || type == ShardType.SHADOWSOCKS || type == ShardType.HYSTERIA2
+        if (needsSecret && p.password.isNullOrBlank()) return "password" to "Password cannot be empty"
+        if (type == ShardType.SHADOWSOCKS && p.method.isNullOrBlank()) return "method" to "Method cannot be empty"
+
+        val sec = p.security
+        if (!sec.isNullOrBlank() && sec != "tls" && sec != "reality")
+            return "security" to "Invalid security: $sec"
+        ShardDialMode.problem(p.dialMode)?.let { return "dialMode" to it }
+        val ts = p.targetStrategy?.trim()
+        if (!ts.isNullOrBlank() && ts !in targetStrategyOptions())
+            return "targetStrategy" to "Unsupported targetStrategy: $ts"
+        return null
+    }
 
     // ---- duplicate identity ----
 
