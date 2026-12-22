@@ -7725,6 +7725,13 @@ class MainActivity : Activity() {
                 toastShort(Strings.t("This settings link could not be read"))
                 return@createSettingsButton
             }
+            // 3.5.49 item 25: the save is as strict as the connect — a profile the
+            // builder would refuse never reaches the store.
+            V2Configs.refusal(out)?.let { why ->
+                ConnectionLog.record("V2 config not saved: $why")
+                fail("server", why)
+                return@createSettingsButton
+            }
             val sort = V2Configs.typeLabel(out.configType)
             if (current != null) {
                 if (!V2Configs.update(this, current.id, link, out.remarks)) {
@@ -7743,6 +7750,9 @@ class MainActivity : Activity() {
                     "${out.server}:${out.serverPort} \u00b7 network=${out.network ?: "tcp"} \u00b7 " +
                     "security=${out.security ?: "none"} \u00b7 dialMode=${out.dialMode ?: "default"}"
             )
+            // 3.5.49 item 25: every parameter this build drops or ignores is
+            // named at save time, not only when the session starts.
+            V2Configs.saveNotes(out).forEach { ConnectionLog.record("V2 save note: $it") }
             rebuildMasterDnsCards()
             renderMasterDnsBar()
             closeV2ConfigEditor()

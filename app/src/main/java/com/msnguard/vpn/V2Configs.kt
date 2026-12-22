@@ -381,7 +381,8 @@ object V2Configs {
      * 3.5.49 item 25: what a save must report — every parameter the pinned core
      * drops or ignores. Stub: today the save reports nothing.
      */
-    fun saveNotes(profile: ShardProfile): List<String> = emptyList()
+    fun saveNotes(profile: ShardProfile): List<String> =
+        com.msnguard.vpn.shard.ShardOutboundBuilder.notes(profile)
 
     fun refusal(profile: ShardProfile): String? = try {
         // The builder writes a flat outbound for these two, but this build
