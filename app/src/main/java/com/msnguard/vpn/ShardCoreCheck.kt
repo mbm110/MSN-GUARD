@@ -111,9 +111,13 @@ object ShardCoreCheck {
             ?: lines.firstOrNull { it.contains("Failed to start", ignoreCase = true) }
             ?: lines.firstOrNull { it.contains("failed to", ignoreCase = true) }
         if (failLine != null) {
+            // 3.5.47: no explicit missingDelimiterValue — passing failLine as
+            // the fallback made the second substringAfter return the WHOLE line
+            // whenever it lacked "Failed to start: ", repeating the prefix in
+            // the reason the result carried.
             val clean = failLine
-                .substringAfter("Failed to load config: ", failLine)
-                .substringAfter("Failed to start: ", failLine)
+                .substringAfter("Failed to load config: ")
+                .substringAfter("Failed to start: ")
                 .trim()
             return Verdict.Refused("the core refuses it: " + clean.take(200))
         }

@@ -352,9 +352,7 @@ class ShardCoreCheckTest {
             plainLink("192.0.2.10"),
             plainLink("192.0.2.11"),
         ).joinToString("\n")
-        val parsed = ShardConfigs.parseCounted(body).first
-        assertNotNull("all three links must parse", parsed)
-        val nodes = parsed!!
+        val nodes = ShardConfigs.parseCounted(body).first
         assertEquals(3, nodes.size)
 
         val dropped = ShardConfigs.probeBatch(context, nodes, 20000) {

@@ -77,6 +77,9 @@ class AcceptedOnlyOnTheCoresOwnSuccessLine(unittest.TestCase):
         )
         self.assertIn('return Verdict.Unchecked("the core exited $exit with no output")', CORE_CHECK)
         self.assertIn("fun verdictFromTestOutput(exit: Int, output: String): Verdict", CORE_CHECK)
+        # the reason is the core's words alone, never the "Failed to load config:" prefix
+        self.assertIn('.substringAfter("Failed to load config: ")\n                .substringAfter("Failed to start: ")', CORE_CHECK)
+        self.assertNotIn('.substringAfter("Failed to start: ", failLine)', CORE_CHECK)
 
     def test_problem_from_test_output_carries_every_non_accepted_answer(self):
         body = CORE_CHECK[CORE_CHECK.index("fun problemFromTestOutput("):]
