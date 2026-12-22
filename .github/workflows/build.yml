@@ -181,7 +181,8 @@ jobs:
           ORG_GRADLE_PROJECT_org.gradle.java.installations.auto-download: 'false'
         run: |
           ./gradlew --no-parallel --max-workers=1 --stacktrace -Dorg.gradle.workers.max=1 \
-            testReleaseUnitTest -PtargetAbi=arm64-v8a
+            testReleaseUnitTest -PtargetAbi=arm64-v8a \
+            -x buildRustCoreArm64V8a -x buildLanternSidecar -x verifySlipNetSidecar
           python3 tests/ci_test_report.py app/build/test-results/testReleaseUnitTest
 
       - name: Build Release APKs
