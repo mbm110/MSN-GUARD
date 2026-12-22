@@ -12,6 +12,11 @@ on:
         required: false
         default: false
         type: boolean
+      tests_only:
+        description: 'Run only the JVM unit tests (no APK build, no uploads)'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build:
@@ -50,6 +55,7 @@ jobs:
       # Radiance is built as a separate novpn PIE sidecar, never a gomobile
       # AAR (Psiphon already owns libgojni.so and go.Seq in this app).
       - name: Set up Go for Lantern sidecar
+        if: ${{ !inputs.tests_only }}
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.10'
@@ -57,6 +63,7 @@ jobs:
           cache-dependency-path: core/lanternbridge/go.sum
 
       - name: Install Rust and targets
+        if: ${{ !inputs.tests_only }}
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
           source $HOME/.cargo/env
@@ -65,6 +72,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
       - name: Verify automatic retry order
+        if: ${{ !inputs.tests_only }}
         run: |
           set -eu
           src=core/aether/src/sni_retry.rs
@@ -79,6 +87,7 @@ jobs:
           done
 
       - name: Verify the automatic name order and the name proof
+        if: ${{ !inputs.tests_only }}
         run: |
           set -eu
           rejected() {
@@ -108,6 +117,7 @@ jobs:
         run: python3 tests/check_foreign_exit.py
 
       - name: Setup signing keystore
+        if: ${{ !inputs.tests_only }}
         env:
           AETHERY_KEYSTORE_BASE64: ${{ secrets.AETHERY_KEYSTORE_BASE64 }}
           AETHERY_KEYSTORE_PASSWORD: ${{ secrets.AETHERY_KEYSTORE_PASSWORD }}
@@ -122,6 +132,7 @@ jobs:
           EOF
 
       - name: Build hev-socks5-tunnel (ndk-build)
+        if: ${{ !inputs.tests_only }}
         run: |
           set -e
           NDK=$ANDROID_HOME/ndk/26.3.11579264
@@ -142,6 +153,7 @@ jobs:
       # the run continues with a loud warning, because an empty or half list
       # would silently send Iranian traffic through the relay.
       - name: Refresh the Foxy Iran domain list (best effort)
+        if: ${{ !inputs.tests_only }}
         continue-on-error: true
         run: |
           set +e
@@ -157,7 +169,23 @@ jobs:
           rm -f /tmp/iran-domains.committed
           exit 0
 
+      - name: Run JVM unit tests only
+        if: ${{ inputs.tests_only }}
+        env:
+          AETHERY_KEYSTORE_PASSWORD: ${{ secrets.AETHERY_KEYSTORE_PASSWORD }}
+          AETHERY_KEY_ALIAS: ${{ secrets.AETHERY_KEY_ALIAS }}
+          AETHERY_KEY_PASSWORD: ${{ secrets.AETHERY_KEY_PASSWORD }}
+          MSN_IDENTITY_RELAY_HMAC: ${{ secrets.MSN_IDENTITY_RELAY_HMAC }}
+          SLIPNET_CONFIG_KEY: ${{ secrets.SLIPNET_CONFIG_KEY }}
+          MSN_CONFIG_KEY: ${{ secrets.MSN_CONFIG_KEY }}
+          ORG_GRADLE_PROJECT_org.gradle.java.installations.auto-download: 'false'
+        run: |
+          ./gradlew --no-parallel --max-workers=1 --stacktrace -Dorg.gradle.workers.max=1 \
+            testReleaseUnitTest -PtargetAbi=arm64-v8a
+          python3 tests/ci_test_report.py app/build/test-results/testReleaseUnitTest
+
       - name: Build Release APKs
+        if: ${{ !inputs.tests_only }}
         env:
           AETHERY_KEYSTORE_PASSWORD: ${{ secrets.AETHERY_KEYSTORE_PASSWORD }}
           AETHERY_KEY_ALIAS: ${{ secrets.AETHERY_KEY_ALIAS }}
@@ -204,6 +232,7 @@ jobs:
           echo "built:"; ls -lh dist/
 
       - name: Verify APK signatures
+        if: ${{ !inputs.tests_only }}
         run: |
           SIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           for apk in dist/*.apk; do
@@ -218,6 +247,7 @@ jobs:
           done
 
       - name: Rename versioned APKs
+        if: ${{ !inputs.tests_only }}
         run: |
           VERSION=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
           test -n "$VERSION"
@@ -228,17 +258,23 @@ jobs:
           done
 
       - name: Upload APKs
+        if: ${{ !inputs.tests_only }}
         uses: actions/upload-artifact@v4
         with:
           name: apks-v${{ env.APP_VERSION }}
           path: dist/MSN-GUARD-v${{ env.APP_VERSION }}-*.apk
 
       - name: Upload ARM64 APK only
+        if: ${{ !inputs.tests_only }}
         uses: actions/upload-artifact@v4
         with:
           name: arm64-v8a-apk-v${{ env.APP_VERSION }}
           path: dist/MSN-GUARD-v${{ env.APP_VERSION }}-arm64-v8a.apk
           if-no-files-found: error
+
+      - name: V2 unit-test report
+        if: always() && inputs.tests_only
+        run: python3 tests/ci_test_report.py app/build/test-results/testReleaseUnitTest
 
       - name: Preserve unit-test evidence
         if: always()
@@ -249,5 +285,5 @@ jobs:
           if-no-files-found: ignore
 
       - name: Deliver verified ARM64 snapshot (explicit opt-in only)
-        if: github.event_name == 'workflow_dispatch' && inputs.deliver_apk && github.ref == 'refs/heads/dns-buttons-pingng'
+        if: ${{ !inputs.tests_only }} && github.event_name == 'workflow_dispatch' && inputs.deliver_apk && github.ref == 'refs/heads/dns-buttons-pingng'
         run: python3 scripts/publish-apk-snapshot.py
