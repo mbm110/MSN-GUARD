@@ -461,35 +461,36 @@ internal object ShardOutboundBuilder {
         stream.put("security", sec.ifEmpty { null } ?: return)
         if (sec != "tls" && sec != "reality") return
 
+        // 3.5.49 item 17: the two securities share serverName/fingerprint only.
+        // TLS-only keys go to tlsSettings, Reality-only keys to realitySettings —
+        // a leftover value from the other security is never written under this one.
         val tls = JSONObject().apply {
-            // allowInsecure is gone from the core (it refuses the config); the
-            // replacement it names is pinnedPeerCertSha256 / verifyPeerCertByName.
             if (!sni.isNullOrBlank()) put("serverName", sni)
             if (!p.fingerPrint.isNullOrBlank()) put("fingerprint", p.fingerPrint)
-            // The reference's toOutboundHysteria2 sets alpn = "h3" outright;
-            // the core's hysteria listener offers only h3.
-            val alpnList = if (p.configType == ShardType.HYSTERIA2) listOf("h3") else alpnProtocols(p.alpn)
-            if (alpnList.isNotEmpty()) put("alpn", JSONArray().apply { alpnList.forEach { put(it) } })
-            if (!p.cipherSuites.isNullOrBlank()) put("cipherSuites", p.cipherSuites)
-            val curves = alpnProtocols(p.curvePreferences)
-            if (curves.isNotEmpty()) put("curvePreferences", JSONArray().apply { curves.forEach { put(it) } })
-            if (p.enableSessionResumption == true) put("enableSessionResumption", true)
-            if (!p.echConfigList.isNullOrBlank()) put("echConfigList", p.echConfigList)
-            if (!p.verifyPeerCertByName.isNullOrBlank()) put("verifyPeerCertByName", p.verifyPeerCertByName)
-            if (!p.pinnedCA256.isNullOrBlank()) put("pinnedPeerCertSha256", p.pinnedCA256)
-            if (!p.publicKey.isNullOrBlank()) put("publicKey", p.publicKey)
-            if (!p.shortId.isNullOrBlank()) put("shortId", p.shortId)
-            if (!p.spiderX.isNullOrBlank()) put("spiderX", p.spiderX)
-            if (!p.mldsa65Verify.isNullOrBlank()) put("mldsa65Verify", p.mldsa65Verify)
         }
         if (sec == "tls") {
-            // 3.5.44: the ECH outbound is a whole outbound, appended to the
-            // config's outbounds by ShardConfigs.tunnelConfig; tlsSettings only
-            // names its tag, through echSockopt.dialerProxy, as the pinned core
-            // reads it. The reference's `echOutbound` field is transient there.
-            echOutbound(p)?.let { tls.put("echSockopt", JSONObject().put("dialerProxy", it.getString("tag"))) }
+            tls.apply {
+                val alpnList = if (p.configType == ShardType.HYSTERIA2) listOf("h3") else alpnProtocols(p.alpn)
+                if (alpnList.isNotEmpty()) put("alpn", JSONArray().apply { alpnList.forEach { put(it) } })
+                if (!p.cipherSuites.isNullOrBlank()) put("cipherSuites", p.cipherSuites)
+                val curves = alpnProtocols(p.curvePreferences)
+                if (curves.isNotEmpty()) put("curvePreferences", JSONArray().apply { curves.forEach { put(it) } })
+                if (p.enableSessionResumption == true) put("enableSessionResumption", true)
+                if (!p.echConfigList.isNullOrBlank()) put("echConfigList", p.echConfigList)
+                if (!p.verifyPeerCertByName.isNullOrBlank()) put("verifyPeerCertByName", p.verifyPeerCertByName)
+                if (!p.pinnedCA256.isNullOrBlank()) put("pinnedPeerCertSha256", p.pinnedCA256)
+                // 3.5.44: the ECH outbound is a whole outbound, appended to the
+                // config's outbounds by ShardConfigs.tunnelConfig; tlsSettings only
+                // names its tag, through echSockopt.dialerProxy, as the pinned core
+                // reads it. The reference's `echOutbound` field is transient there.
+                echOutbound(p)?.let { tls.put("echSockopt", JSONObject().put("dialerProxy", it.getString("tag"))) }
+            }
             stream.put("tlsSettings", tls)
         } else {
+            if (!p.publicKey.isNullOrBlank()) tls.put("publicKey", p.publicKey)
+            if (!p.shortId.isNullOrBlank()) tls.put("shortId", p.shortId)
+            if (!p.spiderX.isNullOrBlank()) tls.put("spiderX", p.spiderX)
+            if (!p.mldsa65Verify.isNullOrBlank()) tls.put("mldsa65Verify", p.mldsa65Verify)
             stream.put("realitySettings", tls)
         }
     }
