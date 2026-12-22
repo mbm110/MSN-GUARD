@@ -377,6 +377,12 @@ object V2Configs {
      * when the outbound builds. The builder is the source of truth: its
      * `Unsupported` message is what the log and the screen show.
      */
+    /**
+     * 3.5.49 item 25: what a save must report — every parameter the pinned core
+     * drops or ignores. Stub: today the save reports nothing.
+     */
+    fun saveNotes(profile: ShardProfile): List<String> = emptyList()
+
     fun refusal(profile: ShardProfile): String? = try {
         // The builder writes a flat outbound for these two, but this build
         // carries no wireguard/masque outbound shape on the xray path, so the
