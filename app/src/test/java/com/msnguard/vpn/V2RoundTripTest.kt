@@ -32,14 +32,70 @@ class V2RoundTripTest {
     @get:Rule val files = TemporaryFolder()
 
     // The generators only read preferences/cache here. No Android runtime or network is needed.
+    // A small in-memory store backs it, so an import that writes entries can be read back.
+    private val store = HashMap<String, Any?>()
+
+    private val editor: SharedPreferences.Editor = object : SharedPreferences.Editor {
+        override fun putString(key: String, value: String?): SharedPreferences.Editor {
+            store[key] = value
+            return this
+        }
+
+        override fun putStringSet(key: String, values: MutableSet<String>?): SharedPreferences.Editor {
+            store[key] = values
+            return this
+        }
+
+        override fun putInt(key: String, value: Int): SharedPreferences.Editor {
+            store[key] = value
+            return this
+        }
+
+        override fun putLong(key: String, value: Long): SharedPreferences.Editor {
+            store[key] = value
+            return this
+        }
+
+        override fun putFloat(key: String, value: Float): SharedPreferences.Editor {
+            store[key] = value
+            return this
+        }
+
+        override fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor {
+            store[key] = value
+            return this
+        }
+
+        override fun remove(key: String): SharedPreferences.Editor {
+            store.remove(key)
+            return this
+        }
+
+        override fun clear(): SharedPreferences.Editor {
+            store.clear()
+            return this
+        }
+
+        override fun commit(): Boolean = true
+
+        override fun apply() {}
+    }
+
     private val preferences = Proxy.newProxyInstance(
         SharedPreferences::class.java.classLoader,
         arrayOf(SharedPreferences::class.java),
     ) { _, method, args ->
+        val key = args?.getOrNull(0) as? String
         when (method.name) {
-            "getString", "getStringSet", "getInt", "getLong", "getFloat", "getBoolean" -> args!![1]
-            "contains" -> false
-            "getAll" -> emptyMap<String, Any>()
+            "getString" -> (store[key] as? String) ?: args!![1]
+            "getStringSet" -> (store[key] as? Set<*>) ?: args!![1]
+            "getInt" -> (store[key] as? Int) ?: args!![1]
+            "getLong" -> (store[key] as? Long) ?: args!![1]
+            "getFloat" -> (store[key] as? Float) ?: args!![1]
+            "getBoolean" -> (store[key] as? Boolean) ?: args!![1]
+            "contains" -> store.containsKey(key)
+            "getAll" -> HashMap(store)
+            "edit" -> editor
             else -> error("Unexpected preferences operation: ${method.name}")
         }
     } as SharedPreferences
@@ -617,6 +673,74 @@ class V2RoundTripTest {
         assertEquals("192.0.2.1", out.getJSONObject("settings").getString("address"))
         assertEquals(443, out.getJSONObject("settings").getInt("port"))
         assertEquals("tls", out.getJSONObject("streamSettings").getString("security"))
+    }
+
+    // ---- 3.5.49 item 15: a simple link with no query ----
+
+    /**
+     * A simple link carries no `?` at all. Its parse leaves the query-only
+     * defaults empty, while the saved link writes them out — so the first save
+     * changed the profile's identity and an equivalent copy was not seen as a
+     * duplicate. Both are asserted here per protocol.
+     */
+    private val simpleLinks = listOf(
+        "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443#vless-simple",
+        "trojan://secret@192.0.2.1:443#trojan-simple",
+        "socks://192.0.2.1:1080#socks-simple",
+        "socks://${enc("user:pass")}@192.0.2.1:1080#socks-user-simple",
+        "ss://${b64("aes-256-gcm:secret")}@192.0.2.1:8388#ss-simple",
+        "ss://chacha20-ietf-poly1305:legacysecret@192.0.2.1:8388#ss-legacy-simple",
+        "hysteria2://secret@192.0.2.1:443#hy2-simple",
+    )
+
+    @Test fun aSimpleLinkWithoutQueryKeepsItsProfileOnFirstSave() {
+        for (link in simpleLinks) {
+            val draft = profileOf(link)
+            val saved = save(draft, V2Configs.editorState(draft))
+            assertEquals(
+                "the first save changed the profile of $link",
+                V2Configs.key(draft),
+                V2Configs.key(saved),
+            )
+            val reopened = profileOf(V2Configs.toLink(saved))
+            assertEquals(
+                "reopen after save changed the profile of $link",
+                V2Configs.key(draft),
+                V2Configs.key(reopened),
+            )
+        }
+    }
+
+    @Test fun twoEquivalentSimpleLinksAreDuplicatesAndDifferentOnesDoNotCollide() {
+        val pairs = simpleLinks.map { link ->
+            val draft = profileOf(link)
+            link to V2Configs.toLink(save(draft, V2Configs.editorState(draft)))
+        }
+        for ((link, savedLink) in pairs) {
+            // the simple link and the link its own save wrote are the same tunnel
+            assertEquals(
+                "an equivalent copy of $link was not recognised",
+                V2Configs.keyOfLink(link),
+                V2Configs.keyOfLink(savedLink),
+            )
+        }
+        // importing every simple link together with its saved copy: one entry each
+        val batch = V2Configs.importText(
+            context,
+            pairs.joinToString("\n") { it.first + "\n" + it.second },
+        )
+        assertEquals("each simple link should be added once", pairs.size, batch.added)
+        assertEquals("each equivalent copy should be one duplicate", pairs.size, batch.duplicates)
+        assertEquals("every simple link should parse", 0, batch.failed)
+
+        // different tunnels stay apart: ports and hosts differ, so no false collision
+        store.clear()
+        val different = V2Configs.importText(
+            context,
+            "socks://192.0.2.1:1080#a\nsocks://192.0.2.1:1081#b\nsocks://192.0.2.2:1080#c",
+        )
+        assertEquals("three different simple socks links collided", 3, different.added)
+        assertEquals(0, different.duplicates)
     }
 
     @Test fun everyProtocolTypeBuildsAnOutbound() {
