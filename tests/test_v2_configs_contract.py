@@ -50,7 +50,7 @@ class ClipboardBranch(unittest.TestCase):
     def test_fourth_target_and_detection(self):
         self.assertIn("data class V2(val text: String) : Target", IMPORT)
         self.assertIn("V2Configs.looksLikeLink(text)", IMPORT)
-        self.assertIn("if (V2Configs.looksLikeLink(text)) Target.V2(text) else Target.Unrecognized", IMPORT)
+        self.assertIn("if (V2Configs.looksLikeLink(text)) out.add(Target.V2(text))", IMPORT)
         # Dns and Settings keep priority: the https link is still the settings owner.
         detect = block(IMPORT, "fun detect(text: String)", "\n}")
         self.assertLess(detect.index("Target.Dns"), detect.index("Target.Settings"))
@@ -138,7 +138,7 @@ class SelectionAndDial(unittest.TestCase):
 
     def test_session_ownership_and_switch_generation(self):
         fn = block(MAIN, "private fun ownsV2Session(", "private fun selectedV2Config")
-        self.assertIn("MsnGuardVpnService.savedV2Session == v2SessionKey(entry)", fn)
+        self.assertIn("V2Session.owns(MsnGuardVpnService.savedV2Session, entry.id, entry.link)", fn)
         disc = block(MAIN, "MsnGuardVpnService.STATUS_DISCONNECTED -> {", "override fun onCreate")
         self.assertIn("pendingV2Session = null", disc)
         self.assertIn("onV2DialTapped()", disc)
@@ -395,15 +395,15 @@ class Editor(unittest.TestCase):
     def test_obfs_fields_follow_the_obfs_pick(self):
         for pin in (
             'pick("obfs", Strings.t("Obfs type"), V2Configs.obfsOptions(), form',
-            'picks["obfs"] = picked',
-            'if (picked == "none") texts["obfsPassword"] = ""',
-            'if (picked != "gecko") {',
+            'V2Configs.onObfsPicked(picks, picked)',
             'val obfs = picks["obfs"].orEmpty().ifBlank { "none" }',
             'if (obfs != "none") {',
             'text("obfsPassword", Strings.t("Obfs password"), form)',
             'if (obfs == "gecko") {',
         ):
             self.assertIn(pin, self.EDIT)
+        # 3.5.49 item 23: the pick no longer wipes what it hides
+        self.assertNotIn('texts["obfsPassword"] = ""', self.EDIT)
 
     def test_the_certificate_fingerprint_button(self):
         for pin in (

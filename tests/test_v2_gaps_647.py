@@ -22,8 +22,8 @@ JVM = read("app", "src", "test", "java", "com", "msnguard", "vpn", "V2RoundTripT
 
 class Version(unittest.TestCase):
     def test_version_is_648_and_3_5_46(self):
-        self.assertIn("versionCode = 650", GRADLE)
-        self.assertIn('versionName = "3.5.48"', GRADLE)
+        self.assertIn("versionCode = 651", GRADLE)
+        self.assertIn('versionName = "3.5.49"', GRADLE)
 
 
 class EchHelperInTheProbePath(unittest.TestCase):

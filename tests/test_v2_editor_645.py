@@ -97,8 +97,8 @@ class VmessRoundTrip(unittest.TestCase):
             'spiderX = s("spx")',
             'mldsa65Verify = s("pqv")',
             '"reality" -> "reality"',
-            'enableSessionResumption = j.optString("esr") == "1"',
-            '"1" -> true',
+            'enableSessionResumption = ShardUtils.boolOf(j.optString("esr")) == true',
+            'true -> true',
             # 3.5.46: "0" and absent both read false (the reference's default)
             'else -> false',
         ):
@@ -235,7 +235,7 @@ class FetchAndNotes(unittest.TestCase):
 
 class ObfsAndRebuild(unittest.TestCase):
     def test_obfs_pick_stays_in_the_field(self):
-        has(self, MAIN, 'picks["obfs"] = picked')
+        has(self, MAIN, 'V2Configs.onObfsPicked(picks, picked)')
         self.assertNotIn('picks["obfs"] = if (picked == "none") "" else picked', MAIN)
         # fromEditor still stores no obfs for "none".
         has(self, V2, 'obfs = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else draft.obfs,')

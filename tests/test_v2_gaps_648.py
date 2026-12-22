@@ -29,8 +29,8 @@ JVM = read("app", "src", "test", "java", "com", "msnguard", "vpn", "V2RoundTripT
 
 class Version(unittest.TestCase):
     def test_version_is_648_and_3_5_46(self):
-        self.assertIn("versionCode = 650", GRADLE)
-        self.assertIn('versionName = "3.5.48"', GRADLE)
+        self.assertIn("versionCode = 651", GRADLE)
+        self.assertIn('versionName = "3.5.49"', GRADLE)
 
 
 class HelperIsCheckedByTheCore(unittest.TestCase):
@@ -184,9 +184,10 @@ class HostPathPerNetwork(unittest.TestCase):
     """item 5 — the host/path boxes belong to the network that shows them."""
 
     def test_memory_class_and_its_use_in_the_editor(self):
-        self.assertIn("class NetworkFieldMemory(initialNetwork: String?, host: String?, path: String?)", V2)
+        self.assertIn("class NetworkFieldMemory(", V2)
+        self.assertIn("headerType: String? = null,", V2)
         self.assertIn("fun switch(from: String?, to: String?, host: String, path: String): Pair<String, String>", V2)
-        self.assertIn('val netFields = V2Configs.NetworkFieldMemory(picks["network"], texts["host"], texts["path"])', MAIN)
+        self.assertIn('val netFields = V2Configs.NetworkFieldMemory(picks["network"], texts["host"], texts["path"], picks["headerType"])', MAIN)
         self.assertIn("netFields.switch(", MAIN)
         self.assertIn("shownNetwork = V2Configs.NetworkFieldMemory.networkKey(picked)", MAIN)
 

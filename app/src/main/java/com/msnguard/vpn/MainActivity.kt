@@ -6697,9 +6697,7 @@ class MainActivity : Activity() {
         // so a mixed clipboard no longer imports one and drops the rest.
         val targets = DnsClipboardImport.detectAll(text)
         if (targets.isEmpty()) {
-            toastShort(Strings.t(
-                "Clipboard has no link this app reads: DNS (masterdns, stormdns, cottendns, slipnet), " +
-                    "Warp settings (aether), or a V2 link (vless, trojan, ss, socks, hysteria2, vmess, wireguard, masque)"))
+            toastShort(Strings.t("Clipboard has no link this app reads: DNS (masterdns, stormdns, cottendns, slipnet), Warp settings (aether), or a V2 link (vless, trojan, ss, socks, hysteria2, vmess, wireguard, masque)"))
             return
         }
         for (target in targets) {

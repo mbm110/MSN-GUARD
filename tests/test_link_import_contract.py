@@ -310,7 +310,7 @@ class DeepLink(unittest.TestCase):
 
     def test_clipboard_and_link_use_the_same_import(self):
         paste = UI[UI.index("private fun pasteMasterDnsLink()"):]
-        self.assertIn("importMasterDnsLinks(text, openPage = false)", paste[:900])
+        self.assertIn("importMasterDnsLinks(text, openPage = false)", paste[:1800])
 
     def test_a_link_opens_the_page_but_never_connects(self):
         body = UI[UI.index("private fun importMasterDnsLinks("):UI.index("private fun handleShareLinkIntent(")]
@@ -349,8 +349,8 @@ class VersionPins(unittest.TestCase):
 
     def test_gradle(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 650", gradle)
-        self.assertIn('versionName = "3.5.48"', gradle)
+        self.assertIn("versionCode = 651", gradle)
+        self.assertIn('versionName = "3.5.49"', gradle)
 
     def test_no_stale_pin_survives(self):
         for rel in (
@@ -360,8 +360,8 @@ class VersionPins(unittest.TestCase):
             "tests/test_cottendns_contract.py",
         ):
             text = read(rel)
-            self.assertIn("versionCode = 650", text, rel)
-            self.assertIn('versionName = "3.5.48"', text, rel)
+            self.assertIn("versionCode = 651", text, rel)
+            self.assertIn('versionName = "3.5.49"', text, rel)
             self.assertNotIn("versionCode = 554", text, rel)
             self.assertNotIn('versionName = "3.4.46"', text, rel)
 
