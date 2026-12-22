@@ -3,6 +3,7 @@ package com.msnguard.vpn
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import com.msnguard.vpn.shard.ShardDialMode
 import com.msnguard.vpn.shard.ShardOutboundBuilder
 import com.msnguard.vpn.shard.ShardProfile
 import org.json.JSONObject
@@ -11,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -786,6 +788,89 @@ class V2RoundTripTest {
         val reopened = profileOf(V2Configs.toLink(save(draft, state)))
         assertEquals("tcp", reopened.network)
         assertEquals("http", reopened.headerType)
+    }
+
+    // ---- 3.5.49 item 17: no key written under the wrong security ----
+
+    @Test fun tlsSettingsNeverCarryRealityKeysAndRealityNeverCarriesTlsOnlyKeys() {
+        // A TLS link that still carries Reality's hidden fields (pbk/sid/spx/pqv).
+        val tlsLink = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+            "?encryption=none&type=ws&security=tls&sni=example.com&alpn=h2&fp=chrome" +
+            "&pbk=cHVibGlja2V5&sid=abcd&spx=%2F&pqv=verify&path=%2Fws#tls-with-reality-leftovers"
+        val tlsStream = ShardOutboundBuilder.outbound(profileOf(tlsLink), "out-0").getJSONObject("streamSettings")
+        assertEquals("tls", tlsStream.getString("security"))
+        val tls = tlsStream.getJSONObject("tlsSettings")
+        for (k in listOf("publicKey", "shortId", "spiderX", "mldsa65Verify")) {
+            assertFalse("tlsSettings must not carry Reality's $k", tls.has(k))
+        }
+        assertEquals("example.com", tls.getString("serverName"))
+        assertEquals("chrome", tls.getString("fingerprint"))
+
+        // A Reality link that still carries TLS-only fields.
+        val realityLink = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+            "?encryption=none&type=tcp&security=reality&sni=example.com&fp=chrome" +
+            "&pbk=cHVibGlja2V5&sid=abcd&spx=%2F&pqv=verify" +
+            "&alpn=h2&cs=aes&esr=1&ech=abc&vcn=example.com&pcs=xyz#reality-with-tls-leftovers"
+        val rStream = ShardOutboundBuilder.outbound(profileOf(realityLink), "out-0").getJSONObject("streamSettings")
+        assertEquals("reality", rStream.getString("security"))
+        val r = rStream.getJSONObject("realitySettings")
+        for (k in listOf("alpn", "cipherSuites", "curvePreferences", "enableSessionResumption",
+            "echConfigList", "verifyPeerCertByName", "pinnedPeerCertSha256")) {
+            assertFalse("realitySettings must not carry TLS-only $k", r.has(k))
+        }
+        assertEquals("cHVibGlja2V5", r.getString("publicKey"))
+        assertEquals("abcd", r.getString("shortId"))
+    }
+
+    // ---- 3.5.49 item 18: an invalid value is refused with a reason ----
+
+    @Test fun invalidSecurityDialModeAndTargetStrategyAreRefusedWithAReason() {
+        val base = profileOf(
+            "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none&type=tcp&security=tls#base"
+        )
+        assertNull("a complete profile has no problem", V2Configs.inputProblem(base))
+
+        val badSecurity = V2Configs.inputProblem(base.copy(security = "xtls"))
+        assertNotNull("an unknown security must be refused", badSecurity)
+        assertEquals("security", badSecurity!!.first)
+
+        val badDial = V2Configs.inputProblem(base.copy(dialMode = "ttl.700"))
+        assertNotNull("a broken dialMode must be refused", badDial)
+        assertEquals("dialMode", badDial!!.first)
+        assertEquals(ShardDialMode.problem("ttl.700"), badDial.second)
+
+        val badStrategy = V2Configs.inputProblem(base.copy(targetStrategy = "UseTheForce"))
+        assertNotNull("a custom targetStrategy must be refused", badStrategy)
+        assertEquals("targetStrategy", badStrategy!!.first)
+        assertNull("a listed targetStrategy is fine", V2Configs.inputProblem(base.copy(targetStrategy = "UseIPv4")))
+    }
+
+    // ---- 3.5.49 item 19: an incomplete link is never imported ----
+
+    @Test fun incompleteInputIsNeverImported() {
+        val vmessBadPort = "vmess://" + b64(JSONObject().apply {
+            put("v", "2"); put("ps", "x"); put("add", "192.0.2.1"); put("port", "70000")
+            put("id", "11111111-2222-3333-4444-555555555555"); put("aid", "0"); put("net", "tcp")
+        }.toString())
+        val cases = listOf(
+            "vless port 70000" to "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:70000?encryption=none#vless",
+            "trojan port 0" to "trojan://pw@192.0.2.1:0?security=tls#trojan",
+            "ss port 65536" to "ss://YWVzLTEyOC1nY206cGFzcw@192.0.2.1:65536#ss",
+            "socks port 70000" to "socks://192.0.2.1:70000#socks",
+            "hysteria2 port 70000" to "hysteria2://pw@192.0.2.1:70000#hy2",
+            "vmess port 70000" to vmessBadPort,
+            "vless without id" to "vless://@192.0.2.1:443?encryption=none#vless",
+            "trojan without password" to "trojan://@192.0.2.1:443?security=tls#trojan",
+            "hysteria2 without auth" to "hysteria2://192.0.2.1:443#hy2",
+            "shadowsocks without password" to "ss://" + b64("aes-128-gcm:") + "@192.0.2.1:8388#ss",
+            "shadowsocks without method" to "ss://" + b64(":cGFzcw==") + "@192.0.2.1:8388#ss",
+        )
+        val accepted = cases.filter { (_, link) -> V2Configs.parseLine(link) != null }.map { it.first }
+        assertTrue("accepted incomplete links: $accepted", accepted.isEmpty())
+        // the complete ones still come in
+        assertNotNull(V2Configs.parseLine("vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none#ok"))
+        assertNotNull(V2Configs.parseLine("socks://192.0.2.1:1080#socks-no-auth"))
+        assertNotNull(V2Configs.parseLine("hysteria2://pw@192.0.2.1#hy2-default-port"))
     }
 
     @Test fun everyProtocolTypeBuildsAnOutbound() {
