@@ -337,10 +337,20 @@ object ShardConfigs {
      * @param node the SHARD node
      * @param tag the outbound tag routing rules will point at.
      */
-    fun outbound(context: Context, node: ShardNode, tag: String, mux: Boolean = true): JSONObject {
-        val customIp = getCustomCfIp(context)
+    fun outbound(context: Context, node: ShardNode, tag: String, mux: Boolean = true, useCustomIp: Boolean = true): JSONObject {
+        // 3.5.48: an imported V2 config is a pinned node whose address is what
+        // the user wrote; the SHARD pool's custom Cloudflare IP must not replace
+        // it (startPinned passes useCustomIp = false). Where the replacement is
+        // applied — the SHARD pool path only — it is said in the log.
+        val customIp = if (useCustomIp) getCustomCfIp(context) else ""
         val profile = node.toShardProfile().apply {
-            if (customIp.isNotEmpty()) server = customIp
+            if (customIp.isNotEmpty()) {
+                val original = server.orEmpty()
+                server = customIp
+                if (original != customIp) {
+                    ConnectionLog.record("SHARD: server $original replaced by the custom IP $customIp")
+                }
+            }
             // ECH lookup pair fallback: only a DNS-verified pair replaces the
             // subscription value (same outer name preferred) — otherwise
             // verbatim, so carriers where the original pair still works are
@@ -720,11 +730,14 @@ object ShardConfigs {
         reverseUdp: Boolean = false,
         // SHARD's plaintext DNS-over-TCP must test the node, not FakeDNS/direct.
         browserDnsTcp: Boolean = false,
+        // 3.5.48: false for a pinned imported V2 config — its address is the
+        // user's, never the SHARD pool's custom Cloudflare IP.
+        useCustomIp: Boolean = true,
     ): String {
         // Keep the Exit outbound un-muxed. WireGuard's UDP handshake needs the
         // plain VLESS transport here; mux can reuse the wrong TLS/SNI session and
         // produces the certificate mismatch seen only on WireGuard Exit.
-        val proxy = outbound(context, node, "proxy", mux = reverseUdp)
+        val proxy = outbound(context, node, "proxy", mux = reverseUdp, useCustomIp = useCustomIp)
         if (dialViaPort != null && !reverseChain) {
             val stream = proxy.optJSONObject("streamSettings") ?: JSONObject().also { proxy.put("streamSettings", it) }
             val sockopt = stream.optJSONObject("sockopt") ?: JSONObject().also { stream.put("sockopt", it) }

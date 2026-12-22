@@ -206,7 +206,12 @@ class FetchAndNotes(unittest.TestCase):
     def test_the_tls_half_logs_ok_and_failed(self):
         has(self, self.BTN, 'ConnectionLog.record("V2 cert fetch: TLS $server:')
         has(self, self.BTN, " failed\")")
-        has(self, self.BTN, " ok\")")
+        # 3.5.48: the ok line also names the serverName it fetched for, and the
+        # fetch uses the outbound's own serverName (3.5.48 item 24).
+        has(self, self.BTN, ' ok" +')
+        has(self, self.BTN, " · serverName=")
+        has(self, self.BTN, 'optString("serverName")')
+        has(self, self.BTN, 'Strings.t("Replace the %s?")')
 
     def test_uses_quic_follows_the_reference_rule(self):
         has(self, CERT, "fun usesQuic(type: ShardType, alpn: String?): Boolean {")

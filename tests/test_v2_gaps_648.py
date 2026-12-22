@@ -29,8 +29,8 @@ JVM = read("app", "src", "test", "java", "com", "msnguard", "vpn", "V2RoundTripT
 
 class Version(unittest.TestCase):
     def test_version_is_648_and_3_5_46(self):
-        self.assertIn("versionCode = 649", GRADLE)
-        self.assertIn('versionName = "3.5.47"', GRADLE)
+        self.assertIn("versionCode = 650", GRADLE)
+        self.assertIn('versionName = "3.5.48"', GRADLE)
 
 
 class HelperIsCheckedByTheCore(unittest.TestCase):
@@ -79,20 +79,28 @@ class QueryKeys(unittest.TestCase):
         return out
 
     def allowed_of(self, body):
-        allowed = set(self.base_keys)
-        for m in re.finditer(
-                r'queryKeys: Set<String> get\(\) = (?:BASE_QUERY_KEYS \+ setOf\((.*?)\)|BASE_QUERY_KEYS \+ "([^"]+)"|BASE_QUERY_KEYS)\n',
-                body, re.S):
-            allowed |= set(re.findall(r'"([^"]+)"', m.group(1) or ""))
+        allowed = set()
+        m = re.search(
+            r'queryKeys: Set<String> get\(\) = BASE_QUERY_KEYS(?:\s*\+\s*(?:setOf\((.*?)\)|"([^"]+)"))?\n',
+            body, re.S)
+        if m:
+            allowed |= set(self.base_keys)
+            if m.group(1):
+                allowed |= set(re.findall(r'"([^"]+)"', m.group(1)))
             if m.group(2):
                 allowed.add(m.group(2))
+        # 3.5.48: a parser whose list is only what IT reads (WireguardFmt) writes
+        # plain setOf(...) with no base keys.
+        m2 = re.search(r'queryKeys: Set<String> get\(\) = setOf\((.*?)\)\n', body, re.S)
+        if m2:
+            allowed |= set(re.findall(r'"([^"]+)"', m2.group(1)))
         return allowed
 
     def test_every_parser_declares_its_query_keys(self):
         for name, body in self._objects().items():
             if "getQueryParam" in body or "qp[" in body:
                 self.assertRegex(body, r"override val queryKeys", f"{name} reads query keys")
-                self.assertGreaterEqual(len(self.allowed_of(body)), len(self.base_keys), name)
+                self.assertGreater(len(self.allowed_of(body)), 0, name)
 
     def test_no_parser_reads_a_key_it_does_not_declare(self):
         base_read = set(re.findall(r'qp\["([^"]+)"\]', BASE))
@@ -103,7 +111,11 @@ class QueryKeys(unittest.TestCase):
         for name, body in self._objects().items():
             if name == "VmessFmt":
                 continue
-            read = set(re.findall(r'qp\["([^"]+)"\]', body)) | base_read
+            read = set(re.findall(r'qp\["([^"]+)"\]', body))
+            # 3.5.48: the base keys are only read through getItemFormQuery; a
+            # parser that does not call it (WireguardFmt) does not read them.
+            if "getItemFormQuery(" in body:
+                read |= base_read
             unread = sorted(read - self.allowed_of(body))
             self.assertEqual([], unread, f"{name} reads keys it does not declare: {unread}")
 

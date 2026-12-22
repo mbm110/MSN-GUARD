@@ -435,14 +435,22 @@ object V2Configs {
             else -> "vless"
         }
         val user = when (p.configType) {
-            ShardType.SHADOWSOCKS -> ShardUtils.encode(SHADOWSOCKS_SEP(p))
-            // The reference's SocksFmt.toUri: base64 of "user:password", or ":"
-            // when nothing is set, without padding. SocksFmt.parse reads it back.
-            // 3.5.44: a password with no user keeps its ":password" form, so
-            // saving no longer drops it.
-            ShardType.SOCKS -> ShardUtils.encode(
-                p.username.orEmpty() + ":" + p.password.orEmpty(),
-                true,
+            // 3.5.48: percent-encode the base64 userinfo. Standard base64 can
+            // carry '/', which java.net.URI does not allow in userinfo — the
+            // saved SS/SOCKS link then failed to parse (the share link too)
+            // exactly for passwords/usernames whose base64 has that delimiter.
+            // Every parser reads uri.userInfo (percent-decoded), so it gets the
+            // same base64 back.
+            ShardType.SHADOWSOCKS -> ShardUtils.encodeURIComponent(ShardUtils.encode(SHADOWSOCKS_SEP(p)))
+            // The reference's SocksFmt.toUri: base64 of "user:password", or
+            // ":password" for a password without a username (3.5.44: keeps it
+            // instead of dropping it), without padding; percent-encoded for
+            // the same reason as Shadowsocks above.
+            ShardType.SOCKS -> ShardUtils.encodeURIComponent(
+                ShardUtils.encode(
+                    p.username.orEmpty() + ":" + p.password.orEmpty(),
+                    true,
+                )
             )
             else -> ShardUtils.encodeURIComponent(p.password.orEmpty())
         }

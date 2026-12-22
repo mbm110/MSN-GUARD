@@ -1185,6 +1185,11 @@ class MainActivity : Activity() {
         if (requestCode == VPN_REQUEST && resultCode == RESULT_OK) {
             pendingConfig?.let(::connect)
         } else if (requestCode == VPN_REQUEST) {
+            // 3.5.48: a refused VPN consent drops the pending V2 session too —
+            // otherwise the DNS bar keeps the card in "Connecting…" and the main
+            // dial could start V2 from its own button.
+            pendingV2Session = null
+            renderMasterDnsBar()
             showDisconnected(Strings.t("VPN permission required"))
         }
         pendingConfig = null
@@ -7284,7 +7289,16 @@ class MainActivity : Activity() {
                 }
                 if (fetchingCert) return@createSettingsButton
                 fetchingCert = true
-                val sni = texts["sni"].orEmpty().ifBlank { null }
+                // 3.5.48: fetch for the very name the generated outbound writes
+                // as tlsSettings.serverName (the sni box, else the transport
+                // host/authority, else the server) — before this only the box's
+                // sni was used, so a ws/xhttp host or a grpc authority was
+                // ignored and the fetched pin belonged to another name.
+                val sni: String? = try {
+                    com.msnguard.vpn.shard.ShardOutboundBuilder.outbound(built, "proxy")
+                        .optJSONObject("streamSettings")?.optJSONObject("tlsSettings")
+                        ?.optString("serverName")?.takeIf { it.isNotBlank() }
+                } catch (_: Exception) { null }
                 Thread {
                     val sha = com.msnguard.vpn.shard.V2CertFingerprint.fetchTls(
                         server, if (port > 0) port else 443, sni,
@@ -7295,10 +7309,29 @@ class MainActivity : Activity() {
                             ConnectionLog.record("V2 cert fetch: TLS $server:${if (port > 0) port else 443} failed")
                             toastShort(Strings.t("Certificate fingerprint fetch failed"))
                         } else {
-                            texts["pinnedCA256"] = sha
-                            ConnectionLog.record("V2 cert fetch: TLS $server:${if (port > 0) port else 443} ok")
-                            toastShort(Strings.t("Certificate fingerprint fetched"))
-                            rebuild()
+                            val applySha = {
+                                texts["pinnedCA256"] = sha
+                                ConnectionLog.record(
+                                    "V2 cert fetch: TLS $server:${if (port > 0) port else 443} ok" +
+                                        " · serverName=${sni.orEmpty()}"
+                                )
+                                toastShort(Strings.t("Certificate fingerprint fetched"))
+                                rebuild()
+                            }
+                            // 3.5.48: replacing an existing pin asks first.
+                            val held = texts["pinnedCA256"].orEmpty().trim()
+                            if (held.isNotEmpty() && held != sha) {
+                                androidx.appcompat.app.AlertDialog.Builder(this)
+                                    .setTitle(
+                                        Strings.t("Replace the %s?")
+                                            .format(Strings.t("Certificate fingerprint (SHA-256)"))
+                                    )
+                                    .setPositiveButton(Strings.t("Replace")) { _, _ -> applySha() }
+                                    .setNegativeButton(android.R.string.cancel, null)
+                                    .show()
+                            } else {
+                                applySha()
+                            }
                         }
                     }
                 }.start()

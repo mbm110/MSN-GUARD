@@ -36,8 +36,8 @@ JVM = read("app", "src", "test", "java", "com", "msnguard", "vpn", "ShardCoreChe
 
 class Version(unittest.TestCase):
     def test_version_is_649_and_3_5_47(self):
-        self.assertIn("versionCode = 649", GRADLE)
-        self.assertIn('versionName = "3.5.47"', GRADLE)
+        self.assertIn("versionCode = 650", GRADLE)
+        self.assertIn('versionName = "3.5.48"', GRADLE)
 
     def test_no_stale_648_pin_survives_elsewhere(self):
         for f in os.listdir(os.path.join(ROOT, "tests")):

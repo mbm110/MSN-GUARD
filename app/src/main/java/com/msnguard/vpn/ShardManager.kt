@@ -601,7 +601,7 @@ object ShardManager {
         }
         val config = try {
             ShardConfigs.tunnelConfig(
-                context, node, listenHost, port, logLevel, browserDnsTcp = true,
+                context, node, listenHost, port, logLevel, browserDnsTcp = true, useCustomIp = false,
             )
         } catch (e: Exception) {
             val why = e.message ?: e.javaClass.simpleName

@@ -340,8 +340,13 @@ internal object VmessFmt {
  * link being dropped at import.
  */
 internal object WireguardFmt : ShardFmtBase() {
-    override val queryKeys: Set<String> get() = BASE_QUERY_KEYS + setOf(
-        "publickey", "presharedkey", "address", "dns", "reserved", "finalmask", "finalMask",
+    // 3.5.48: only the keys this parser actually reads. The base query keys
+    // (type/host/path/security/sni/…) are never read by WireguardFmt, so a
+    // WireGuard link carrying them used to drop them silently on the first
+    // save; with them out of this list unkeptKeys names each in the log.
+    override val queryKeys: Set<String> get() = setOf(
+        "publickey", "presharedkey", "address", "mtu", "dns", "reserved", "fm", "finalmask", "finalMask",
+        "dialMode", "targetStrategy",
     )
 
     fun parse(str: String): ShardProfile? = try {
