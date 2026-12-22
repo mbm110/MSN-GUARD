@@ -62,9 +62,14 @@ class V2ProtocolMatrixTest {
         roundTrip("vless://11111111-2222-3333-4444-555555555555@192.0.2.1:65535?encryption=none#hi")
     }
 
-    // WireGuard and MASQUE are refused on this path; item 33 asserts that refusal, not connectivity.
+    // 3.5.49 item 33: WireGuard and MASQUE are refused explicitly on the V2 xray
+    // path. The test asserts the refusal, and never claims either one connects.
     @Test fun wireguardAndMasqueAreRefusedExplicitly() {
         val wg = V2Configs.parseLine("wireguard://pk@192.0.2.1:51820?publickey=pub#w")
-        if (wg != null) assertTrue(V2Configs.refusal(wg) != null)
+        assertNotNull("wireguard must parse so its refusal can be checked", wg)
+        assertTrue("wireguard must be refused: ${V2Configs.refusal(wg!!)}", V2Configs.refusal(wg) != null)
+        val masque = V2Configs.parseLine("masque://key@192.0.2.1:443?publickey=cGVlcg&address=10.0.0.2#m")
+        assertNotNull("masque must parse so its refusal can be checked", masque)
+        assertTrue("masque must be refused: ${V2Configs.refusal(masque!!)}", V2Configs.refusal(masque) != null)
     }
 }
