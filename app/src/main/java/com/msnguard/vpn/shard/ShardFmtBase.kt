@@ -20,6 +20,13 @@ internal open class ShardFmtBase {
         }.toMap()
     }
 
+    /** 3.5.49 item 21: the spellings a link uses for a boolean flag. */
+    fun boolOf(value: String?): Boolean? = when (value?.trim()?.lowercase()) {
+        "1", "true", "yes", "on" -> true
+        "0", "false", "no", "off" -> false
+        else -> null
+    }
+
     fun getItemFormQuery(config: ShardProfile, qp: Map<String, String>) {
         // 3.5.44: the link's type may be an alias (splithttp, raw); the profile
         // stores the transport it means, so the builder and the editor see one name.
@@ -52,8 +59,8 @@ internal open class ShardFmtBase {
         if (config.security != "tls" && config.security != "reality") config.security = null
         val allowKeys = arrayOf("insecure", "allowInsecure", "allow_insecure")
         config.insecure = when {
-            allowKeys.any { qp[it] == "1" } -> true
-            allowKeys.any { qp[it] == "0" } -> false
+            allowKeys.any { boolOf(qp[it]) == true } -> true
+            allowKeys.any { boolOf(qp[it]) == false } -> false
             else -> false
         }
         config.sni = qp["sni"]
@@ -61,7 +68,7 @@ internal open class ShardFmtBase {
         config.alpn = qp["alpn"]
         config.cipherSuites = qp["cs"]
         config.curvePreferences = qp["cp"]
-        config.enableSessionResumption = qp["esr"] == "1"
+        config.enableSessionResumption = boolOf(qp["esr"]) == true
         config.echConfigList = qp["ech"]
         config.echOutbound = qp["echOutbound"]
         config.verifyPeerCertByName = qp["vcn"]

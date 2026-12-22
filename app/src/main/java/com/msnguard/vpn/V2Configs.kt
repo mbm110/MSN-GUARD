@@ -106,7 +106,33 @@ object V2Configs {
         }
         // 3.5.49 item 19: a link the core could not dial is not imported at all.
         if (parsed == null || inputProblem(parsed) != null) return null
+        // 3.5.49 item 21: duplicate keys and keys without a value are seen, not
+        // silently folded by toMap().
+        val issues = queryIssues(trimmed)
+        if (issues.isNotEmpty()) {
+            parsed.parseNotes = (parsed.parseNotes?.split("\n")?.filter { it.isNotBlank() } ?: emptyList())
+                .plus(issues).joinToString("\n")
+        }
         return parsed
+    }
+
+    /** 3.5.49 item 21: duplicate keys and keys without a value in a link's query. */
+    private fun queryIssues(line: String): List<String> {
+        val q = line.substringBefore('#').substringAfter('?', "")
+        if (q.isEmpty()) return emptyList()
+        val out = ArrayList<String>()
+        val seen = HashMap<String, Int>()
+        for (part in q.split("&")) {
+            if (part.isEmpty()) continue
+            val i = part.indexOf('=')
+            val key = if (i < 0) part else part.substring(0, i)
+            if (i < 0) out.add("query key '$key' has no value")
+            seen[key] = (seen[key] ?: 0) + 1
+        }
+        seen.filter { it.value > 1 }.forEach { (k, n) ->
+            out.add("query key '$k' appears $n times; the last one wins")
+        }
+        return out
     }
 
     /**
@@ -459,7 +485,8 @@ object V2Configs {
             ShardType.VLESS -> "vless"
             ShardType.TROJAN -> "trojan"
             ShardType.SHADOWSOCKS -> "ss"
-            ShardType.SOCKS -> "socks"
+            // 3.5.49 item 21: socks4:// keeps its scheme (the version distinction).
+            ShardType.SOCKS -> if (p.socksVersion == 4) "socks4" else "socks"
             ShardType.HYSTERIA2 -> "hysteria2"
             ShardType.WIREGUARD -> "wireguard"
             ShardType.MASQUE -> "masque"

@@ -70,6 +70,12 @@ data class ShardProfile(
     var xdriveSecrets: String? = null,      // xdrive transport: comma-separated secrets
     var xdriveExtra: String? = null,        // xdrive transport: extra JSON
     var browserDialerMode: String? = null,  // Disable / OkHttp / WebView
+    // 3.5.49 item 21: what the link carried that the parser overrides or does
+    // not read — the Shadowsocks plugin, a socks4:// scheme, forced MASQUE
+    // values, duplicate or valueless query keys. notes() names them in the log.
+    var ssPlugin: String? = null,
+    var socksVersion: Int? = null,
+    var parseNotes: String? = null,
 ) {
     companion object {
         fun create(type: ShardType) = ShardProfile(configType = type)

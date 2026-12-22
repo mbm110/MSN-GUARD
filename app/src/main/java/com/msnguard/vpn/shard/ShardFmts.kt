@@ -70,6 +70,9 @@ internal object ShadowsocksFmt : ShardFmtBase() {
         // before the plugin's obfs=http shape is laid over it, as the
         // reference lays its editor values over the same fields.
         getItemFormQuery(config, qp)
+        // 3.5.49 item 21: the plugin travels with the profile so notes() can name
+        // a form this build does not read (only the reference's obfs=http is).
+        config.ssPlugin = qp["plugin"]?.takeIf { it.isNotBlank() }
         if (qp["plugin"]?.contains("obfs=http") == true) {
             val pairs = HashMap<String, String>()
             for (p in qp["plugin"]?.split(";") ?: emptyList()) {
@@ -109,6 +112,9 @@ internal object SocksFmt : ShardFmtBase() {
         val uri = URI(ShardUtils.fixIllegalUrl(str))
         if (ShardUtils.idnHost(uri).isEmpty() || uri.port !in 1..65535) return null
         val c = ShardProfile.create(ShardType.SOCKS)
+        // 3.5.49 item 21: keep the scheme's version (socks4:// vs socks5://) so a
+        // save writes the same scheme back; the builder names the core's limit.
+        c.socksVersion = if (str.trim().startsWith("socks4://", true)) 4 else 5
         c.remarks = ShardUtils.decodeURIComponent(uri.fragment.orEmpty()).let { if (it.isEmpty()) "none" else it }
         c.server = ShardUtils.idnHost(uri)
         c.serverPort = uri.port.toString()
@@ -416,6 +422,16 @@ internal object MasqueFmt : ShardFmtBase() {
             localAddress = qp["address"] ?: ""
             remoteDNS = qp["dns"] ?: ""
             headers = qp["headers"]?.takeIf { it.isNotBlank() }
+            // 3.5.49 item 21: the reference forces the masque shape over whatever
+            // the link said; name each value that was overridden so the log says so.
+            val forced = ArrayList<String>()
+            if (!qp["security"].isNullOrBlank() && qp["security"] != "tls")
+                forced.add("masque: security=${qp["security"]} forced to tls")
+            if (!qp["type"].isNullOrBlank() && !qp["type"].equals("masque", true))
+                forced.add("masque: type=${qp["type"]} forced to masque")
+            if (boolOf(qp["insecure"]) == true || boolOf(qp["allowInsecure"]) == true)
+                forced.add("masque: insecure=1 forced off (MASQUE runs over TLS)")
+            if (forced.isNotEmpty()) parseNotes = forced.joinToString("\n")
         }
     } catch (_: Exception) { null }
 }
