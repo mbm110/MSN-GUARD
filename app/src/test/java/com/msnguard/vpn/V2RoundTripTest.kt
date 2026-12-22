@@ -952,7 +952,9 @@ class V2RoundTripTest {
         wgState.texts["mtu"] = ""
         val wgSaved = save(wg, wgState)
         assertEquals("cleared MTU was written back", null, wgSaved.mtu)
-        assertEquals("a cleared MTU must not come back", null, profileOf(V2Configs.toLink(wgSaved)).mtu)
+        // the reference's own default: WireguardFmt.parse fills an absent mtu
+        // with WIREGUARD_LOCAL_MTU (1420), so the reopened box shows 1420 again
+        assertEquals("1420", profileOf(V2Configs.toLink(wgSaved)).mtu)
 
         val kcp = profileOf(
             "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none&type=kcp&mtu=1350&tti=50#kcp"
@@ -996,6 +998,26 @@ class V2RoundTripTest {
         val hySaved = save(hy, hyState)
         assertEquals("", hySaved.serverPort)
         assertEquals("443", profileOf(V2Configs.toLink(hySaved)).serverPort)
+    }
+
+    @Test fun pickingAnotherObfsKindDoesNotWipeWhatItHides() {
+        val hy = profileOf(
+            "hysteria2://pw@192.0.2.1:443?security=tls&obfs=gecko&obfs-password=s3cr3t" +
+                "&minPacketSize=600&maxPacketSize=1300#hy"
+        )
+        val st = V2Configs.editorState(hy)
+        assertEquals("s3cr3t", st.texts["obfsPassword"])
+        V2Configs.onObfsPicked(st.picks, "none")
+        assertEquals("none", st.picks["obfs"])
+        assertEquals("picking none must not wipe the password", "s3cr3t", st.texts["obfsPassword"])
+        assertEquals("600", st.texts["minPacketSize"])
+        assertEquals("1300", st.texts["maxPacketSize"])
+        // going back to gecko finds them again, and the save keeps them
+        V2Configs.onObfsPicked(st.picks, "gecko")
+        val saved = save(hy, st)
+        assertEquals("gecko", saved.obfs)
+        assertEquals("s3cr3t", saved.obfsPassword)
+        assertEquals("600", saved.minPacketSize)
     }
 
     @Test fun everyProtocolTypeBuildsAnOutbound() {

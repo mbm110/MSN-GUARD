@@ -310,9 +310,11 @@ internal object VmessFmt {
             alpn = s("alpn")
             cipherSuites = s("cs")
             curvePreferences = s("cp")
-            enableSessionResumption = j.optString("esr") == "1"
-            insecure = when (j.optString("insecure")) {
-                "1" -> true
+            // 3.5.49 item 21: a JSON boolean (true/false) and the common
+            // spellings read like "1"/"0".
+            enableSessionResumption = ShardUtils.boolOf(j.optString("esr")) == true
+            insecure = when (ShardUtils.boolOf(j.optString("insecure"))) {
+                true -> true
                 // 3.5.46: absent reads false — the reference's own default
                 // (ProfileItem.insecure: Boolean = false) and what every other
                 // parser's getItemFormQuery stores; the editor's switch off then

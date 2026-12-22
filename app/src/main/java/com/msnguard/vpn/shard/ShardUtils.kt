@@ -8,6 +8,13 @@ import java.util.Locale
 import java.util.UUID
 
 internal object ShardUtils {
+    /** 3.5.49 item 21: the spellings a link uses for a boolean flag. */
+    fun boolOf(value: String?): Boolean? = when (value?.trim()?.lowercase()) {
+        "1", "true", "yes", "on" -> true
+        "0", "false", "no", "off" -> false
+        else -> null
+    }
+
     fun decode(text: String?): String = tryDecodeBase64(text) ?: text?.trimEnd('=')?.let { tryDecodeBase64(it) }.orEmpty()
 
     private fun tryDecodeBase64(text: String?): String? {

@@ -695,6 +695,15 @@ object V2Configs {
     fun ssMethodOptions(): List<String> = listOf("aes-256-gcm", "aes-128-gcm", "chacha20-poly1305", "chacha20-ietf-poly1305", "xchacha20-poly1305", "xchacha20-ietf-poly1305", "none", "plain", "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305")
     fun obfsOptions(): List<String> = listOf("none", "salamander", "gecko")
 
+    /**
+     * 3.5.49 item 23: picking an obfs kind only records the kind. What the boxes
+     * hold (obfs password, min/max packet size) stays in texts while hidden, so
+     * a pick no longer wipes a value the user had typed.
+     */
+    fun onObfsPicked(picks: MutableMap<String, String>, picked: String) {
+        picks["obfs"] = picked
+    }
+
     /** The reference's finalMask presets: names and the exact JSON each pick puts in the field. */
     val finalMaskPresetNames: List<String> = listOf("tlshello-0-len (0-104-1-0-0-114-1-1-11)", "tlshello (6-98-1-0-0-114-1-1-11)", "udp-noise (rnd-24-1200-1230)", "merge")
     val finalMaskPresetValues: List<String> = listOf(

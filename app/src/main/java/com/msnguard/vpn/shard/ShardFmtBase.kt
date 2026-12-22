@@ -21,11 +21,7 @@ internal open class ShardFmtBase {
     }
 
     /** 3.5.49 item 21: the spellings a link uses for a boolean flag. */
-    fun boolOf(value: String?): Boolean? = when (value?.trim()?.lowercase()) {
-        "1", "true", "yes", "on" -> true
-        "0", "false", "no", "off" -> false
-        else -> null
-    }
+    fun boolOf(value: String?): Boolean? = ShardUtils.boolOf(value)
 
     fun getItemFormQuery(config: ShardProfile, qp: Map<String, String>) {
         // 3.5.44: the link's type may be an alias (splithttp, raw); the profile
