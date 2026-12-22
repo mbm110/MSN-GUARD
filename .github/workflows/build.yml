@@ -286,5 +286,5 @@ jobs:
           if-no-files-found: ignore
 
       - name: Deliver verified ARM64 snapshot (explicit opt-in only)
-        if: ${{ !inputs.tests_only }} && github.event_name == 'workflow_dispatch' && inputs.deliver_apk && github.ref == 'refs/heads/dns-buttons-pingng'
+        if: ${{ !inputs.tests_only && github.event_name == 'workflow_dispatch' && inputs.deliver_apk && github.ref == 'refs/heads/dns-buttons-pingng' }}
         run: python3 scripts/publish-apk-snapshot.py
