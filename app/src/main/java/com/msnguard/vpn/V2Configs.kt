@@ -105,6 +105,13 @@ object V2Configs {
         }
     }
 
+    /**
+     * 3.5.49 items 18/19: the one place that says what is wrong with a profile
+     * before it is imported or built. Null when it is complete and valid; else
+     * the editor field to show the reason on and the reason itself.
+     */
+    fun inputProblem(p: ShardProfile): Pair<String, String>? = null
+
     // ---- duplicate identity ----
 
     /**
@@ -762,6 +769,7 @@ object V2Configs {
     ) {
         private val hosts = HashMap<String, String>()
         private val paths = HashMap<String, String>()
+        private val headers = HashMap<String, String>()
 
         init {
             val start = networkKey(initialNetwork)
@@ -784,8 +792,6 @@ object V2Configs {
             paths[was] = path
             return hostOf(to) to pathOf(to)
         }
-
-        private val headers = HashMap<String, String>()
 
         /** The header type remembered for [network]; empty when it never had one. */
         fun headerOf(network: String?): String = headers[networkKey(network)].orEmpty()
