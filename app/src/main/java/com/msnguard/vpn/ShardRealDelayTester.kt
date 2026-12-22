@@ -136,14 +136,25 @@ object ShardRealDelayTester {
         // 3.5.46: the core's own `run -test` verdict over each ECH helper body,
         // before the node enters the batch — a helper the core cannot build
         // drops only its own node, with the core's reason.
-        val batch = ShardConfigs.probeBatch(context, items.map { it.second }, basePort) { ech ->
-            ShardCoreCheck.outboundProblem(context, ech)
+        // 3.5.48: one shared helper is checked once per round (an Unchecked
+        // answer included), and a user cancel is seen before and during checks.
+        val helperMemo = HashMap<String, String?>()
+        val batch = ShardConfigs.probeBatch(
+            context = context,
+            nodes = items.map { it.second },
+            basePort = basePort,
+            cancel = { cancelFlag() },
+        ) { ech ->
+            val key = ech.toString()
+            if (helperMemo.containsKey(key)) helperMemo[key]
+            else ShardCoreCheck.outboundProblem(context, ech) { cancelFlag() }.also { helperMemo[key] = it }
         }
         val runners = ArrayList<Triple<Int, ShardNode, Int>>(items.size)
         items.forEachIndexed { pos, (index, node) ->
             val err = batch.buildErrors[pos]
             if (err != null) {
-                emit(index, NodeResult(node, UNTESTED, "config: $err"))
+                val why = if (err == "cancelled") "cancelled" else "config: $err"
+                emit(index, NodeResult(node, UNTESTED, why))
             } else {
                 runners.add(Triple(index, node, batch.ports[pos]))
             }

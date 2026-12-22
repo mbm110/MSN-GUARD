@@ -210,7 +210,22 @@ object WarpExitManager {
         val listenHost = "127.0.0.1"
         val port = SOCKS_PORT
         val logLevel = "warning"
-        val config = ShardConfigs.tunnelConfig(context, node, listenHost, port, logLevel, dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp)
+        // 3.5.48: the WARP fast path runs the same core check on the ECH helper
+        // before it builds the config, so a bad helper is refused with the
+        // core's reason instead of taking the whole config down.
+        val echWhy = ShardConfigs.echHelperProblem(context, node)
+        if (echWhy != null) {
+            lastError = "echOutbound: $echWhy"
+            ConnectionLog.record("$TAG echOutbound: $echWhy")
+            return false
+        }
+        val config = try {
+            ShardConfigs.tunnelConfig(context, node, listenHost, port, logLevel, dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp)
+        } catch (e: Exception) {
+            lastError = e.message ?: e.javaClass.simpleName
+            ConnectionLog.record("$TAG config refused: $lastError")
+            return false
+        }
         val configFile = ShardConfigs.writeConfig(context, "warpexit.json", config)
         if (!launch(context, configFile)) return false
         if (awaitListener(port, timeoutMs = 8000)) {

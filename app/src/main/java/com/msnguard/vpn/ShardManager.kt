@@ -589,9 +589,26 @@ object ShardManager {
 
         val listenHost = if (CoreConfig.lanSharingEnabled(context)) "0.0.0.0" else "127.0.0.1"
         val logLevel = if (verboseLog) "info" else "warning"
-        val config = ShardConfigs.tunnelConfig(
-            context, node, listenHost, port, logLevel, browserDnsTcp = true,
-        )
+        // 3.5.48: the pinned path (imported V2 configs included) gets the same
+        // core check the delay-test batch runs. A helper the core refuses is
+        // refused here with the core's own reason, instead of surfacing as a
+        // listener that never came up.
+        val echWhy = ShardConfigs.echHelperProblem(context, node) { stopRequestedDuringStart }
+        if (echWhy != null) {
+            lastError = "echOutbound: $echWhy"
+            ConnectionLog.record("$TAG ${LogRedactor.nodeTag(node.key)} echOutbound: $echWhy")
+            return false
+        }
+        val config = try {
+            ShardConfigs.tunnelConfig(
+                context, node, listenHost, port, logLevel, browserDnsTcp = true,
+            )
+        } catch (e: Exception) {
+            val why = e.message ?: e.javaClass.simpleName
+            lastError = why
+            ConnectionLog.record("$TAG ${LogRedactor.nodeTag(node.key)} config refused: $why")
+            return false
+        }
         val configFile = ShardConfigs.writeConfig(context, "pinned.json", config)
         if (stopRequestedDuringStart) {
             lastError = "connect cancelled"
@@ -641,7 +658,16 @@ object ShardManager {
             ConnectionLog.record(
                 "$TAG connecting to ${LogRedactor.nodeTag(node.key)} (${queueIndex + 1}/${healthyQueue.size}, measured ${measured} ms)"
             )
-            if (connectOne(context, node, verboseLog, port)) {
+            // 3.5.48: one node whose config cannot be built (a refused helper,
+            // a duplicate helper tag) must not stop the walk to the next
+            // healthy node.
+            val connected = try {
+                connectOne(context, node, verboseLog, port)
+            } catch (e: Exception) {
+                lastError = e.message ?: e.javaClass.simpleName
+                false
+            }
+            if (connected) {
                 if (stopRequestedDuringStart) {
                     killProcess()
                     lastError = "connect cancelled"

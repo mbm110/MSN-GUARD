@@ -473,6 +473,13 @@ object ShardConfigs {
         nodes: List<ShardNode>,
         basePort: Int,
         /**
+         * 3.5.48: checked between nodes and before each helper check so a user
+         * cancel ends batch building at once instead of waiting for the next
+         * core check. Nodes still unbuilt when it turns true are reported as
+         * "cancelled".
+         */
+        cancel: () -> Boolean = { false },
+        /**
          * 3.5.46: the core's own verdict over an ECH helper body — null when it
          * loads, else the core's words. ShardRealDelayTester passes
          * [ShardCoreCheck.outboundProblem]; a null here keeps the shape check
@@ -499,38 +506,54 @@ object ShardConfigs {
             usedTags.add("in-$i")
             usedTags.add("out-$i")
         }
-        nodes.forEachIndexed { index, node ->
+        // 3.5.48: a shared helper is answered once per batch build — including an
+        // Unchecked answer — instead of once per node. The cache holds definite
+        // verdicts across rounds; this map holds the whole answer for this round.
+        val helperMemo = HashMap<String, String?>()
+        for (index in nodes.indices) {
+            if (cancel()) {
+                for (j in index until nodes.size) buildErrors[j] = "cancelled"
+                break
+            }
+            val node = nodes[index]
             val tag = "out-$index"
-            // 3.5.45: the ECH helper outbound is built here as well, in the same
-            // try as the node's own outbound: the proxy names it through
-            // tlsSettings.echSockopt.dialerProxy, and a config that names a tag
-            // it does not carry is refused by the core — so the delay test of a
-            // config with echConfigList/echOutbound used to break the whole
-            // batch instead of measuring the node.
-            val built = try {
+            // 3.5.48: building this node's own outbound and its ECH helper is
+            // inside error management: a bad node must not stop the healthy
+            // ones after it from being tried.
+            val built: Pair<JSONObject, JSONObject?>? = try {
                 outbound(context, node, tag, mux = false) to
                     com.msnguard.vpn.shard.ShardOutboundBuilder.echOutbound(node.toShardProfile())
             } catch (e: Exception) {
                 buildErrors[index] = e.message ?: e.javaClass.simpleName
                 null
             }
-            if (built == null) return@forEachIndexed
+            if (built == null) continue
             val outboundJson = built.first
-            // 3.5.46: a helper body the core itself refuses (unknown protocol,
-            // settings it cannot build) would make the core refuse the WHOLE
-            // batch config, taking every healthy node with it. Ask the core
-            // before the node enters the batch: the broken one leaves alone
-            // with the core's own reason in its buildErrors entry.
-            built.second?.let { ech ->
-                val why = helperCheck?.invoke(ech)
+            val ech = built.second
+            // 3.5.46: a helper body the core itself refuses would make the core
+            // refuse the WHOLE batch config, taking every healthy node with it.
+            // Ask the core before the node enters the batch: the broken one
+            // leaves alone with the core's own reason in its buildErrors entry.
+            // 3.5.48: an exception thrown by the checker or the helper append
+            // also drops only this node, never the batch.
+            if (ech != null && helperCheck != null) {
+                val key = ech.toString()
+                val why = try {
+                    if (helperMemo.containsKey(key)) helperMemo[key]
+                    else helperCheck.invoke(ech).also { helperMemo[key] = it }
+                } catch (e: Exception) {
+                    "not checked: " + (e.message ?: e.javaClass.simpleName)
+                }
                 if (why != null) {
                     buildErrors[index] = "echOutbound: $why"
-                    return@forEachIndexed
+                    continue
                 }
             }
-            ports[index] = basePort + index
-            inbounds.put(
-                JSONObject().apply {
+            // The node's JSON is assembled into locals first and committed only
+            // when the whole node succeeded, so a later failure cannot leave a
+            // half node (proxy without its helper) in the batch.
+            try {
+                val inboundJson = JSONObject().apply {
                     put("tag", "in-$index")
                     put("listen", "127.0.0.1")
                     put("port", basePort + index)
@@ -545,22 +568,30 @@ object ShardConfigs {
                         }
                     )
                 }
-            )
-            // No mux during the probe: it is a short request, so a multiplexed
-            // connection would add setup for no benefit, and the number being
-            // measured must be the node's own latency.
-            outbounds.put(outboundJson)
-            // 3.5.45: the helper the proxy names, appended after the proxy as
-            // the reference appends it; a tag another config in this batch
-            // already owns is renumbered and the proxy follows it.
-            built.second?.let { ech -> appendEchOutbound(outbounds, outboundJson, ech, usedTags) }
-            rules.put(
-                JSONObject().apply {
+                // No mux during the probe: it is a short request, so a
+                // multiplexed connection would add setup for no benefit, and
+                // the number being measured must be the node's own latency.
+                val nodeOutbounds = JSONArray().put(outboundJson)
+                val usedCopy = HashSet(usedTags)
+                // 3.5.45: the helper the proxy names, appended after the proxy
+                // as the reference appends it; a tag another config in this
+                // batch already owns is renumbered and the proxy follows it.
+                if (ech != null) appendEchOutbound(nodeOutbounds, outboundJson, ech, usedCopy)
+                val ruleJson = JSONObject().apply {
                     put("type", "field")
                     put("inboundTag", JSONArray().put("in-$index"))
                     put("outboundTag", tag)
                 }
-            )
+                for (i in 0 until nodeOutbounds.length()) outbounds.put(nodeOutbounds.get(i))
+                usedTags.addAll(usedCopy)
+                inbounds.put(inboundJson)
+                rules.put(ruleJson)
+                ports[index] = basePort + index
+            } catch (e: Exception) {
+                ports[index] = -1
+                buildErrors[index] = "could not build the node's config: " +
+                    (e.message ?: e.javaClass.simpleName)
+            }
         }
         val config = JSONObject().apply {
             // "warning": a few dozen extra lines bought by real failure causes
@@ -576,6 +607,29 @@ object ShardConfigs {
             put("routing", JSONObject().put("rules", rules))
         }.toString()
         return ProbeBatch(config, ports, buildErrors)
+    }
+
+    /**
+     * 3.5.48: the same core check the delay-test batch runs, for the single
+     * paths (imported pinned config, WARP fast path): null when the node has no
+     * ECH helper or the core accepted it, otherwise the core's own reason — or
+     * "not checked: …" when the check could not finish.
+     */
+    fun echHelperProblem(
+        context: Context,
+        node: ShardNode,
+        cancel: () -> Boolean = { false },
+    ): String? {
+        val ech = try {
+            com.msnguard.vpn.shard.ShardOutboundBuilder.echOutbound(node.toShardProfile())
+        } catch (e: Exception) {
+            return "not checked: " + (e.message ?: e.javaClass.simpleName)
+        } ?: return null
+        return try {
+            ShardCoreCheck.outboundProblem(context, ech, cancel)
+        } catch (e: Exception) {
+            "not checked: " + (e.message ?: e.javaClass.simpleName)
+        }
     }
 
     /**

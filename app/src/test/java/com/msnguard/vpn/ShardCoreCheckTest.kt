@@ -39,7 +39,10 @@ import java.util.concurrent.atomic.AtomicInteger
 class ShardCoreCheckTest {
     @get:Rule val files = TemporaryFolder()
 
-    @After fun forgetEveryCachedVerdict() = ShardCoreCheck.clearCache()
+    @After fun forgetEveryCachedVerdict() {
+        ShardCoreCheck.clearCache()
+        ShardCoreCheck.testPaths = null
+    }
 
     private val helperText = """{"tag":"ech","protocol":"freedom","settings":{}}"""
 
@@ -94,7 +97,7 @@ class ShardCoreCheckTest {
 
     @Test fun nonZeroExitWithNoOutputIsUncheckedNotARefusal() {
         val v = ShardCoreCheck.verdictFromTestOutput(1, "")
-        assertEquals("the core exited 1 with no output", uncheckedReason(v))
+        assertEquals("the core exited 1 without a config refusal we can trust", uncheckedReason(v))
         assertTrue(ShardCoreCheck.problemFromTestOutput(0, "Configuration OK.") == null)
     }
 
@@ -332,10 +335,10 @@ class ShardCoreCheckTest {
         override fun getFilesDir(): File = files.root
     }
 
-    private fun helperLink(port: Int = 443) =
-        "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:$port" +
+    private fun helperLink(host: String = "192.0.2.1", port: Int = 443, text: String = helperText) =
+        "vless://11111111-2222-3333-4444-555555555555@$host:$port" +
             "?encryption=none&type=ws&security=tls&host=example.com&path=%2Fws&sni=example.com" +
-            "&ech=aGVsbG8%3D&echOutbound=${URLEncoder.encode(helperText, "UTF-8").replace("+", "%20")}#with-ech"
+            "&ech=aGVsbG8%3D&echOutbound=${URLEncoder.encode(text, "UTF-8").replace("+", "%20")}#with-ech"
 
     private fun plainLink(host: String, port: Int = 443) =
         "vless://11111111-2222-3333-4444-555555555555@$host:$port" +
@@ -373,5 +376,211 @@ class ShardCoreCheckTest {
         assertArrayEquals(intArrayOf(20000, 20001, 20002), kept.ports)
         assertTrue("no build errors when the helper passes: ${kept.buildErrors}", kept.buildErrors.isEmpty())
         assertTrue("the helper outbound must travel with the batch", tagsOf(kept.config, "outbounds").any { it == "ech" })
+    }
+
+    // ---- 3.5.48: what counts as a definite accept / refusal ----
+
+    @Test fun aSuccessWordWithANonZeroExitIsNotAnAccept() {
+        val v = ShardCoreCheck.verdictFromTestOutput(23, "Configuration OK.")
+        assertTrue("expected Unchecked, got $v", v is Verdict.Unchecked)
+        assertTrue(ShardCoreCheck.problemFromTestOutput(23, "Configuration OK.") != null)
+    }
+
+    @Test fun aSuccessWordBesideAnErrorLineIsNotAnAccept() {
+        val out = "Configuration OK.\nFailed to start: something went wrong"
+        assertTrue(ShardCoreCheck.verdictFromTestOutput(0, out) is Verdict.Unchecked)
+        assertTrue(ShardCoreCheck.verdictFromTestOutput(23, out) is Verdict.Unchecked)
+    }
+
+    @Test fun theForksRefusalKeepsOnlyItsOwnWords() {
+        val out = "Failed to start: failed to load config files: [/data/user/0/x/files/shard/ech-1.json]: failed to decode config: unknown protocol: bogus\n"
+        val v = ShardCoreCheck.verdictFromTestOutput(23, out)
+        assertTrue("expected Refused, got $v", v is Verdict.Refused)
+        assertEquals(
+            "the core refuses it: failed to decode config: unknown protocol: bogus",
+            (v as Verdict.Refused).reason,
+        )
+    }
+
+    @Test fun theRefusalPrefixIsStrippedForEveryLetterCase() {
+        val v = ShardCoreCheck.verdictFromTestOutput(23, "FAILED TO START: Failed To Load Config: Bad Settings")
+        assertTrue("expected Refused, got $v", v is Verdict.Refused)
+        assertEquals("the core refuses it: Bad Settings", (v as Verdict.Refused).reason)
+    }
+
+    @Test fun aCrashOrOutOfMemoryOrKilledIsUncheckedNeverRefused() {
+        val cases = listOf(
+            2 to "panic: runtime error: index out of range",
+            137 to "",
+            23 to "Failed to start: fatal error: runtime: out of memory",
+            1 to "Failed to start: failed to create server",
+            0 to "",
+        )
+        for ((exit, out) in cases) {
+            assertTrue("exit $exit: $out", ShardCoreCheck.verdictFromTestOutput(exit, out) is Verdict.Unchecked)
+        }
+    }
+
+    @Test fun aTruncatedOutputIsUncheckedAndNotCacheable() {
+        assertTrue(ShardCoreCheck.verdictFromTestOutput(23, "Failed to load config: bad", truncated = true) is Verdict.Unchecked)
+        assertTrue(ShardCoreCheck.verdictFromTestOutput(0, "Configuration OK.", truncated = true) is Verdict.Unchecked)
+    }
+
+    @Test fun aRefusalWithoutWordsIsUnchecked() {
+        val v = ShardCoreCheck.verdictFromTestOutput(23, "Failed to load config:   ")
+        assertTrue("expected Unchecked, got $v", v is Verdict.Unchecked)
+    }
+
+    @Test fun anOverLongOutputMakesTheReadingUncertain() {
+        val dir = files.newFolder("noisy")
+        val bin = script("noisy.sh", """
+            i=0
+            while [ ${'$'}i -lt 20000 ]; do
+              echo 'noise line 0123456789012345678901234567890123456789'
+              i=${'$'}((i+1))
+            done
+            echo 'Configuration OK.'
+            exit 0
+        """.trimIndent())
+        val v = run(bin, dir)
+        val reason = uncheckedReason(v)
+        assertTrue("the over-long output must be reported: $reason", reason.contains("too long"))
+    }
+
+    // ---- 3.5.48: cancellation, environment, caps ----
+
+    @Test fun aCancelledCheckStopsAtOnceAndLeavesNoTempFile() {
+        val dir = files.newFolder("cancel")
+        val bin = script("slow3.sh", "exec sleep 30")
+        val started = System.nanoTime()
+        val v = ShardCoreCheck.runProcessAt(
+            bin, dir, files.root.absolutePath, helperText, 8000,
+            cancel = { (System.nanoTime() - started) > 200_000_000L },
+        )
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        val reason = uncheckedReason(v)
+        assertTrue("the cancel must be reported: $reason", reason.contains("cancelled"))
+        assertTrue("cancel must not wait for the 8 s deadline, took ${elapsedMs}ms", elapsedMs < 5_000)
+        assertTrue("the temp file must be gone after a cancel", dir.listFiles()!!.isEmpty())
+    }
+
+    @Test fun theCheckRunsWithTheRealLaunchEnvironment() {
+        val dir = files.newFolder("env")
+        val assets = files.newFolder("env-assets")
+        val bin = script("env.sh", """
+            if [ "${'$'}HOME" != "/home/probe" ]; then echo "Failed to load config: HOME=${'$'}HOME"; exit 23; fi
+            if [ "${'$'}XRAY_LOCATION_ASSET" != "${assets.absolutePath}" ]; then echo "Failed to load config: ASSET=${'$'}XRAY_LOCATION_ASSET"; exit 23; fi
+            if [ "${'$'}(pwd)" != "${dir.absolutePath}" ]; then echo "Failed to load config: PWD=${'$'}(pwd)"; exit 23; fi
+            echo 'Configuration OK.'
+            exit 0
+        """.trimIndent())
+        val v = ShardCoreCheck.runProcessAt(bin, dir, "/home/probe", helperText, 8000, assets.absolutePath)
+        assertTrue("the check must see HOME, the asset dir and the cwd, got $v", v is Verdict.Accepted)
+    }
+
+    @Test fun theCacheIsBounded() {
+        for (i in 0 until ShardCoreCheck.CACHE_LIMIT + 50) {
+            ShardCoreCheck.checkCached("cap-$i") { Verdict.Accepted }
+        }
+        assertTrue(
+            "the cache must stay bounded: ${ShardCoreCheck.cacheSize()}",
+            ShardCoreCheck.cacheSize() <= ShardCoreCheck.CACHE_LIMIT,
+        )
+    }
+
+    // ---- 3.5.48: batch and single paths wiring ----
+
+    @Test fun aSharedUncheckedHelperIsCheckedOncePerBatch() {
+        val body = listOf(
+            helperLink(host = "192.0.2.1"),
+            helperLink(host = "192.0.2.2"),
+            helperLink(host = "192.0.2.3"),
+        ).joinToString("\n")
+        val nodes = ShardConfigs.parseCounted(body).first
+        assertEquals(3, nodes.size)
+        val calls = AtomicInteger()
+        val batch = ShardConfigs.probeBatch(context, nodes, 20000) {
+            calls.incrementAndGet()
+            "not checked: core binary not found"
+        }
+        assertEquals("a shared helper must be checked once per batch", 1, calls.get())
+        assertArrayEquals(intArrayOf(-1, -1, -1), batch.ports)
+    }
+
+    @Test fun aCheckerThatThrowsDropsOnlyItsNode() {
+        val nodes = ShardConfigs.parseCounted(
+            listOf(helperLink(), plainLink("192.0.2.10"), plainLink("192.0.2.11")).joinToString("\n")
+        ).first
+        val batch = ShardConfigs.probeBatch(context, nodes, 20000) { _ ->
+            throw IllegalStateException("boom")
+        }
+        assertArrayEquals(intArrayOf(-1, 20001, 20002), batch.ports)
+        assertEquals(setOf(0), batch.buildErrors.keys)
+        assertTrue(
+            "the exception must be named: ${batch.buildErrors[0]}",
+            batch.buildErrors[0]!!.startsWith("echOutbound: not checked: boom"),
+        )
+    }
+
+    @Test fun aCancelledBatchLeavesTheRestCancelled() {
+        val nodes = ShardConfigs.parseCounted(
+            listOf(plainLink("192.0.2.10"), plainLink("192.0.2.11")).joinToString("\n")
+        ).first
+        val batch = ShardConfigs.probeBatch(context, nodes, 20000, cancel = { true }) { null }
+        assertArrayEquals(intArrayOf(-1, -1), batch.ports)
+        assertEquals("cancelled", batch.buildErrors[0])
+        assertEquals("cancelled", batch.buildErrors[1])
+    }
+
+    private fun useStandInCore(bin: File, dir: File, assets: File = dir) {
+        ShardCoreCheck.testPaths = ShardCoreCheck.Paths(bin, dir, files.root.absolutePath, assets.absolutePath)
+    }
+
+    @Test fun theRealCheckAttachedToTheBatchDropsOnlyTheBadHelperNode() {
+        val dir = files.newFolder("wired")
+        val assets = files.newFolder("wired-assets")
+        val bin = script("core.sh", """
+            if grep -q bad-ech "${'$'}4"; then
+              echo "Failed to start: failed to load config files: [${'$'}4]: failed to decode config: unknown protocol: bogus"
+              exit 23
+            fi
+            echo 'Configuration OK.'
+            exit 0
+        """.trimIndent())
+        useStandInCore(bin, dir, assets)
+        val badHelper = """{"tag":"bad-ech","protocol":"bogus","settings":{}}"""
+        val body = listOf(
+            helperLink(text = badHelper),
+            plainLink("192.0.2.10"),
+            plainLink("192.0.2.11"),
+        ).joinToString("\n")
+        val nodes = ShardConfigs.parseCounted(body).first
+        val batch = ShardConfigs.probeBatch(context, nodes, 20000) { ech ->
+            ShardCoreCheck.outboundProblem(context, ech)
+        }
+        assertArrayEquals(intArrayOf(-1, 20001, 20002), batch.ports)
+        assertEquals(
+            "echOutbound: the core refuses it: failed to decode config: unknown protocol: bogus",
+            batch.buildErrors[0],
+        )
+        // the same bad helper is a cached refusal now: a second batch drops it again
+        val again = ShardConfigs.probeBatch(context, nodes, 20000) { ech ->
+            ShardCoreCheck.outboundProblem(context, ech)
+        }
+        assertEquals(batch.buildErrors[0], again.buildErrors[0])
+        assertTrue("no temp file may remain", dir.listFiles()!!.none { it.name.startsWith("ech-") })
+    }
+
+    @Test fun theSameCheckReachesThePinnedAndWarpPaths() {
+        val dir = files.newFolder("single")
+        val bin = script("core2.sh", """
+            echo "Failed to start: failed to load config files: [${'$'}4]: failed to decode config: bad helper"
+            exit 23
+        """.trimIndent())
+        useStandInCore(bin, dir)
+        val nodes = ShardConfigs.parseCounted(helperLink()).first
+        val why = ShardConfigs.echHelperProblem(context, nodes[0])
+        assertEquals("the core refuses it: failed to decode config: bad helper", why)
+        assertTrue("no temp file may remain", dir.listFiles()!!.none { it.name.startsWith("ech-") })
     }
 }

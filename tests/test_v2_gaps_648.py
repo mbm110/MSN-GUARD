@@ -40,17 +40,20 @@ class HelperIsCheckedByTheCore(unittest.TestCase):
         batch = CONFIGS[CONFIGS.index("fun probeBatch("):]
         batch = batch[:batch.index("ProbeBatch(")]
         self.assertIn("helperCheck: ((JSONObject) -> String?)? = null,", batch)
-        self.assertIn("val why = helperCheck?.invoke(ech)", batch)
+        # 3.5.48: the helper answer is memoised per batch, so a shared helper —
+        # an Unchecked answer included — is asked once, not once per node.
+        self.assertIn("else helperCheck.invoke(ech).also { helperMemo[key] = it }", batch)
+        self.assertIn("if (helperMemo.containsKey(key)) helperMemo[key]", batch)
         self.assertIn('buildErrors[index] = "echOutbound: $why"', batch)
         # the body was built and the helper exists only when the node has one
-        self.assertIn("built.second?.let { ech ->", batch)
+        self.assertIn("if (ech != null && helperCheck != null) {", batch)
 
     def test_the_tester_passes_the_cores_own_verdict(self):
         self.assertIn("ShardCoreCheck.outboundProblem(context, ech)", TESTER)
         fn = CONFIGS[CONFIGS.index("fun probeBatch("):]
         fn = fn[:fn.index("ProbeBatch(")]
         # the helper check runs before the node enters the batch
-        self.assertLess(fn.index("helperCheck?.invoke"), fn.index("outbounds.put(outboundJson)"))
+        self.assertLess(fn.index("helperCheck.invoke"), fn.index("outbounds.put(nodeOutbounds.get(i))"))
 
     def test_core_check_runs_the_core_with_test_config(self):
         self.assertIn("libxray.so", CORE_CHECK)

@@ -1,8 +1,8 @@
-"""3.5.47 (649): the ECH helper check is a four-state verdict.
+"""3.5.47 (649): the ECH helper check is a three-state verdict.
 
 Static source contracts for the ShardCoreCheck gap:
 
- 1. the verdict is a four-state value: Accepted / Refused / Unchecked — no
+ 1. the verdict is a three-state value: Accepted / Refused / Unchecked — no
     nullable string that makes "accepted" and "not checked" the same `null`;
  2. only a definite verdict (Accepted or Refused with the core's own words) is
     cached; Unchecked (missing binary, unwritable dir/file, start failure, the
@@ -60,7 +60,8 @@ class FourStateVerdict(unittest.TestCase):
 
     def test_unchecked_is_reported_as_a_reason(self):
         self.assertIn('is Verdict.Unchecked -> "not checked: " + v.reason', CORE_CHECK)
-        self.assertIn("fun outboundProblem(context: Context, outbound: JSONObject): String?", CORE_CHECK)
+        self.assertIn('fun outboundProblem(', CORE_CHECK)
+        self.assertIn('cancel: () -> Boolean = { false },', CORE_CHECK)
         # the tester still hands the core's verdict to probeBatch
         self.assertIn("ShardCoreCheck.outboundProblem(context, ech)", TESTER)
         self.assertIn('buildErrors[index] = "echOutbound: $why"', CONFIGS)
@@ -70,15 +71,14 @@ class FourStateVerdict(unittest.TestCase):
 
 class AcceptedOnlyOnTheCoresOwnSuccessLine(unittest.TestCase):
     def test_verdict_from_test_output(self):
-        self.assertIn('if (output.contains("Configuration OK")) return Verdict.Accepted', CORE_CHECK)
-        self.assertIn(
-            'if (exit == 0) return Verdict.Unchecked("the core exited 0 without \\"Configuration OK\\"")',
-            CORE_CHECK,
-        )
-        self.assertIn('return Verdict.Unchecked("the core exited $exit with no output")', CORE_CHECK)
-        self.assertIn("fun verdictFromTestOutput(exit: Int, output: String): Verdict", CORE_CHECK)
-        # the reason is the core's words alone, never the "Failed to load config:" prefix
-        self.assertIn('.substringAfter("Failed to load config: ")\n                .substringAfter("Failed to start: ")', CORE_CHECK)
+        # 3.5.48: all three are needed for a definite accept
+        self.assertIn("if (!truncated && exit == 0 && okLine && errors.isEmpty()) return Verdict.Accepted", CORE_CHECK)
+        self.assertIn('else "the core exited 0 without \\"Configuration OK\\""', CORE_CHECK)
+        self.assertIn("return Verdict.Unchecked(\"the core crashed (exit $exit)\")", CORE_CHECK)
+        self.assertIn("fun verdictFromTestOutput(exit: Int, output: String, truncated: Boolean = false): Verdict", CORE_CHECK)
+        # the reason is the core's words alone, never a repeated prefix
+        self.assertIn("private fun stripRefusalPrefixes(line: String): String", CORE_CHECK)
+        self.assertIn("REFUSAL_PREFIXES", CORE_CHECK)
         self.assertNotIn('.substringAfter("Failed to start: ", failLine)', CORE_CHECK)
 
     def test_problem_from_test_output_carries_every_non_accepted_answer(self):
@@ -91,10 +91,10 @@ class AcceptedOnlyOnTheCoresOwnSuccessLine(unittest.TestCase):
 
 class CacheHoldsDefiniteVerdictsOnly(unittest.TestCase):
     def test_only_accepted_and_refused_are_cached(self):
-        self.assertIn("if (v is Verdict.Accepted) cache[key] = Decided(null)", CORE_CHECK)
-        self.assertIn("if (v is Verdict.Refused) cache[key] = Decided(v.reason)", CORE_CHECK)
         cache = CORE_CHECK[CORE_CHECK.index("internal fun checkCached("):]
         cache = cache[:cache.index("internal fun clearCache()")]
+        self.assertIn("is Verdict.Accepted -> if (cache.size < CACHE_LIMIT) cache[key] = Decided(null)", cache)
+        self.assertIn("is Verdict.Refused -> if (cache.size < CACHE_LIMIT) cache[key] = Decided(v.reason)", cache)
         self.assertEqual(2, cache.count("cache[key] = Decided("), "only Accepted and Refused may be cached")
 
     def test_a_cached_accept_or_refusal_is_returned_without_running_again(self):
@@ -108,10 +108,10 @@ class CacheHoldsDefiniteVerdictsOnly(unittest.TestCase):
 class TimeoutUnchanged(unittest.TestCase):
     def test_the_existing_eight_second_deadline_is_kept(self):
         self.assertIn("const val CHECK_TIMEOUT_MS = 8_000L", CORE_CHECK)
-        self.assertIn("runProcessAt(bin, dir, home, outboundText, CHECK_TIMEOUT_MS)", CORE_CHECK)
+        self.assertIn("timeoutMs = CHECK_TIMEOUT_MS,", CORE_CHECK)
 
     def test_the_deadline_answer_says_so_and_is_unchecked(self):
-        self.assertIn('return Verdict.Unchecked("the core did not finish checking it in time")', CORE_CHECK)
+        self.assertIn('timedOut -> "the core did not finish checking it in time"', CORE_CHECK)
         self.assertIn("if (!finished) {", CORE_CHECK)
 
 

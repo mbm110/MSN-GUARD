@@ -31,7 +31,7 @@ class EchHelperInTheProbePath(unittest.TestCase):
         batch = CONFIGS[CONFIGS.index("fun probeBatch("):]
         batch = batch[:batch.index("\n    }")]
         self.assertIn("ShardOutboundBuilder.echOutbound(node.toShardProfile())", batch)
-        self.assertIn("appendEchOutbound(outbounds, outboundJson, ech, usedTags)", batch)
+        self.assertIn("appendEchOutbound(nodeOutbounds, outboundJson, ech, usedCopy)", batch)
         # the helper is built inside the same try as the node's own outbound,
         # so one broken ECH text leaves that node out and keeps the batch.
         self.assertIn("} catch (e: Exception) {", batch)
