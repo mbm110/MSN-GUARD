@@ -99,7 +99,8 @@ class VmessRoundTrip(unittest.TestCase):
             '"reality" -> "reality"',
             'enableSessionResumption = j.optString("esr") == "1"',
             '"1" -> true',
-            '"0" -> false',
+            # 3.5.46: "0" and absent both read false (the reference's default)
+            'else -> false',
         ):
             has(self, self.PARSE, pin)
 

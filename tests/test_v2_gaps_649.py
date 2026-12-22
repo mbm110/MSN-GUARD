@@ -1,0 +1,186 @@
+"""3.5.47 (649): the ECH helper check is a four-state verdict.
+
+Static source contracts for the ShardCoreCheck gap:
+
+ 1. the verdict is a four-state value: Accepted / Refused / Unchecked — no
+    nullable string that makes "accepted" and "not checked" the same `null`;
+ 2. only a definite verdict (Accepted or Refused with the core's own words) is
+    cached; Unchecked (missing binary, unwritable dir/file, start failure, the
+    8 s deadline, anything thrown) is never cached and is checked again next
+    round;
+ 3. one unique temp file per run — no naming by a hash of the helper text;
+ 4. the Unchecked answer is reported as a reason, so only that node leaves the
+    batch, while the JVM path that injects no checker keeps `null`;
+ 5. real JVM execution tests (ShardCoreCheckTest) cover every required case
+    with a real ProcessBuilder and real temp files.
+"""
+
+import os
+import re
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def read(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+        return f.read()
+
+
+GRADLE = read("app", "build.gradle.kts")
+CORE_CHECK = read("app", "src", "main", "java", "com", "msnguard", "vpn", "ShardCoreCheck.kt")
+CONFIGS = read("app", "src", "main", "java", "com", "msnguard", "vpn", "ShardConfigs.kt")
+TESTER = read("app", "src", "main", "java", "com", "msnguard", "vpn", "ShardRealDelayTester.kt")
+JVM = read("app", "src", "test", "java", "com", "msnguard", "vpn", "ShardCoreCheckTest.kt")
+
+
+class Version(unittest.TestCase):
+    def test_version_is_649_and_3_5_47(self):
+        self.assertIn("versionCode = 649", GRADLE)
+        self.assertIn('versionName = "3.5.47"', GRADLE)
+
+    def test_no_stale_648_pin_survives_elsewhere(self):
+        for f in os.listdir(os.path.join(ROOT, "tests")):
+            if not f.startswith("test_") or not f.endswith(".py") or f == "test_v2_gaps_649.py":
+                continue
+            with open(os.path.join(ROOT, "tests", f), encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertNotIn("versionCode = 648", text, f)
+            self.assertNotIn('versionName = "3.5.46"', text, f)
+
+
+class FourStateVerdict(unittest.TestCase):
+    def test_verdict_has_three_answers_and_no_nullable_confusion(self):
+        self.assertIn("sealed class Verdict", CORE_CHECK)
+        self.assertIn("object Accepted : Verdict()", CORE_CHECK)
+        self.assertIn("data class Refused(val reason: String) : Verdict()", CORE_CHECK)
+        self.assertIn("data class Unchecked(val reason: String) : Verdict()", CORE_CHECK)
+        # the old shape let "accepted" and "not checked" both be null
+        self.assertNotIn("ConcurrentHashMap<String, String>()", CORE_CHECK)
+
+    def test_unchecked_is_reported_as_a_reason(self):
+        self.assertIn('is Verdict.Unchecked -> "not checked: " + v.reason', CORE_CHECK)
+        self.assertIn("fun outboundProblem(context: Context, outbound: JSONObject): String?", CORE_CHECK)
+        # the tester still hands the core's verdict to probeBatch
+        self.assertIn("ShardCoreCheck.outboundProblem(context, ech)", TESTER)
+        self.assertIn('buildErrors[index] = "echOutbound: $why"', CONFIGS)
+        # the JVM path that injects no checker keeps its default
+        self.assertIn("helperCheck: ((JSONObject) -> String?)? = null,", CONFIGS)
+
+
+class AcceptedOnlyOnTheCoresOwnSuccessLine(unittest.TestCase):
+    def test_verdict_from_test_output(self):
+        self.assertIn('if (output.contains("Configuration OK")) return Verdict.Accepted', CORE_CHECK)
+        self.assertIn(
+            'if (exit == 0) return Verdict.Unchecked("the core exited 0 without \\"Configuration OK\\"")',
+            CORE_CHECK,
+        )
+        self.assertIn('return Verdict.Unchecked("the core exited $exit with no output")', CORE_CHECK)
+        self.assertIn("fun verdictFromTestOutput(exit: Int, output: String): Verdict", CORE_CHECK)
+
+    def test_problem_from_test_output_carries_every_non_accepted_answer(self):
+        body = CORE_CHECK[CORE_CHECK.index("fun problemFromTestOutput("):]
+        body = body[:body.index("\n    }")]
+        self.assertIn("is Verdict.Accepted -> null", body)
+        self.assertIn("is Verdict.Refused -> v.reason", body)
+        self.assertIn("is Verdict.Unchecked -> v.reason", body)
+
+
+class CacheHoldsDefiniteVerdictsOnly(unittest.TestCase):
+    def test_only_accepted_and_refused_are_cached(self):
+        self.assertIn("if (v is Verdict.Accepted) cache[key] = Decided(null)", CORE_CHECK)
+        self.assertIn("if (v is Verdict.Refused) cache[key] = Decided(v.reason)", CORE_CHECK)
+        cache = CORE_CHECK[CORE_CHECK.index("internal fun checkCached("):]
+        cache = cache[:cache.index("internal fun clearCache()")]
+        self.assertEqual(2, cache.count("cache[key] = Decided("), "only Accepted and Refused may be cached")
+
+    def test_a_cached_accept_or_refusal_is_returned_without_running_again(self):
+        cache = CORE_CHECK[CORE_CHECK.index("internal fun checkCached("):]
+        cache = cache[:cache.index("internal fun clearCache()")]
+        first = cache.index("cache[key]?.let")
+        probe = cache.index("val v = probe(key)")
+        self.assertLess(first, probe)
+
+
+class TimeoutUnchanged(unittest.TestCase):
+    def test_the_existing_eight_second_deadline_is_kept(self):
+        self.assertIn("const val CHECK_TIMEOUT_MS = 8_000L", CORE_CHECK)
+        self.assertIn("runProcessAt(bin, dir, home, outboundText, CHECK_TIMEOUT_MS)", CORE_CHECK)
+
+    def test_the_deadline_answer_says_so_and_is_unchecked(self):
+        self.assertIn('return Verdict.Unchecked("the core did not finish checking it in time")', CORE_CHECK)
+        self.assertIn("if (!finished) {", CORE_CHECK)
+
+
+class EveryNonDefiniteWayOutIsUnchecked(unittest.TestCase):
+    def test_missing_binary(self):
+        self.assertIn('if (bin == null || !bin.exists()) return Verdict.Unchecked("core binary not found")', CORE_CHECK)
+
+    def test_temp_dir_or_file_failure(self):
+        self.assertIn('return Verdict.Unchecked("temp dir not writable")', CORE_CHECK)
+        self.assertIn('Verdict.Unchecked("the check could not run: " + (e.message ?: e.javaClass.simpleName))', CORE_CHECK)
+        self.assertIn("val file = newTempFile(dir)", CORE_CHECK)
+
+    def test_nothing_falls_back_to_null(self):
+        self.assertNotIn("if (bin == null || !bin.exists()) return null", CORE_CHECK)
+        self.assertIn('if (bin == null || !bin.exists()) return Verdict.Unchecked("core binary not found")', CORE_CHECK)
+
+
+class OneUniqueTempFilePerRun(unittest.TestCase):
+    def test_no_hash_based_temp_name(self):
+        self.assertNotIn("toHexString", CORE_CHECK)
+        self.assertNotIn("hashCode()", CORE_CHECK)
+
+    def test_uuid_name_is_created_atomically(self):
+        self.assertIn("internal fun newTempFile(dir: File): File", CORE_CHECK)
+        self.assertIn('File(dir, "ech-" + UUID.randomUUID().toString() + ".json")', CORE_CHECK)
+        self.assertIn("if (f.createNewFile()) return f", CORE_CHECK)
+        self.assertIn("import java.util.UUID", CORE_CHECK)
+
+    def test_the_temp_file_is_removed_on_every_path(self):
+        self.assertIn("} finally {\n                try { file.delete() } catch (_: Exception) {}", CORE_CHECK)
+
+
+class RealJvmTests(unittest.TestCase):
+    """The gap's cases are covered by execution tests, not only text pins."""
+
+    REQUIRED = (
+        "fun acceptedByTheCoreIsADefiniteAccept",
+        "fun refusedByTheCoreKeepsTheCoresOwnWords",
+        "fun aMissingCoreBinaryIsUnchecked",
+        "fun aCoreThatCannotStartIsUnchecked",
+        "fun aTempDirThatCannotBeCreatedIsUnchecked",
+        "fun aTempFileThatCannotBeWrittenIsUnchecked",
+        "fun theDeadlineIsUncheckedAndLeavesNoTempFile",
+        "fun aDefiniteAcceptIsCached",
+        "fun aDefiniteRefusalIsCached",
+        "fun anUncheckedVerdictIsNotCachedAndIsCheckedAgainNextRound",
+        "fun aTimedOutCheckIsNotCachedAndRunsAgainNextRound",
+        "fun newTempFileIsUniqueUnderConcurrency",
+        "fun twoHelpersWithTheSameHashNeverShareATempFile",
+        "fun concurrentChecksOfOneHelperDoNotOverwriteEachOther",
+        "fun oneBadHelperLeavesOnlyItsOwnNodeOutAndKeepsTheRestHealthy",
+        "fun exitZeroWithoutTheSuccessLineIsNotAPass",
+    )
+
+    def test_every_required_case_has_a_jvm_test(self):
+        for name in self.REQUIRED:
+            self.assertIn(name, JVM, name)
+
+    def test_the_jvm_test_drives_the_real_process_and_real_files(self):
+        self.assertIn("ShardCoreCheck.runProcessAt(", JVM)
+        self.assertIn("newTempFile(", JVM)
+        self.assertIn("ShardConfigs.probeBatch(context, nodes, 20000)", JVM)
+        self.assertIn("#!/bin/sh", JVM)
+
+    def test_the_jvm_test_asserts_the_unchecked_never_reads_as_accepted(self):
+        self.assertIn("ShardCoreCheck.problemFromTestOutput(0, \"\")", JVM)
+        self.assertIn("is Verdict.Unchecked", JVM)
+
+    def test_the_bad_helper_leaves_only_its_node(self):
+        self.assertIn("intArrayOf(-1, 20001, 20002)", JVM)
+        self.assertIn('"echOutbound: not checked: core binary not found"', JVM)
+
+
+if __name__ == "__main__":
+    unittest.main()
