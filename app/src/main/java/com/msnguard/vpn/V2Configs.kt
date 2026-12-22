@@ -754,7 +754,12 @@ object V2Configs {
      * seeded with the draft's network so the first switch knows what the link
      * brought. Lives with the open editor; the link still stores one host/path.
      */
-    class NetworkFieldMemory(initialNetwork: String?, host: String?, path: String?) {
+    class NetworkFieldMemory(
+        initialNetwork: String?,
+        host: String?,
+        path: String?,
+        headerType: String? = null,
+    ) {
         private val hosts = HashMap<String, String>()
         private val paths = HashMap<String, String>()
 
@@ -762,6 +767,10 @@ object V2Configs {
             val start = networkKey(initialNetwork)
             hosts[start] = host.orEmpty()
             paths[start] = path.orEmpty()
+            // 3.5.49 item 16: the header type box belongs to the network showing
+            // it (tcp: none/http, kcp: srtp/utp/wechat-video/dtls/wireguard/dns).
+            // Stored under the same key as host/path, seeded from the draft.
+            headers[start] = headerType.orEmpty()
         }
 
         fun hostOf(network: String?): String = hosts[networkKey(network)].orEmpty()
@@ -775,6 +784,15 @@ object V2Configs {
             paths[was] = path
             return hostOf(to) to pathOf(to)
         }
+
+        private val headers = HashMap<String, String>()
+
+        /** The header type remembered for [network]; empty when it never had one. */
+        fun headerOf(network: String?): String = headers[networkKey(network)].orEmpty()
+
+        /** Leaving [from] for [to] with its own header pick, the way host/path switch. */
+        fun headerSwitch(from: String?, to: String?, headerType: String?): String =
+            headerType.orEmpty()
 
         companion object {
             /** The aliases links carry (splithttp, raw) land on the transport they mean. */

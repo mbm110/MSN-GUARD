@@ -743,6 +743,51 @@ class V2RoundTripTest {
         assertEquals(0, different.duplicates)
     }
 
+    // ---- 3.5.49 item 16: headerType is remembered per network too ----
+
+    @Test fun headerTypeIsRememberedPerNetwork() {
+        val memory = V2Configs.NetworkFieldMemory("tcp", "tcp.example", "", "http")
+        // tcp -> kcp: kcp has no header of its own yet, tcp's http is kept
+        assertEquals("kcp starts without a header", "", memory.headerOf("kcp"))
+        // the user picks kcp's own header
+        memory.headerSwitch("tcp", "kcp", "http")
+        assertEquals("http", memory.headerOf("tcp"))
+        memory.headerSwitch("kcp", "kcp", "srtp")
+        assertEquals("kcp keeps its own header", "srtp", memory.headerOf("kcp"))
+        // back to tcp: tcp's http is what it was
+        val back = memory.headerSwitch("kcp", "tcp", "srtp")
+        assertEquals("tcp keeps its own header", "http", back)
+        // switching to a network with no header box does not invent one
+        assertEquals("ws has no header", "", memory.headerOf("ws"))
+        memory.headerSwitch("tcp", "ws", "http")
+        assertEquals("ws must not borrow tcp's header", "", memory.headerOf("ws"))
+    }
+
+    @Test fun switchingTheNetworkAndBackKeepsHeaderTypeOnSave() {
+        val link = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+            "?encryption=none&type=tcp&headerType=http&security=tls&sni=example.com&host=a.example&path=%2F#tcp-http"
+        val draft = profileOf(link)
+        assertEquals("http", draft.headerType)
+        val state = V2Configs.editorState(draft)
+        val memory = V2Configs.NetworkFieldMemory(
+            state.picks["network"], state.texts["host"], state.texts["path"], state.picks["headerType"],
+        )
+        var shown = "tcp"
+        state.picks["network"] = "kcp"
+        var pair = memory.switch(shown, "kcp", state.texts["host"].orEmpty(), state.texts["path"].orEmpty())
+        shown = "kcp"
+        state.picks["headerType"] = memory.headerSwitch(shown, "kcp", "srtp")
+        state.picks["network"] = "tcp"
+        pair = memory.switch(shown, "tcp", state.texts["host"].orEmpty(), state.texts["path"].orEmpty())
+        state.texts["host"] = pair.first
+        state.texts["path"] = pair.second
+        state.picks["headerType"] = memory.headerSwitch("kcp", "tcp", "srtp")
+        assertEquals("tcp's own header comes back", "http", state.picks["headerType"])
+        val reopened = profileOf(V2Configs.toLink(save(draft, state)))
+        assertEquals("tcp", reopened.network)
+        assertEquals("http", reopened.headerType)
+    }
+
     @Test fun everyProtocolTypeBuildsAnOutbound() {
         val links = listOf(
             vlessTlsLink(),
