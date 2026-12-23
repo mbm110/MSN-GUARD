@@ -138,8 +138,8 @@ class DnsIsNotTouched(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version_is_the_release_version(self):
-        self.assertIn("versionCode = 651", GRADLE)
-        self.assertIn('versionName = "3.5.49"', GRADLE)
+        self.assertIn("versionCode = 652", GRADLE)
+        self.assertIn('versionName = "3.5.50"', GRADLE)
 
 
 if __name__ == "__main__":
