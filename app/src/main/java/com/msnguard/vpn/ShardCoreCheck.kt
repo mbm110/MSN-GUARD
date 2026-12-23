@@ -153,18 +153,22 @@ object ShardCoreCheck {
         //    line is not an accept.
         if (!truncated && exit == 0 && okLine && errors.isEmpty()) return Verdict.Accepted
 
-        // 2. A definite refusal only when the core itself rejected the config
-        //    and printed its own words. Everything else below is Unchecked.
-        if (!truncated && refusal != null) {
+        if (truncated) return Verdict.Unchecked("the core's output was too long to read safely")
+
+        // 2. 3.5.50 item 2: a crash / kill / out-of-memory run is never a definite
+        //    refusal, even when it also printed a refusal shape on its way down.
+        if (exit < 0 || exit >= 128 || errors.any { isCrashMarker(it) }) {
+            return Verdict.Unchecked("the core crashed (exit $exit)")
+        }
+
+        // 3. A definite refusal only when the core itself rejected the config and
+        //    printed its own words. Everything else below is Unchecked.
+        if (refusal != null) {
             val clean = stripRefusalPrefixes(refusal).take(200)
             if (clean.isNotBlank()) return Verdict.Refused("the core refuses it: $clean")
             return Verdict.Unchecked("the core refused the config without giving a reason")
         }
 
-        if (truncated) return Verdict.Unchecked("the core's output was too long to read safely")
-        if (exit < 0 || exit >= 128 || errors.any { isCrashMarker(it) }) {
-            return Verdict.Unchecked("the core crashed (exit $exit)")
-        }
         if (exit == 0) {
             return Verdict.Unchecked(
                 if (okLine) "the core exited 0 with an error line"
@@ -182,10 +186,24 @@ object ShardCoreCheck {
             is Verdict.Unchecked -> v.reason
         }
 
-    /** An error line: anything the core printed as a failure or a crash. */
+    /** The core's own log stamp, e.g. `2026/12/22 10:00:00.123456 `. */
+    private val TIMESTAMP_PREFIX = Regex("^\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?\\s*")
+
+    /** The core's log level tag, e.g. `[Error] `. */
+    private val LOG_LEVEL_TAG = Regex("^\\[[a-zA-Z]+]\\s*")
+
+    private fun withoutLogPrefix(line: String): String =
+        LOG_LEVEL_TAG.replace(TIMESTAMP_PREFIX.replace(line.trim(), ""), "").trim()
+
+    /** An error line: anything the core printed as a failure or a crash, in any shape. */
     private fun isErrorLine(line: String): Boolean {
-        val l = line.lowercase()
-        return l.startsWith("failed to ") || isCrashMarker(l)
+        val l = withoutLogPrefix(line).lowercase()
+        val tagged = line.lowercase()
+        if (isCrashMarker(l)) return true
+        if (l.startsWith("failed to ")) return true
+        if (l.startsWith("error:") || l.startsWith("error ")) return true
+        if (tagged.contains("[error]")) return true
+        return false
     }
 
     /** Markers of a crash / runtime failure rather than a config refusal. */
@@ -215,7 +233,7 @@ object ShardCoreCheck {
      * duplicated prefix.
      */
     private fun stripRefusalPrefixes(line: String): String {
-        var s = line.trim()
+        var s = withoutLogPrefix(line)
         var changed = true
         while (changed) {
             changed = false

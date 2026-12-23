@@ -51,8 +51,16 @@ internal open class ShardFmtBase {
         config.dialMode = qp["dialMode"]
         config.targetStrategy = qp["targetStrategy"] ?: qp["ts"]
         config.tcpUserTimeout = ShardTcpUserTimeout.parse(qp["tut"])
-        config.security = qp["security"]
-        if (config.security != "tls" && config.security != "reality") config.security = null
+        // 3.5.50 item 10: "none" is no security; an unknown word is kept as it
+        // came so connect can refuse it by name instead of silently dropping it.
+        val rawSecurity = qp["security"]?.trim()?.takeIf { it.isNotEmpty() }
+        config.security = when {
+            rawSecurity == null -> null
+            rawSecurity.equals("none", true) -> null
+            rawSecurity.equals("tls", true) -> "tls"
+            rawSecurity.equals("reality", true) -> "reality"
+            else -> rawSecurity
+        }
         val allowKeys = arrayOf("insecure", "allowInsecure", "allow_insecure")
         config.insecure = when {
             allowKeys.any { boolOf(qp[it]) == true } -> true

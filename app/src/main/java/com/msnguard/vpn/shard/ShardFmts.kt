@@ -186,8 +186,19 @@ internal object Hysteria2Fmt : ShardFmtBase() {
             network = ShardNetwork.HYSTERIA
             security = qp["security"] ?: "tls"
             if (qp.isNotEmpty()) {
-                obfs = qp["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }
-                obfsPassword = qp["obfs-password"]
+                // 3.5.50 item 9: obfs=none is an explicit negation, not an empty
+                // value. It must clear the obfs password too — otherwise the
+                // builder reads a password beside an empty kind and writes a
+                // salamander mask the link said no to.
+                val rawObfs = qp["obfs"]?.trim()?.nullIfBlank()
+                val obfsOff = rawObfs != null && rawObfs.equals("none", ignoreCase = true)
+                val givenPwd = qp["obfs-password"]?.trim()?.nullIfBlank()
+                obfs = rawObfs?.takeIf { !obfsOff }
+                obfsPassword = if (obfsOff) null else givenPwd
+                if (obfsOff && givenPwd != null) {
+                    parseNotes = ((parseNotes?.lines()?.filter { it.isNotBlank() } ?: emptyList()) +
+                        "obfs=none: no obfuscation — obfs-password is ignored").joinToString("\n")
+                }
                 minPacketSize = qp["minPacketSize"]?.trim()?.nullIfBlank()
                 maxPacketSize = qp["maxPacketSize"]?.trim()?.nullIfBlank()
                 if (obfs.equals("gecko", ignoreCase = true)) {

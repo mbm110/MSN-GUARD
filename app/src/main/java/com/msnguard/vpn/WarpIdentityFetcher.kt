@@ -429,7 +429,7 @@ object WarpIdentityFetcher {
         val wasRunning = ShardManager.isRunning
         if (!wasRunning) {
             ConnectionLog.record("Warp Identity: trying cached SHARD nodes first…")
-            val fastStarted = tryFastShard(context)
+            val fastStarted = tryFastShard(context, token)
             if (fastStarted != null) {
                 ConnectionLog.record("Warp Identity: cached SHARD ready — registering " + protocol + "…")
                 return finishShardProvision(context, norm, protocol, masque, dir, targets, moved, fastStarted, wasRunning, token)
@@ -525,7 +525,8 @@ object WarpIdentityFetcher {
     }
 
     /** Cache-first: race only the health-ranked top slice (<=24 nodes, ~12s). Returns upstream if winner found. */
-    private fun tryFastShard(context: Context): String? {
+    private fun tryFastShard(context: Context, token: Int): String? {
+        if (cancelled(token)) return null
         val pool = ShardSubscription.nodes(context)
         if (pool.isEmpty()) return null
         val ranked = ShardHealth.rank(context, pool)
@@ -533,8 +534,9 @@ object WarpIdentityFetcher {
         val slice = ranked.take(24)
         if (slice.isEmpty()) return null
         // Run a single-slice race inline (probe only) then lift the winner to a live tunnel.
-        // We reuse ShardConfigs.probeConfig + manual live launch on SOCKS_PORT, but keep it Warp Setting local:
-        // start a one-slice probe on a temp port block, pick winner, then start live tunnel on SOCKS_PORT.
+        // 3.5.50 item 1/3: the batch is built with the same checked builder the delay
+        // test uses — a bad ECH helper body is refused by the core before it can
+        // poison the whole batch — and every wait in here watches the user cancel.
         val probeBase = 21160
         // Every SHARD node runs on xray: the importer refuses any other scheme,
         // and the one defensive filter lives in ShardManager.race. Keep the
@@ -542,32 +544,43 @@ object WarpIdentityFetcher {
         val xray = slice
         var probeProc: Process? = null
         try {
-            if (xray.isNotEmpty()) {
-                val cfg = ShardConfigs.probeConfig(context, xray, probeBase)
-                val f = ShardConfigs.writeConfig(context, "warp-fast-probe.json", cfg)
-                val bin = java.io.File(context.applicationInfo.nativeLibraryDir, "libxray.so")
-                if (!bin.exists()) return null
-                try {
-                    val pb = ProcessBuilder(bin.absolutePath, "run", "-c", f.absolutePath)
-                    pb.directory(f.parentFile); pb.redirectErrorStream(true)
-                    pb.environment()["HOME"] = context.filesDir.absolutePath
-                    pb.environment()["XRAY_LOCATION_ASSET"] = f.parent
-                    probeProc = pb.start()
-                    Thread({ try { java.io.BufferedReader(java.io.InputStreamReader(probeProc.inputStream)).forEachLine{} } catch(_: Exception){} }, "warp-fast-probe-log").apply{ isDaemon = true }.start()
-                } catch(_: Exception){ return null }
-            }
+            val batch = ShardConfigs.probeBatch(
+                context,
+                xray,
+                probeBase,
+                cancel = { cancelled(token) },
+                helperCheck = { ech -> ShardCoreCheck.outboundProblem(context, ech) },
+            )
+            if (cancelled(token)) return null
+            val ports = batch.ports
+            val live = xray.indices.filter { ports[it] > 0 }
+            if (live.isEmpty()) return null
+            val cfg = batch.config
+            val f = ShardConfigs.writeConfig(context, "warp-fast-probe.json", cfg)
+            val bin = java.io.File(context.applicationInfo.nativeLibraryDir, "libxray.so")
+            if (!bin.exists()) return null
+            try {
+                val pb = ProcessBuilder(bin.absolutePath, "run", "-c", f.absolutePath)
+                pb.directory(f.parentFile); pb.redirectErrorStream(true)
+                pb.environment()["HOME"] = context.filesDir.absolutePath
+                pb.environment()["XRAY_LOCATION_ASSET"] = f.parent
+                probeProc = pb.start()
+                Thread({ try { java.io.BufferedReader(java.io.InputStreamReader(probeProc.inputStream)).forEachLine{} } catch(_: Exception){} }, "warp-fast-probe-log").apply{ isDaemon = true }.start()
+            } catch(_: Exception){ return null }
             if (probeProc == null) return null
-            val upProbe = awaitPort(probeBase, 4000)
+            val upProbe = awaitPort(ports[live.first()], 4000)
             if (!upProbe) return null
-            ConnectionLog.record("Warp Identity: fast racing " + slice.size + " nd — budget 12000ms, per-nd 5000ms")
+            if (cancelled(token)) return null
+            ConnectionLog.record("Warp Identity: fast racing " + live.size + " nd — budget 12000ms, per-nd 5000ms")
             val portOf = HashMap<ShardNode, Int>()
-            xray.forEachIndexed { idx, node -> portOf[node] = probeBase + idx }
+            xray.forEachIndexed { idx, node -> if (ports[idx] > 0) portOf[node] = ports[idx] }
             val winnerRef = java.util.concurrent.atomic.AtomicReference<ShardNode?>(null)
             val latch = java.util.concurrent.CountDownLatch(1)
-            val pool2 = java.util.concurrent.Executors.newFixedThreadPool(slice.size.coerceAtMost(24))
-            slice.forEach { node ->
+            val pool2 = java.util.concurrent.Executors.newFixedThreadPool(live.size.coerceAtMost(24))
+            live.forEach { idx ->
+                val node = xray[idx]
                 pool2.execute {
-                    if (winnerRef.get() != null) return@execute
+                    if (winnerRef.get() != null || cancelled(token)) return@execute
                     val s = System.currentTimeMillis()
                     val (ok, _) = ShardProbe.checkDetailed(portOf.getValue(node), 5000)
                     val elapsed = (System.currentTimeMillis() - s).toInt()
@@ -575,30 +588,42 @@ object WarpIdentityFetcher {
                     else ShardHealth.recordFailure(context, node)
                 }
             }
-            latch.await(12000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            val deadline = System.currentTimeMillis() + 12000
+            while (latch.count > 0 && System.currentTimeMillis() < deadline && !cancelled(token)) {
+                latch.await(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
             pool2.shutdownNow()
+            if (cancelled(token)) {
+                ConnectionLog.record("Warp Identity: fast race cancelled — previous kept")
+                return null
+            }
             val winner = winnerRef.get() ?: return null
             ConnectionLog.record("Warp Identity: fast winner " + LogRedactor.nodeTag(winner.key))
             // Bring winner up as live tunnel on SOCKS_PORT
             run {
+                if (cancelled(token)) return@run
                 val cfg = ShardConfigs.tunnelConfig(context, winner, "127.0.0.1", ShardManager.SOCKS_PORT, "warning")
                 val f = ShardConfigs.writeConfig(context, "tunnel.json", cfg)
                 val bin = java.io.File(context.applicationInfo.nativeLibraryDir, "libxray.so")
                 if (!bin.exists()) return null
+                var started: Process? = null
                 try {
                     val pb = ProcessBuilder(bin.absolutePath, "run", "-c", f.absolutePath)
                     pb.directory(f.parentFile); pb.redirectErrorStream(true)
                     pb.environment()["HOME"] = context.filesDir.absolutePath
                     pb.environment()["XRAY_LOCATION_ASSET"] = f.parent
                     val proc = pb.start()
+                    started = proc
                     Thread({ try{ java.io.BufferedReader(java.io.InputStreamReader(proc.inputStream)).forEachLine{} }catch(_: Exception){} }, "warp-fast-live-log").apply{ isDaemon=true }.start()
                     val dl = System.currentTimeMillis()+6000
                     var up = false
                     while (System.currentTimeMillis()<dl) {
+                        if (cancelled(token)) break
                         if (portAccepts(ShardManager.SOCKS_PORT, 400)) { up = true; break }
                         if (!proc.isAlive) break
                         Thread.sleep(120)
                     }
+                    if (cancelled(token)) { try{ proc.destroy() }catch(_:Exception){}; return null }
                     if (!up) { try{ proc.destroy() }catch(_:Exception){}; return null }
                     // Keep proc alive: patch ShardManager internal state so stop()/isRunning behave
                     // Use reflection to set private process/activeNode/running — isolated, Warp Setting only.
@@ -611,8 +636,9 @@ object WarpIdentityFetcher {
                         }
                         m.getDeclaredField("activeNode").apply{ isAccessible = true }.set(ShardManager, winner)
                     } catch(_: Exception) {}
-                } catch(_: Exception){ return null }
+                } catch(_: Exception){ try{ started?.destroy() }catch(_:Exception){}; return null }
             }
+            if (cancelled(token)) return null
             return "127.0.0.1:" + ShardManager.SOCKS_PORT
         } finally {
             try { probeProc?.destroy() } catch(_: Exception){}

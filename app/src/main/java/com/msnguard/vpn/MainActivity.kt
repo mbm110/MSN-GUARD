@@ -6935,6 +6935,13 @@ class MainActivity : Activity() {
             .setPositiveButton(Strings.t("Delete")) { _, _ ->
                 // 3.5.49 item 28: deleting the connected card ends its session.
                 val wasConnected = ownsV2Session(entry)
+                // 3.5.50 item 16: deleting the card a pending swap waits for
+                // cancels that swap, so the timer can never dial a deleted card.
+                if (v2ConfigSwitchId == entry.id || pendingV2Session?.substringBefore(':') == entry.id) {
+                    v2ConfigSwitchId = null
+                    v2ConfigSwitchGeneration++
+                    pendingV2Session = null
+                }
                 V2Configs.remove(this, entry.id)
                 if (preferences().getString(V2Configs.SELECTED_KEY, "") == entry.id) {
                     preferences().edit().remove(V2Configs.SELECTED_KEY).apply()
@@ -7723,13 +7730,9 @@ class MainActivity : Activity() {
                 toastShort(Strings.t("This settings link could not be read"))
                 return@createSettingsButton
             }
-            // 3.5.49 item 25: the save is as strict as the connect — a profile the
-            // builder would refuse never reaches the store.
-            V2Configs.refusal(out)?.let { why ->
-                ConnectionLog.record("V2 config not saved: $why")
-                fail("server", why)
-                return@createSettingsButton
-            }
+            // 3.5.50 item 8: WireGuard, MASQUE, h2/http/quic and xdrive are saved
+            // as they were typed. Only connect refuses them, in words, with the
+            // reason the builder gives (MsnGuardVpnService.startV2Tunnel).
             val sort = V2Configs.typeLabel(out.configType)
             if (current != null) {
                 if (!V2Configs.update(this, current.id, link, out.remarks)) {
@@ -17250,6 +17253,11 @@ class MainActivity : Activity() {
 
     /** Stop whatever tunnel is up or coming up. The single stop sequence. */
     private fun disconnectTunnelFromUi() {
+        // 3.5.50 item 16: a user stop ends a pending V2 card swap too — the old
+        // wait must not dial the card the user just stopped.
+        v2ConfigSwitchId = null
+        v2ConfigSwitchGeneration++
+        pendingV2Session = null
         startService(Intent(this, MsnGuardVpnService::class.java).setAction(MsnGuardVpnService.ACTION_DISCONNECT))
         showDisconnected(Strings.t("Disconnecting"))
     }

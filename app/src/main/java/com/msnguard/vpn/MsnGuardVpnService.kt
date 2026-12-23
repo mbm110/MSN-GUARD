@@ -4164,23 +4164,32 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
     private fun startV2Tunnel() {
         worker.execute {
             try {
-                // 3.5.49 item 27: the reconnect target is the card this session was
-                // started for, not whatever is selected now.
+                // 3.5.50 item 16: the reconnect target is the link pinned when this
+                // session started — an edit to that card or a later selection must
+                // not move it. A fresh session pins id + link (V2Session.key).
                 val selectedId = profiled().getString(V2Configs.SELECTED_KEY, "") ?: ""
-                val id = V2Session.reconnectLink(pinnedV2Id, selectedId).orEmpty()
-                val entry = V2Configs.byId(this, id)
-                if (entry != null) pinnedV2Id = entry.id
-                if (entry == null) {
-                    error(Strings.t("Select a V2Ray config first"))
-                }
-                val profile = V2Configs.parseLine(entry.link)
+                val pinned = pinnedV2Id?.takeIf { it.isNotBlank() }
+                val selectedEntry = if (pinned == null) V2Configs.byId(this, selectedId) else null
+                val link = V2Session.reconnectLink(pinned, selectedEntry?.link)
+                    ?: run {
+                        pinnedV2Id = null
+                        error(Strings.t("Select a V2Ray config first"))
+                    }
+                val cardId = pinned?.substringBefore(':')?.takeIf { it.isNotBlank() }
+                    ?: selectedEntry?.id
+                val cardLabel = (cardId?.let { V2Configs.byId(this, it)?.label } ?: selectedEntry?.label).orEmpty()
+                val profile = V2Configs.parseLine(link)
                     ?: error(Strings.t("This settings link could not be read"))
                 // The builder is the authority on what the pinned core can carry;
                 // its refusal names the parameter, so the screen never shows a
                 // connect that was doomed at parse time.
-                V2Configs.refusal(profile)?.let { error(it) }
+                V2Configs.refusal(profile)?.let { why ->
+                    pinnedV2Id = null
+                    error(why)
+                }
+                pinnedV2Id = V2Session.key(cardId.orEmpty(), link)
                 ConnectionLog.record(
-                    "V2: ${profile.remarks.ifBlank { entry.label }} · " +
+                    "V2: ${profile.remarks.ifBlank { cardLabel }} · " +
                         "${V2Configs.typeLabel(profile.configType)} · ${profile.server}:${profile.serverPort} · " +
                         "network=${profile.network ?: "tcp"} · security=${profile.security ?: "none"} · " +
                         "dialMode=${profile.dialMode ?: "default"}"
@@ -4214,7 +4223,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
 
                 sendStatus(STATUS_CONNECTING, Strings.t("Starting device routing…"), 30)
                 val node = profile.toShardNode().copy(
-                    label = profile.remarks.ifBlank { entry.label },
+                    label = profile.remarks.ifBlank { cardLabel },
                     unsupported = v2Notes,
                 )
                 if (!ShardManager.startPinned(
@@ -4238,7 +4247,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 publishProgress(90)
 
                 currentVpnIp = ""
-                val shown = profile.remarks.ifBlank { entry.label }
+                val shown = profile.remarks.ifBlank { cardLabel }
                 sendStatus(STATUS_CONNECTED, Strings.tf("V2 connected via %s", shown))
                 ConnectionLog.record("V2: connected via $shown")
                 repostNotification()

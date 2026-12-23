@@ -38,7 +38,7 @@ class V2SaveRefusalTest {
         val svc = service
         assertTrue(
             "connect must still refuse an undialable profile in words",
-            svc.contains("V2Configs.refusal(profile)?.let { error(it) }"),
+            svc.contains("V2Configs.refusal(profile)?.let {"),
         )
         val body = svc.substringAfter("private fun startV2Tunnel")
         val refusalAt = body.indexOf("V2Configs.refusal(profile)")

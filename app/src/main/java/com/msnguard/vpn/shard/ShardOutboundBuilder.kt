@@ -18,6 +18,7 @@ internal object ShardOutboundBuilder {
     class Unsupported(message: String) : Exception(message)
 
     fun outbound(profile: ShardProfile, tag: String): JSONObject {
+        validate(profile)
         val settings = flatSettings(profile)
         val stream = JSONObject()
         val sni = populateTransportSettings(stream, profile)
@@ -32,6 +33,52 @@ internal object ShardOutboundBuilder {
         profile.targetStrategy?.trim()?.takeIf { it.isNotEmpty() }?.let { out.put("targetStrategy", it) }
         return out
     }
+
+    /**
+     * 3.5.50 item 10: a value the core cannot mean is refused in words at
+     * connect time instead of being silently dropped, defaulted or coerced.
+     * Only values that are unknown are refused — the editor's own option
+     * lists stay the single source of what is known.
+     */
+    private fun validate(p: ShardProfile) {
+        val sec = p.security?.trim().orEmpty()
+        if (sec.isNotEmpty() && !sec.equals("tls", true) && !sec.equals("reality", true) && !sec.equals("none", true)) {
+            throw Unsupported("security=$sec: unknown security; connect refused")
+        }
+        val flow = p.flow?.trim().orEmpty()
+        if (flow.isNotEmpty() && flow != "xtls-rprx-vision" && flow != "xtls-rprx-vision-udp443") {
+            throw Unsupported("flow=$flow: unknown flow; connect refused")
+        }
+        val header = p.headerType?.trim().orEmpty()
+        if (header.isNotEmpty() && !KNOWN_HEADERS.contains(header.lowercase())) {
+            throw Unsupported("headerType=$header: unknown header type; connect refused")
+        }
+        val mode = p.mode?.trim().orEmpty()
+        if (mode.isNotEmpty() && !KNOWN_MODES.contains(mode.lowercase())) {
+            throw Unsupported("mode=$mode: unknown mode; connect refused")
+        }
+        val obfs = p.obfs?.trim().orEmpty()
+        if (obfs.isNotEmpty() && !KNOWN_OBFS.contains(obfs.lowercase())) {
+            throw Unsupported("obfs=$obfs: unknown obfuscation method; connect refused")
+        }
+        if (obfs.equals("gecko", true)) {
+            for ((name, raw) in listOf("minPacketSize" to p.minPacketSize, "maxPacketSize" to p.maxPacketSize)) {
+                val v = raw?.trim().orEmpty()
+                if (v.isNotEmpty() && v.toIntOrNull() == null) {
+                    throw Unsupported("$name=$v: not a number; connect refused")
+                }
+            }
+        }
+        val net = p.network?.trim().lowercase().orEmpty()
+        if (net.isNotEmpty() && !KNOWN_NETWORKS.contains(net)) {
+            throw Unsupported("network=$net: unknown network; connect refused")
+        }
+    }
+
+    private val KNOWN_HEADERS = setOf("none", "http", "srtp", "utp", "wechat-video", "dtls", "wireguard", "dns")
+    private val KNOWN_MODES = setOf("gun", "multi", "auto", "packet-up", "stream-up", "stream-one")
+    private val KNOWN_OBFS = setOf("none", "salamander", "gecko")
+    private val KNOWN_NETWORKS = setOf("tcp", "raw", "ws", "httpupgrade", "xhttp", "splithttp", "h2", "http", "quic", "grpc", "kcp", "mkcp", "hysteria", "xdrive", "masque", "wireguard")
 
     /**
      * What could not be carried into the outbound for this profile, in words.
@@ -389,8 +436,10 @@ internal object ShardOutboundBuilder {
             val settings = JSONObject().apply {
                 put("password", pwd)
                 if (obfs == "gecko") {
-                    val min = (p.minPacketSize?.toIntOrNull() ?: 512).coerceIn(1, 2048)
-                    val max = (p.maxPacketSize?.toIntOrNull() ?: 1200).coerceIn(min, 2048)
+                    // 3.5.50 item 10: broken numbers are refused by validate(),
+                    // never smoothed to the default here.
+                    val min = (p.minPacketSize?.trim()?.takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 512).coerceIn(1, 2048)
+                    val max = (p.maxPacketSize?.trim()?.takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 1200).coerceIn(min, 2048)
                     put("packetSize", "$min-$max")
                 }
             }
