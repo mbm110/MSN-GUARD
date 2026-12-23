@@ -122,6 +122,10 @@ class TunnelGateCheckTest {
         )
         method.isAccessible = true
         val instance = ShardManager::class.java.getDeclaredField("INSTANCE").get(null)
+        // stop() leaves the cancel flag true, and connectOne is reached in the
+        // app only after start()/rotate() cleared it — do the same here.
+        ShardManager::class.java.getDeclaredField("stopRequestedDuringStart")
+            .apply { isAccessible = true; setBoolean(instance, false) }
         val ok = try {
             method.invoke(instance, context(dir), node(dir), false, 21080) as Boolean
         } catch (e: java.lang.reflect.InvocationTargetException) {
