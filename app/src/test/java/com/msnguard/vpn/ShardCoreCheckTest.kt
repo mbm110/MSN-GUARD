@@ -533,6 +533,10 @@ class ShardCoreCheckTest {
     }
 
     private fun useStandInCore(bin: File, dir: File, assets: File = dir) {
+        // 3.5.50 item 6: the check waits for the geo databases; put them there.
+        dir.mkdirs()
+        if (!File(dir, "geosite.dat").exists()) File(dir, "geosite.dat").writeText("geosite")
+        if (!File(dir, "geoip.dat").exists()) File(dir, "geoip.dat").writeText("geoip")
         ShardCoreCheck.testPaths = ShardCoreCheck.Paths(bin, dir, files.root.absolutePath, assets.absolutePath)
     }
 

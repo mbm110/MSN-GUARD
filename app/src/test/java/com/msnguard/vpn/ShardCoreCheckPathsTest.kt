@@ -54,6 +54,11 @@ class ShardCoreCheckPathsTest {
     }
 
     private fun useStandInCore(bin: File, dir: File) {
+        // 3.5.50 item 6: the real start path unpacks the geo databases before the
+        // check; the JVM folder mirrors that state so the core is really asked.
+        dir.mkdirs()
+        File(dir, "geosite.dat").writeText("geosite")
+        File(dir, "geoip.dat").writeText("geoip")
         ShardCoreCheck.testPaths =
             ShardCoreCheck.Paths(bin, dir, files.root.absolutePath, dir.absolutePath)
     }
