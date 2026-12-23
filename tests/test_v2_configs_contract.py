@@ -236,7 +236,9 @@ class Editor(unittest.TestCase):
         self.assertIn("hint = labelText", self.EDIT)
         self.assertIn("BOX_BACKGROUND_OUTLINE", self.EDIT)
         self.assertIn("END_ICON_DROPDOWN_MENU", self.EDIT)
-        self.assertIn("FullListAdapter(this@MainActivity, options)", self.EDIT)
+        # 3.5.50 item 13: the adapter gets the list with the blank row in front.
+        self.assertIn("FullListAdapter(this@MainActivity, choices)", self.EDIT)
+        self.assertIn("V2Configs.withBlankChoice(options)", self.EDIT)
         self.assertIn("b.placeholderText = placeholder", self.EDIT)
         self.assertIn("b.helperText = helper", self.EDIT)
 

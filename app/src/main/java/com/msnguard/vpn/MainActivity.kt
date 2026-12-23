@@ -1189,6 +1189,9 @@ class MainActivity : Activity() {
             // otherwise the DNS bar keeps the card in "Connecting…" and the main
             // dial could start V2 from its own button.
             pendingV2Session = null
+            // 3.5.50 item 18: a pending settings-link session is dropped here too,
+            // or the next tap resumes a session whose VPN consent was refused.
+            pendingSettingsSession = null
             renderMasterDnsBar()
             showDisconnected(Strings.t("VPN permission required"))
         }
@@ -7155,13 +7158,16 @@ class MainActivity : Activity() {
             alsoText: Boolean = false, rebuilds: Boolean = false,
             onPicked: ((String) -> Unit)? = null,
         ) {
+            // 3.5.50 item 13: every dropdown can go back to blank — the lists
+            // that start with "" keep it, the rest get one blank row in front.
+            val choices = V2Configs.withBlankChoice(options)
             val b = box(labelText).apply {
                 setEndIconMode(com.google.android.material.textfield.TextInputLayout.END_ICON_DROPDOWN_MENU)
                 setEndIconTintList(android.content.res.ColorStateList.valueOf(dnsPageMuted))
             }
             boxes[key] = b
             val field = android.widget.AutoCompleteTextView(this).apply {
-                setAdapter(FullListAdapter(this@MainActivity, options))
+                setAdapter(FullListAdapter(this@MainActivity, choices))
                 setText(picks[key].orEmpty(), false)
                 inputType = InputType.TYPE_NULL
                 isCursorVisible = false
@@ -17297,10 +17303,10 @@ class MainActivity : Activity() {
             toggleTunnel()
             return
         }
-        if (selectedSettingsLink() != null) {
-            onSettingsLinkDialTapped()
-            return
-        }
+        // 3.5.50 item 18: the links and cards of the DNS section are started by
+        // that section's triangle only. The main button never hands the tap to
+        // the settings-link session, so a DNS-section link cannot be dialled
+        // from here.
         if (selectedProtocol == Protocol.MASTERDNS) {
             // Nothing recorded means nothing to fall back to, so pick the app's
             // own first-run default rather than refusing the tap: the user asked

@@ -27,8 +27,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Verify SHARD native packet fallback
-        run: python3 -m unittest discover -s tests -p 'test_shard_native_wire_ci.py' -v
+      - name: Run the whole python test suite with per-suite evidence
+        run: python3 tests/run_all.py
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4

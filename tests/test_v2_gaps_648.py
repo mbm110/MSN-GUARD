@@ -142,8 +142,11 @@ class QueryKeys(unittest.TestCase):
         self.assertIn("return qp.keys.filter { it.isNotEmpty() && it !in parser.queryKeys }", V2)
         # the import logs them instead of losing them without a word
         imp = V2[V2.index("fun importText("):]
-        self.assertIn("val extra = unkeptKeys(line)", imp)
-        self.assertIn('"V2 import: ${typeName(profile.configType)} link carries key(s) no parser reads: "', imp)
+        # 3.5.50 item 14: the import names every note the link carries, not only
+        # the unread keys — importNotes() reads repeated, empty and unread keys.
+        self.assertIn("importNotes(profile, line)", imp)
+        # 3.5.50 item 14: the note reaches the log as its own "V2 import note:" line.
+        self.assertIn('importNotes(profile, line).forEach { ConnectionLog.record("V2 import note: $it") }', imp)
         self.assertIn("ConnectionLog.record(", imp)
 
 

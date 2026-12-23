@@ -194,6 +194,25 @@ object V2Configs {
         val ts = p.targetStrategy?.trim()
         if (!ts.isNullOrBlank() && ts !in targetStrategyOptions())
             return "targetStrategy" to "Unsupported targetStrategy: $ts"
+        // 3.5.50 item 13: a JSON field that holds invalid JSON blocks the save and
+        // the connect with its own name and a reason that says JSON — a hidden
+        // field (its control not on screen) is checked here as well, because the
+        // profile carries the value in either case.
+        for ((field, value) in listOf(
+            "xhttpExtra" to p.xhttpExtra,
+            "xdriveExtra" to p.xdriveExtra,
+            "finalMask" to p.finalMask,
+            "echOutbound" to p.echOutbound,
+        )) {
+            if (value.isNullOrBlank()) continue
+            val ok = try {
+                JSONObject(value)
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (!ok) return field to "Invalid JSON in $field: not a JSON object — fix or clear the field"
+        }
         return null
     }
 
@@ -270,6 +289,58 @@ object V2Configs {
         return qp.keys.filter { it.isNotEmpty() && it !in parser.queryKeys }
     }
 
+    /**
+     * 3.5.50 item 14: the notes a link carries are named at import time, in the
+     * same moment the link is imported — a key the query repeats (the parser's
+     * map keeps only the last one), a key given with an empty value, and a key
+     * no parser of this scheme reads. The parser itself keeps no note of these,
+     * so they are read from the link's own query here.
+     */
+    fun importNotes(profile: ShardProfile, link: String): List<String> {
+        val notes = ArrayList<String>()
+        val trimmed = link.trim()
+        val type = schemeOf(trimmed) ?: return notes
+        if (type == ShardType.VMESS) {
+            unkeptKeys(trimmed).takeIf { it.isNotEmpty() }?.let {
+                notes += "key(s) no parser reads: " + it.joinToString()
+            }
+            return notes
+        }
+        val parser = when (type) {
+            ShardType.VLESS -> VlessFmt
+            ShardType.TROJAN -> TrojanFmt
+            ShardType.SHADOWSOCKS -> ShadowsocksFmt
+            ShardType.SOCKS -> SocksFmt
+            ShardType.HYSTERIA2 -> Hysteria2Fmt
+            ShardType.WIREGUARD -> WireguardFmt
+            ShardType.MASQUE -> MasqueFmt
+            else -> return notes
+        }
+        val raw = try {
+            URI(ShardUtils.fixIllegalUrl(trimmed)).rawQuery.orEmpty()
+        } catch (_: Exception) {
+            return notes
+        }
+        if (raw.isEmpty()) return notes
+        val pairs = raw.split("&").mapNotNull { part ->
+            val idx = part.indexOf('=')
+            if (idx < 0) part to "" else part.substring(0, idx) to ShardUtils.decodeURIComponent(part.substring(idx + 1))
+        }
+        val seen = HashSet<String>()
+        val repeated = LinkedHashSet<String>()
+        val empty = LinkedHashSet<String>()
+        for ((k, v) in pairs) {
+            if (k.isEmpty()) continue
+            if (!seen.add(k)) repeated += k
+            if (v.isBlank()) empty += k
+        }
+        if (repeated.isNotEmpty()) notes += "key(s) repeated; only the last value is kept: " + repeated.joinToString()
+        if (empty.isNotEmpty()) notes += "key(s) with an empty value: " + empty.joinToString()
+        val extra = pairs.map { it.first }.filter { it.isNotEmpty() && it !in parser.queryKeys }.distinct()
+        if (extra.isNotEmpty()) notes += "key(s) no parser reads: " + extra.joinToString()
+        return notes
+    }
+
     // ---- storage ----
 
     fun all(context: Context): List<V2ConfigEntry> {
@@ -324,13 +395,9 @@ object V2Configs {
             if (profile == null) continue
             // 3.5.46: a key the scheme's parser never reads is named here — the
             // link is the store, so the first save would drop it without a word.
-            val extra = unkeptKeys(line)
-            if (extra.isNotEmpty()) {
-                ConnectionLog.record(
-                    "V2 import: ${typeName(profile.configType)} link carries key(s) no parser reads: " +
-                        extra.joinToString(),
-                )
-            }
+            // 3.5.50 item 14: every note the link carries — a repeated key, an
+            // empty value, a key no parser reads — is in the log at import time.
+            importNotes(profile, line).forEach { ConnectionLog.record("V2 import note: $it") }
             val k = key(profile)
             if (!existing.add(k)) { duplicates++; continue }
             val entry = V2ConfigEntry(
@@ -787,6 +854,14 @@ object V2Configs {
     fun vmessSecurityOptions(): List<String> = listOf("chacha20-poly1305", "aes-128-gcm", "auto", "none", "zero")
     fun ssMethodOptions(): List<String> = listOf("aes-256-gcm", "aes-128-gcm", "chacha20-poly1305", "chacha20-ietf-poly1305", "xchacha20-poly1305", "xchacha20-ietf-poly1305", "none", "plain", "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305")
     fun obfsOptions(): List<String> = listOf("none", "salamander", "gecko")
+
+    /**
+     * 3.5.50 item 13: every dropdown has a way back to blank. The lists that
+     * already start with "" keep it as it is; the others get one blank row in
+     * front, so a pick is never a one-way door out of the empty state.
+     */
+    fun withBlankChoice(options: List<String>): List<String> =
+        if (options.firstOrNull() == "") options else listOf("") + options
 
     /**
      * 3.5.49 item 23: picking an obfs kind only records the kind. What the boxes

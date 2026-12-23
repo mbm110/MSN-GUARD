@@ -19,6 +19,8 @@ class FullSuiteContract(unittest.TestCase):
                         "tests/run_all.py is missing")
         self.assertIn("python3 tests/run_all.py", self.text,
                       "the workflow never runs the full python suite")
+        self.assertNotIn("-p 'test_shard_native_wire_ci.py'", self.text,
+                         "the workflow must not narrow the suite to one file")
 
     def test_runner_names_environment_errors_apart_from_code_errors(self):
         with open(os.path.join(ROOT, "tests", "run_all.py"), encoding="utf-8") as f:
