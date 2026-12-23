@@ -275,7 +275,12 @@ jobs:
 
       - name: Run the whole suite with per-suite evidence
         if: always()
-        run: python3 tests/run_all.py
+        run: |
+          # 3.5.51: the APK build writes generated sidecars (libaether, liblantern,
+          # libc++_shared) into jniLibs; the contract suite pins the committed set,
+          # so the build's untracked output is removed before the suite runs.
+          git clean -fdq app/src/main/jniLibs
+          python3 tests/run_all.py
 
       - name: V2 unit-test report
         if: always() && inputs.tests_only
