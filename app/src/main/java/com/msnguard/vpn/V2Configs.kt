@@ -61,6 +61,19 @@ object V2Configs {
 
     // ---- which link is which ----
 
+    /**
+     * 3.5.50 item 17: every scheme the link import recognises, one list, so
+     * the not-recognised message can name all of them instead of being a
+     * bare "Invalid share link".
+     */
+    fun recognisedSchemes(): List<String> = listOf(
+        "vless://", "vmess://", "trojan://", "ss://", "socks://", "socks5://", "socks4://",
+        "hysteria2://", "hy2://", "wireguard://", "masque://",
+        "pmd://", "PingNG-MasterDNS://", "aether://",
+    )
+
+    fun recognisedSchemesText(): String = recognisedSchemes().joinToString(", ")
+
     /** The scheme family of one link line, or null when no parser owns it. */
     fun schemeOf(line: String): ShardType? = when {
         line.startsWith("vless://", true) -> ShardType.VLESS

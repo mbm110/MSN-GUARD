@@ -7794,7 +7794,9 @@ class MainActivity : Activity() {
                 }
                 toastShort(Strings.tf("Already saved as %s", existing?.label ?: "V2Ray"))
             }
-            else -> toastShort(Strings.t("Invalid share link"))
+            else -> toastShort(
+                Strings.t("Unrecognised link") + " — " + V2Configs.recognisedSchemesText(),
+            )
         }
     }
 
