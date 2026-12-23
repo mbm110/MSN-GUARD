@@ -69,7 +69,7 @@ internal object ShardOutboundBuilder {
                 }
             }
         }
-        val net = p.network?.trim().lowercase().orEmpty()
+        val net = p.network?.trim()?.lowercase().orEmpty()
         if (net.isNotEmpty() && !KNOWN_NETWORKS.contains(net)) {
             throw Unsupported("network=$net: unknown network; connect refused")
         }
