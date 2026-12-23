@@ -164,6 +164,28 @@ object V2Configs {
             type == ShardType.TROJAN || type == ShardType.SHADOWSOCKS || type == ShardType.HYSTERIA2
         if (needsSecret && p.password.isNullOrBlank()) return "password" to "Password cannot be empty"
         if (type == ShardType.SHADOWSOCKS && p.method.isNullOrBlank()) return "method" to "Method cannot be empty"
+        // 3.5.50 item 11: WireGuard and MASQUE are useless without their key
+        // pair — a link carrying no private or no public key is not imported,
+        // and the reason names the key that is missing.
+        if (type == ShardType.WIREGUARD || type == ShardType.MASQUE) {
+            if (p.password.isNullOrBlank())
+                return "password" to "${typeName(type)} needs the private key (userinfo) — not imported without it"
+            if (p.publicKey.isNullOrBlank())
+                return "publicKey" to "${typeName(type)} needs the public key (publickey=) — not imported without it"
+        }
+        // 3.5.50 item 11: a hop range that is not ports is refused by its name
+        // instead of reaching the core as text it cannot read.
+        val hop = p.portHopping?.trim().orEmpty()
+        if (hop.isNotEmpty()) {
+            val bad = hop.split(",").map { it.trim() }.firstOrNull { tok ->
+                val parts = tok.split("-")
+                parts.size !in 1..2 ||
+                    parts.any { part -> part.isEmpty() || !part.all { it.isDigit() } } ||
+                    parts.any { part -> part.toIntOrNull()?.let { it in 1..65535 } != true } ||
+                    (parts.size == 2 && parts[0].toInt() > parts[1].toInt())
+            }
+            if (bad != null) return "portHopping" to "Invalid port hop range: $bad"
+        }
 
         val sec = p.security
         if (!sec.isNullOrBlank() && sec != "tls" && sec != "reality")
@@ -202,6 +224,9 @@ object V2Configs {
         p.reserved.orEmpty(), p.localAddress.orEmpty(), p.remoteDNS.orEmpty(), p.mtu.orEmpty(),
         p.xdriveService.orEmpty(), p.xdriveSecrets.orEmpty(), p.xdriveExtra.orEmpty(),
         p.browserDialerMode.orEmpty(),
+        // 3.5.50 item 12: the SOCKS version and the Shadowsocks plugin change
+        // what is dialled, so they are part of the identity too.
+        p.socksVersion?.toString().orEmpty(), p.ssPlugin.orEmpty(),
     ).joinToString("|")
 
     fun keyOfLink(link: String): String? = parseLine(link)?.let(::key)
@@ -326,24 +351,50 @@ object V2Configs {
         text.lines().map { it.trim() }.filter { it.contains("://") }
 
     /**
-     * 3.5.49 item 29: a link inside a sentence — from its scheme to the next
-     * whitespace, the way the reference's own aether linkIn finds its scheme
-     * anywhere in the text.
+     * 3.5.49 item 29 and 3.5.50 item 17: every link in the text, not just the
+     * first one on a line. A link runs from its scheme to the first character
+     * that cannot be part of one — whitespace, a quote, a bracket or a
+     * separator — so "(vless://…)", "vless://…," and two links on one line all
+     * come out clean.
      */
     fun linksInText(text: String): List<String> {
         val out = ArrayList<String>()
-        for (line in text.lines()) {
-            val at = line.indexOf("://")
-            if (at < 0) continue
-            var start = at
-            while (start > 0 && !line[start - 1].isWhitespace()) start--
-            val rest = line.substring(start)
-            val end = rest.indexOfFirst { it.isWhitespace() }
-            val link = if (end < 0) rest else rest.substring(0, end)
+        val lower = text.lowercase()
+        val schemes = listOf(
+            "vless://", "vmess://", "trojan://", "ss://", "socks5://", "socks4://", "socks://",
+            "hysteria2://", "hy2://", "wireguard://", "masque://",
+        )
+        var from = 0
+        while (from < text.length) {
+            var hit = -1
+            var hitLen = 0
+            for (s in schemes) {
+                val at = lower.indexOf(s, from)
+                if (at < 0) continue
+                if (hit < 0 || at < hit || (at == hit && s.length > hitLen)) {
+                    hit = at
+                    hitLen = s.length
+                }
+            }
+            if (hit < 0) break
+            val before = if (hit == 0) ' ' else lower[hit - 1]
+            if (before.isLetterOrDigit() || before == '_' || before == '-') {
+                from = hit + hitLen
+                continue
+            }
+            var end = hit + hitLen
+            while (end < text.length && !isLinkBreak(text[end])) end++
+            var link = text.substring(hit, end)
+            // punctuation that ends the sentence, not the link
+            link = link.trimEnd('.', '!', '?')
             if (schemeOf(link) != null) out.add(link)
+            from = end
         }
         return out
     }
+
+    private fun isLinkBreak(c: Char): Boolean =
+        c.isWhitespace() || c in "\"'()[]<>,;"
 
     /** True when [text] carries a link one of the parsers owns, alone or in a sentence. */
     fun looksLikeLink(text: String): Boolean = linksInText(text).isNotEmpty()
