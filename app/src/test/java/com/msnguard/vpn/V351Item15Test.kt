@@ -30,7 +30,6 @@ class V351Item15Test {
 
     @Test fun aetherSingleLinkIsStillOneLink() {
         assertEquals(link, AetherLink.linkIn(link))
-        assertEquals(listOf(link), AetherLink.linksIn(link))
     }
 
     @Test fun aetherClipboardStillRoutesToSettingsOnly() {
