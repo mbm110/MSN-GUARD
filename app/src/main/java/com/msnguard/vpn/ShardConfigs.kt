@@ -208,6 +208,9 @@ object ShardConfigs {
 
     private const val TAG = "ShardConfigs"
 
+    /** 3.5.50 item 4: inbound tags the single tunnel owns; a helper may not reuse one. */
+    private val TUNNEL_INBOUND_TAGS = setOf("in", "in-http")
+
     /** SharedPreferences key for user's custom Cloudflare IP. */
     private const val CUSTOM_CF_IP_PREF = "shard_custom_cf_ip"
 
@@ -548,12 +551,17 @@ object ShardConfigs {
             // also drops only this node, never the batch.
             if (ech != null && helperCheck != null) {
                 val key = ech.toString()
-                val why = try {
-                    if (helperMemo.containsKey(key)) helperMemo[key]
-                    else helperCheck.invoke(ech).also { helperMemo[key] = it }
-                } catch (e: Exception) {
-                    "not checked: " + (e.message ?: e.javaClass.simpleName)
+                // 3.5.50 item 5: a check that throws is remembered for the round
+                // as well — otherwise every node sharing that helper calls the
+                // checker again and pays the same failure per node.
+                if (!helperMemo.containsKey(key)) {
+                    helperMemo[key] = try {
+                        helperCheck.invoke(ech)
+                    } catch (e: Exception) {
+                        "not checked: " + (e.message ?: e.javaClass.simpleName)
+                    }
                 }
+                val why = helperMemo[key]
                 if (why != null) {
                     buildErrors[index] = "echOutbound: $why"
                     continue
@@ -658,9 +666,20 @@ object ShardConfigs {
         proxy: JSONObject,
         ech: JSONObject,
         used: MutableSet<String>?,
+        /** 3.5.50 item 4: the tunnel's own inbound tags; a helper may not take one. */
+        reserved: Set<String> = emptySet(),
     ) {
         val original = ech.optString("tag")
         if (used == null) {
+            // 3.5.50 item 4: the helper stands beside the tunnel's inbounds too.
+            // A tag an inbound owns is refused before the batch/tunnel, by name,
+            // instead of letting the core reject the assembled config later.
+            if (original in reserved) {
+                throw com.msnguard.vpn.shard.ShardOutboundBuilder.Unsupported(
+                    "echOutbound: tag \"$original\" is already used by an inbound; " +
+                        "the helper needs its own tag, so the config is refused"
+                )
+            }
             for (i in 0 until outbounds.length()) {
                 if (outbounds.optJSONObject(i)?.optString("tag") == original) {
                     throw com.msnguard.vpn.shard.ShardOutboundBuilder.Unsupported(
@@ -811,7 +830,7 @@ object ShardConfigs {
         // tlsSettings.echSockopt.dialerProxy names its tag. A tag another
         // outbound already has is a conflict, not a redirect of the ECH query.
         com.msnguard.vpn.shard.ShardOutboundBuilder.echOutbound(node.toShardProfile())?.let { ech ->
-            appendEchOutbound(outbounds, proxy, ech, null)
+            appendEchOutbound(outbounds, proxy, ech, null, reserved = TUNNEL_INBOUND_TAGS)
         }
         return JSONObject().apply {
             put("policy", policy())

@@ -330,7 +330,7 @@ object ShardManager {
      *
      * @return true when both files are present and non-empty.
      */
-    private fun unpackGeoAssets(context: Context, dir: File): Boolean {
+    internal fun ensureGeoAssets(context: Context, dir: File): Boolean {
         val geosite = File(dir, "geosite.dat")
         val geoip = File(dir, "geoip.dat")
         val stamp = File(dir, "geo-version")
@@ -619,6 +619,13 @@ object ShardManager {
             return false
         }
         if (awaitListener(port)) {
+            // 3.5.50 item 3: a cancel that landed while the listener was coming
+            // up ends the start here instead of leaving a live core behind.
+            if (stopRequestedDuringStart) {
+                killProcess()
+                lastError = "connect cancelled"
+                return false
+            }
             running.set(true)
             activeNode = node
             logLanSharing(context, listenHost, port)
@@ -722,6 +729,19 @@ object ShardManager {
             lastError = "connect cancelled"
             return false
         }
+        // 3.5.50 item 4: the queue path asks the same question the pinned path
+        // and the probe batch ask — the core over the node's ECH helper — so a
+        // helper the core refuses is refused here too, with the same reason,
+        // instead of failing later inside the launched tunnel.
+        val echWhy = try {
+            ShardConfigs.echHelperProblem(context, node) { stopRequestedDuringStart }
+        } catch (e: Exception) {
+            "not checked: " + (e.message ?: e.javaClass.simpleName)
+        }
+        if (echWhy != null) {
+            lastError = "echOutbound: $echWhy"
+            return false
+        }
 
         val config = ShardConfigs.tunnelConfig(context, node, listenHost, port, logLevel, browserDnsTcp = true)
         val configFile = ShardConfigs.writeConfig(context, "tunnel.json", config)
@@ -775,7 +795,7 @@ object ShardManager {
         // The geo databases must be on disk before the first split config is
         // launched: without them xray dies at startup on the first `geosite:` rule.
         val configDir = File(context.filesDir, "shard").apply { mkdirs() }
-        if (!unpackGeoAssets(context, configDir)) {
+        if (!ensureGeoAssets(context, configDir)) {
             ConnectionLog.record("$TAG Smart Split skipped: geo assets unavailable")
             return false
         }

@@ -125,6 +125,19 @@ class ShardCheckHardeningTest {
         )
     }
 
+    // ---- item 5: an endless line is cut, not buffered whole ----------------
+
+    @Test fun anEndlessLineIsCutAtTheCapInsteadOfReadWhole() {
+        val cap = 4096
+        val input = java.io.ByteArrayInputStream(ByteArray(5_000_000) { 'x'.code.toByte() })
+        val started = System.nanoTime()
+        val (text, cut) = ShardCoreCheck.readBounded(input, cap)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("a line past the cap must be marked truncated", cut)
+        assertEquals("only the cap may be held in memory", cap, text.length)
+        assertTrue("bounded read took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
     // ---- item 6: the geo databases come first -----------------------------
 
     @Test fun theCheckWaitsForGeoAssetsAndCachesNothing() {

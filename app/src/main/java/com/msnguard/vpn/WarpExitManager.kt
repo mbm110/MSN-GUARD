@@ -99,6 +99,9 @@ object WarpExitManager {
         line.contains("infra/conf/serial: Reading config")
 
     private fun stopAndWait(clearConfig: Boolean = true) {
+        // 3.5.50 item 3: moving the epoch is what tells an in-flight start that
+        // this stop belongs to it.
+        startEpoch.incrementAndGet()
         running.set(false)
         if (clearConfig) {
             activeLabel = ""
@@ -119,6 +122,13 @@ object WarpExitManager {
     }
 
     fun stop() = stopAndWait()
+
+    /**
+     * 3.5.50 item 3: every [start] gets an epoch and [stop] moves it on. A start
+     * that is cancelled while it waits on the helper check or the listener sees
+     * the mismatch at its next gate and leaves no core running behind the stop.
+     */
+    private val startEpoch = java.util.concurrent.atomic.AtomicInteger(0)
 
     /**
      * Matches the reference client's stage-1 gate: prove that the sidecar can
@@ -188,6 +198,8 @@ object WarpExitManager {
     ): Boolean {
         val keepUrl = exitUrl
         stop()
+        val epoch = startEpoch.incrementAndGet()
+        val cancelled = { startEpoch.get() != epoch }
         activeUrl = keepUrl
         // A null upstream means the sidecar is staged first and attached only
         // after WARP has published its SOCKS listener. This breaks the startup
@@ -213,7 +225,12 @@ object WarpExitManager {
         // 3.5.48: the WARP fast path runs the same core check on the ECH helper
         // before it builds the config, so a bad helper is refused with the
         // core's reason instead of taking the whole config down.
-        val echWhy = ShardConfigs.echHelperProblem(context, node)
+        val echWhy = ShardConfigs.echHelperProblem(context, node) { cancelled() }
+        if (cancelled()) {
+            lastError = "connect cancelled"
+            ConnectionLog.record("$TAG connect cancelled during the helper check")
+            return false
+        }
         if (echWhy != null) {
             lastError = "echOutbound: $echWhy"
             ConnectionLog.record("$TAG echOutbound: $echWhy")
@@ -227,8 +244,24 @@ object WarpExitManager {
             return false
         }
         val configFile = ShardConfigs.writeConfig(context, "warpexit.json", config)
+        if (cancelled()) {
+            lastError = "connect cancelled"
+            return false
+        }
         if (!launch(context, configFile)) return false
+        if (cancelled()) {
+            // 3.5.50 item 3: stopped while the listener was coming up — the core
+            // just launched belongs to the cancelled start, so it is torn down.
+            stopAndWait()
+            lastError = "connect cancelled"
+            return false
+        }
         if (awaitListener(port, timeoutMs = 8000)) {
+            if (cancelled()) {
+                stopAndWait()
+                lastError = "connect cancelled"
+                return false
+            }
             running.set(true)
             ConnectionLog.record("$TAG up on $port via ${LogRedactor.nodeTag(node.key)}")
             if (reverseChain) {

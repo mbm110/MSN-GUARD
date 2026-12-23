@@ -58,7 +58,12 @@ object ShardCoreCheck {
      * (real ProcessBuilder, real cache) through [probeBatch] and
      * [ShardConfigs.echHelperProblem] without an Android Context. Null in the app.
      */
-    internal class Paths(val bin: File?, val dir: File?, val home: String, val assetsDir: String)
+    internal class Paths(
+        val bin: File?,
+        val dir: File?,
+        val home: String,
+        val assetsDir: String,
+    )
 
     internal var testPaths: Paths? = null
 
@@ -121,11 +126,19 @@ object ShardCoreCheck {
         cache[key]?.let { return if (it.problem == null) Verdict.Accepted else Verdict.Refused(it.problem) }
         val v = probe(key)
         when (v) {
-            is Verdict.Accepted -> if (cache.size < CACHE_LIMIT) cache[key] = Decided(null)
-            is Verdict.Refused -> if (cache.size < CACHE_LIMIT) cache[key] = Decided(v.reason)
+            // 3.5.50 item 5: the cap is enforced on insert, and the newest answer
+            // still gets cached — a full table is emptied rather than silently
+            // refusing every new verdict until the process dies.
+            is Verdict.Accepted -> putCapped(key, Decided(null))
+            is Verdict.Refused -> putCapped(key, Decided(v.reason))
             is Verdict.Unchecked -> {}
         }
         return v
+    }
+
+    private fun putCapped(key: String, value: Decided) {
+        if (cache.size >= CACHE_LIMIT) cache.clear()
+        cache[key] = value
     }
 
     /** Test seam: forget every cached verdict. */
@@ -256,6 +269,16 @@ object ShardCoreCheck {
         cancel: () -> Boolean = { false },
     ): Verdict {
         testPaths?.let { p ->
+            // 3.5.50 item 6: the geo databases are on disk BEFORE any check, so a
+            // helper that depends on an asset is never refused and cached while
+            // the asset is still missing. In the app the extraction above makes
+            // this true; the JVM seam mirrors the same invariant on its folder.
+            val d = p.dir
+            if (d != null &&
+                (!File(d, "geosite.dat").exists() || !File(d, "geoip.dat").exists())
+            ) {
+                return Verdict.Unchecked("geo assets are not ready")
+            }
             return runProcessAt(
                 bin = p.bin,
                 dir = p.dir,
@@ -284,6 +307,12 @@ object ShardCoreCheck {
         } catch (_: Exception) {
             dir?.parent.orEmpty()
         }
+        // 3.5.50 item 6: the same geo databases the tunnel's launch needs are
+        // unpacked first — the check runs against the same folder, and a helper
+        // that reads `geosite:` must not be judged while the files are absent.
+        if (dir != null && !ShardManager.ensureGeoAssets(context, dir)) {
+            return Verdict.Unchecked("geo assets are not ready")
+        }
         return runProcessAt(
             bin = bin,
             dir = dir,
@@ -303,6 +332,46 @@ object ShardCoreCheck {
      * failure, deadline, cancellation, exception, truncated output) is
      * [Verdict.Unchecked] and none of them is cached.
      */
+    /**
+     * 3.5.50 item 5: read a pipe into text under a hard character budget, both
+     * overall and per line. readLine() grows its own builder until it meets a
+     * newline, so one endless line from a misbehaving helper is an unbounded
+     * allocation long before the output cap is ever tested; this reader cuts a
+     * line at [cap] and marks the reading truncated instead.
+     *
+     * @return the capped text and whether anything was dropped.
+     */
+    internal fun readBounded(
+        input: java.io.InputStream,
+        cap: Int = MAX_OUTPUT_CHARS,
+    ): Pair<String, Boolean> {
+        val out = StringBuilder()
+        var truncated = false
+        val reader = input.bufferedReader()
+        val buf = CharArray(4096)
+        val line = StringBuilder()
+        while (true) {
+            val n = reader.read(buf)
+            if (n < 0) break
+            for (i in 0 until n) {
+                val c = buf[i]
+                if (c == '\n') {
+                    if (out.length + line.length + 1 > cap) truncated = true
+                    else out.append(line).append('\n')
+                    line.setLength(0)
+                } else if (line.length < cap) {
+                    line.append(c)
+                } else {
+                    truncated = true
+                }
+            }
+        }
+        if (line.isNotEmpty()) {
+            if (out.length + line.length > cap) truncated = true else out.append(line)
+        }
+        return out.toString() to truncated
+    }
+
     internal fun runProcessAt(
         bin: File?,
         dir: File?,
@@ -347,15 +416,18 @@ object ShardCoreCheck {
                 val truncated = AtomicBoolean(false)
                 val drain = Thread({
                     try {
-                        p.inputStream.bufferedReader().forEachLine { line ->
-                            synchronized(out) {
-                                if (out.length + line.length + 1 > MAX_OUTPUT_CHARS) {
-                                    truncated.set(true)
-                                } else {
-                                    out.append(line).append('\n')
-                                }
+                        // 3.5.50 item 5: a bounded reader — see readBounded.
+                        val (text, cut) = readBounded(p.inputStream)
+                        synchronized(out) {
+                            val room = MAX_OUTPUT_CHARS - out.length
+                            if (text.length > room) {
+                                if (room > 0) out.append(text, 0, room)
+                                truncated.set(true)
+                            } else {
+                                out.append(text)
                             }
                         }
+                        if (cut) truncated.set(true)
                     } catch (_: Exception) {}
                 }, "core-check-log").apply { isDaemon = true; start() }
 
