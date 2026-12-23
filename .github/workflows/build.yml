@@ -27,6 +27,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Mark suite start
+        run: date +%s > /tmp/suite-start
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:

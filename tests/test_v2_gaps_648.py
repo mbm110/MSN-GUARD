@@ -43,7 +43,9 @@ class HelperIsCheckedByTheCore(unittest.TestCase):
         # 3.5.48: the helper answer is memoised per batch, so a shared helper —
         # an Unchecked answer included — is asked once, not once per node.
         # 3.5.50 item 5: a check that throws is memoised for the round too.
-        self.assertIn("helperMemo[key] = try {", batch)
+        # 3.5.51 item 2: a helper tag that is a tunnel tag is refused first.
+        self.assertIn("ShardCoreCheck.helperTagConflict(ech, ShardCoreCheck.TUNNEL_TAGS)", batch)
+        self.assertIn("helperMemo[key] = if (tagClash != null) tagClash else try {", batch)
         self.assertIn("helperCheck.invoke(ech)", batch)
         self.assertIn("if (!helperMemo.containsKey(key)) {", batch)
         self.assertIn("val why = helperMemo[key]", batch)

@@ -238,7 +238,9 @@ class ObfsAndRebuild(unittest.TestCase):
         has(self, MAIN, 'V2Configs.onObfsPicked(picks, picked)')
         self.assertNotIn('picks["obfs"] = if (picked == "none") "" else picked', MAIN)
         # fromEditor still stores no obfs for "none".
-        has(self, V2, 'obfs = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else draft.obfs,')
+        has(self, V2, 'obfs = if (isHy2) obfsPick else draft.obfs,')
+        # 3.5.51 item 7: none clears the mask password too.
+        has(self, V2, 'obfsPassword = if (isHy2) (if (obfsPick == null) null else nb("obfsPassword")) else draft.obfsPassword,')
 
     def test_only_a_structural_pick_rebuilds(self):
         pick = block(MAIN, "fun pick(", "fun switch(")

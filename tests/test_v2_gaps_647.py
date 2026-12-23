@@ -93,9 +93,11 @@ class UntouchedFieldsSurviveSave(unittest.TestCase):
         self.assertIn("else draft.authority,", V2)
         self.assertIn("else draft.xhttpMode,", V2)
         self.assertIn("else draft.xhttpExtra,", V2)
-        self.assertIn("else draft.xdriveService,", V2)
-        self.assertIn("else draft.xdriveSecrets,", V2)
-        self.assertIn("else draft.xdriveExtra,", V2)
+        # 3.5.51 item 9: xdrive leftovers stay on the protocol types that carry
+        # a network; WireGuard no longer inherits them.
+        self.assertIn("else if (hasNetwork) draft.xdriveService else null,", V2)
+        self.assertIn("else if (hasNetwork) draft.xdriveSecrets else null,", V2)
+        self.assertIn("else if (hasNetwork) draft.xdriveExtra else null,", V2)
         self.assertIn("else draft.sni,", V2)
         self.assertIn("else draft.insecure,", V2)
         self.assertIn("else draft.fingerPrint,", V2)
@@ -152,7 +154,10 @@ class UntouchedFieldsSurviveSave(unittest.TestCase):
     def test_no_field_is_left_with_the_old_null_fallback(self):
         body = V2[V2.index("fun fromEditor("):]
         body = body[:body.index("\n    }\n")]
-        self.assertNotIn("else null,", body)
+        allowed = ("xdriveService", "xdriveSecrets", "xdriveExtra")
+        for line in body.splitlines():
+            if "else null," in line:
+                self.assertTrue(any(a in line for a in allowed), line.strip())
         self.assertNotIn("else -> null", body)
 
 

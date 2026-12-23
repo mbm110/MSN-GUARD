@@ -36,13 +36,16 @@ class Item27ReconnectKeepsPinnedConfig(unittest.TestCase):
         self.assertIn("pinnedV2Id", body)
         self.assertIn("V2Session.reconnectLink(pinned, selectedEntry?.link)", body)
 
-    def test_connect_intent_resets_the_pin_before_a_fresh_start(self):
+    def test_connect_intent_pins_the_session_the_activity_sent(self):
+        # 3.5.51 item 1: a fresh user start pins the tapped card's key, so a
+        # reconnect starts that link instead of re-reading the selection.
         body = fn_body(SVC, "ACTION_CONNECT -> intent.getStringExtra(EXTRA_CONFIG)", 800)
-        self.assertIn("pinnedV2Id = null", body)
+        self.assertIn("pinnedV2Id = savedV2Session?.takeIf { it.isNotBlank() }", body)
 
-    def test_stop_clears_the_pin(self):
+    def test_stop_keeps_the_pin(self):
+        # 3.5.51 item 1: a stop keeps the pinned start link; a reconnect reads it.
         body = fn_body(SVC, "private fun stopTunnel(", 400)
-        self.assertIn("pinnedV2Id = null", body)
+        self.assertNotIn("pinnedV2Id = null", body)
 
 
 class Item28CardAndSession(unittest.TestCase):

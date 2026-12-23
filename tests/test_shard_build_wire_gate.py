@@ -13,7 +13,10 @@ class ShardBuildWireGate(unittest.TestCase):
         # the workflow narrowing itself to this one file.
         command = "python3 tests/run_all.py"
         self.assertIn(command, workflow)
-        self.assertLess(workflow.index(command), workflow.index('- name: Build Release APKs'))
+        # 3.5.51 item 13: the suite runs after the JVM unit tests and the APK
+        # build, with if: always(), so a red python step cannot skip them.
+        self.assertLess(workflow.index('- name: Run JVM unit tests only'), workflow.index(command))
+        self.assertLess(workflow.index('- name: Build Release APKs'), workflow.index(command))
         self.assertTrue((ROOT / 'tests/test_shard_native_wire_ci.py').is_file())
 
 

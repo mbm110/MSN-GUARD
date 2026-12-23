@@ -50,7 +50,9 @@ class ClipboardBranch(unittest.TestCase):
     def test_fourth_target_and_detection(self):
         self.assertIn("data class V2(val text: String) : Target", IMPORT)
         self.assertIn("V2Configs.looksLikeLink(text)", IMPORT)
-        self.assertIn("if (V2Configs.looksLikeLink(text)) out.add(Target.V2(text))", IMPORT)
+        # 3.5.51 item 3: a base64 body is decoded first, then routed to V2.
+        self.assertIn("if (V2Configs.looksLikeLink(text)) text else {", IMPORT)
+        self.assertIn("if (v2Text != null) out.add(Target.V2(v2Text))", IMPORT)
         # Dns and Settings keep priority: the https link is still the settings owner.
         detect = block(IMPORT, "fun detect(text: String)", "\n}")
         self.assertLess(detect.index("Target.Dns"), detect.index("Target.Settings"))
@@ -161,7 +163,8 @@ class SelectionAndDial(unittest.TestCase):
 class ServicePath(unittest.TestCase):
     def test_config_json_carries_the_marker(self):
         fn = block(MAIN, "private fun configJson(): String {", "private fun renderStatus()")
-        self.assertIn("if (pendingV2Session != null)", fn)
+        # 3.5.51 item 12: the marker follows the V2 dial's own tap.
+        self.assertIn("if (pendingV2Session != null && pendingV2Origin) {", fn)
         self.assertIn("V2Configs.protocolMarker(profile).lowercase()", fn)
 
     def test_marker_shape(self):
