@@ -26,7 +26,7 @@ object V2Session {
         if (p.isNotEmpty()) {
             val schemeAt = p.indexOf("://")
             if (schemeAt < 0) return p
-            val sep = p.lastIndexOf(':', schemeAt)
+            val sep = p.lastIndexOf(':', schemeAt - 1)
             return if (sep in 0 until schemeAt) p.substring(sep + 1) else p
         }
         return selected?.trim()?.takeIf { it.isNotEmpty() }

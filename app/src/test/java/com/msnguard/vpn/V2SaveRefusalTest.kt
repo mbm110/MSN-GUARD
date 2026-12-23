@@ -20,7 +20,7 @@ class V2SaveRefusalTest {
     private fun saveGate(): String {
         val from = activity.indexOf("val link = V2Configs.toLink(out)")
         assertTrue("the editor save path must be found", from >= 0)
-        val to = activity.indexOf("val sort = V2Configs.typeLabel(out.configType)", from)
+        val to = activity.indexOf("V2Configs.saveNotes(out)", from)
         assertTrue("the end of the save gate must be found", to > from)
         return activity.substring(from, to)
     }

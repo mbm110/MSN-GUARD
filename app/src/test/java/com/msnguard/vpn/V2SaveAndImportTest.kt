@@ -115,13 +115,14 @@ class V2SaveAndImportTest {
 
     // ---- item 10: a bad value is refused with its reason, not blanked or coerced ----
 
-    @Test fun anUnknownSecurityIsKeptAndRefusedWithItsName() {
-        val p = V2Configs.parseLine("vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none&type=ws&security=banana#bad-sec")
-        assertNotNull("the link must still parse so it can be refused in words", p)
-        assertEquals("an unknown security must not be blanked on the way in", "banana", p!!.security)
-        val why = V2Configs.refusal(p)
-        assertNotNull("an unknown security must be refused, not connected as plaintext", why)
-        assertTrue("the refusal must name the value: $why", why!!.contains("banana"))
+    @Test fun anUnknownSecurityIsRefusedWithItsNameAtImport() {
+        val link = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none&type=ws&security=banana#bad-sec"
+        val raw = com.msnguard.vpn.shard.VlessFmt.parse(link)
+        assertNotNull("the link must parse so the refusal can name the value", raw)
+        val why = V2Configs.inputProblem(raw!!)
+        assertNotNull("an unknown security must be refused in words", why)
+        assertTrue("the refusal must name the value: $why", why!!.second.contains("banana"))
+        assertNull("an unknown security must not be imported", V2Configs.parseLine(link))
     }
 
     @Test fun anUnknownNetworkIsRefusedInWords() {
