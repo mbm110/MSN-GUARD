@@ -1,15 +1,20 @@
 package com.msnguard.vpn
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
 /**
- * 3.5.50 item 18 — a refused VPN permission must drop the pending settings-link
- * session together with the pending V2 one, or the next tap resumes a session
- * the user never granted. The MainActivity source is the only place this branch
- * lives (it is a permission result callback, no JVM UI run here); the check is
- * run as an executable assertion over that branch, not a bare pin.
+ * 3.5.50 item 18 — the DNS section and the main button keep to their own
+ * transports:
+ *   1. a refused VPN permission drops the pending settings-link session too;
+ *   2. the main button starts main methods only — it never hands the tap to the
+ *      DNS section's settings-link start;
+ *   3. the DNS triangle starts every DNS-section card (settings link, V2 card,
+ *      MasterDNS).
+ * The branch lives in permission/UI callbacks, so the checks run over the real
+ * source slice of each callback.
  */
 class V350Item18Test {
 
@@ -22,14 +27,36 @@ class V350Item18Test {
             ?: throw AssertionError("MainActivity.kt not found from " + File(".").absolutePath)
     }
 
+    /** The text of one function: from its declaration to the next top-level fun. */
+    private fun funBody(src: String, decl: String): String {
+        val start = src.indexOf(decl)
+        assertTrue("missing declaration: $decl", start >= 0)
+        val next = src.indexOf("\n    private fun ", start + decl.length)
+        val next2 = src.indexOf("\n    fun ", start + decl.length)
+        val end = listOf(next, next2).filter { it > 0 }.minOrNull() ?: src.length
+        return src.substring(start, end)
+    }
+
     @Test fun aRefusedVpnPermissionClearsTheSettingsPendingSessionToo() {
         val src = mainSource()
-        val clears = Regex("pendingV2Session\\s*=\\s*null").findAll(src).map { it.range.first }.toList()
-        assertTrue("the pending V2 clear must exist in MainActivity", clears.isNotEmpty())
-        val paired = clears.any { at ->
-            val window = src.substring(maxOf(0, at - 500), minOf(src.length, at + 700))
-            window.contains("pendingSettingsSession = null")
-        }
-        assertTrue("a refused VPN permission must clear pendingSettingsSession too", paired)
+        val at = src.indexOf("requestCode == VPN_REQUEST")
+        assertTrue("the VPN_REQUEST branch must exist", at >= 0)
+        val slice = src.substring(at, minOf(src.length, at + 700))
+        assertTrue("a refused VPN permission must clear pendingV2Session", slice.contains("pendingV2Session = null"))
+        assertTrue("a refused VPN permission must clear pendingSettingsSession too",
+            slice.contains("pendingSettingsSession = null"))
+    }
+
+    @Test fun theMainButtonNeverStartsASettingsLinkSession() {
+        val body = funBody(mainSource(), "private fun onMainDialTapped()")
+        assertFalse("the main button must not start a DNS-section settings link", body.contains("onSettingsLinkDialTapped()"))
+        assertFalse("the main button must not resolve a DNS-section V2 card", body.contains("selectedV2Config()"))
+    }
+
+    @Test fun theDnsTriangleStartsEveryDnsSectionCard() {
+        val body = funBody(mainSource(), "private fun onMasterDnsDialTapped()")
+        assertTrue("the DNS triangle must start a settings link", body.contains("onSettingsLinkDialTapped()"))
+        assertTrue("the DNS triangle must start a V2 card", body.contains("onV2DialTapped()"))
+        assertTrue("the DNS triangle must start MasterDNS", body.contains("MASTERDNS"))
     }
 }
