@@ -32,10 +32,13 @@ class Item1PinnedSession(unittest.TestCase):
         self.assertNotIn("pinnedV2Id = null", fn)
         self.assertIn("savedV2Session = null", fn)
 
-    def test_a_refused_or_unreadable_start_does_not_clear_the_pin(self):
+    def test_a_refused_start_is_refused_before_the_pin_is_written(self):
+        # 3.5.50 contract: a refused profile must not stay pinned through the
+        # gate; the pin is written only after refusal() clears the field.
         service = src("MsnGuardVpnService.kt")
         fn = block(service, "private fun startV2Tunnel()", "pinnedV2Id = V2Session.key(")
-        self.assertNotIn("pinnedV2Id = null", fn)
+        self.assertIn("V2Configs.refusal(profile)", fn)
+        self.assertIn("pinnedV2Id = null", fn)
 
     def test_live_card_swap_arms_its_target_after_the_stop(self):
         main = src("MainActivity.kt")

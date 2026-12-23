@@ -27,7 +27,7 @@ class V351Item9Test {
     }
 
     @Test fun masqueHiddenJsonHeadersOnAnotherTypeBlockTheSaveWithAReason() {
-        val masque = V2Configs.parseLine("masque://192.0.2.1:443?publickey=abc&address=10.0.0.2&dns=1.1.1.1#m")
+        val masque = V2Configs.parseLine("masque://key@192.0.2.1:443?publickey=cGVlcg&address=10.0.0.2#m")
         assertNotNull("the masque link must parse", masque)
         val origin = masque!!.copy(headers = "{\"User-Agent\":\"x\"}")
         val state = V2Configs.editorState(origin)

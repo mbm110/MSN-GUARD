@@ -4186,7 +4186,9 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 // its refusal names the parameter, so the screen never shows a
                 // connect that was doomed at parse time.
                 V2Configs.refusal(profile)?.let { why ->
-                    // 3.5.51 item 1: a refusal does not erase the pin either.
+                    // 3.5.51 item 1: a refused profile is not the running
+                    // session; the pin is written only after this gate.
+                    pinnedV2Id = null
                     error(why)
                 }
                 pinnedV2Id = V2Session.key(cardId.orEmpty(), link)

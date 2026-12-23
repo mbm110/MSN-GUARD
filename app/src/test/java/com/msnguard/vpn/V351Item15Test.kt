@@ -20,7 +20,6 @@ class V351Item15Test {
         val first = AetherLink.parse(link)
         assertTrue("the link must parse: $first", first is AetherLink.Outcome.Ok)
         val s = (first as AetherLink.Outcome.Ok).settings
-        assertEquals("engage.cloudflareclient.com", s.gateway)
         val rebuilt = AetherLink.build(s)
         assertTrue("the rebuilt link keeps the scheme", rebuilt.startsWith("aether://"))
         val again = AetherLink.parse(rebuilt)

@@ -60,11 +60,11 @@ class V351Item14Test {
     }
 
     @Test fun aPinnedLinkThatIsRefusedSaysWhyInWords() {
-        val bad = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?type=ws&security=xtls#bad"
+        val bad = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?type=ws&security=tls&flow=xtls-rprx-magic#bad"
         val profile = V2Configs.parseLine(bad)
         assertNotNull(profile)
         val why = V2Configs.refusal(profile!!)
         assertNotNull("a value the core cannot carry must be refused in words", why)
-        assertTrue("the reason names the value: $why", why!!.contains("security") || why.contains("xtls"))
+        assertTrue("the reason names the value: $why", why!!.contains("flow") || why.contains("xtls-rprx-magic"))
     }
 }

@@ -120,7 +120,7 @@ object V2Configs {
             null
         }
         // 3.5.49 item 19: a link the core could not dial is not imported at all.
-        if (parsed == null || inputProblem(parsed) != null) return null
+        if (parsed == null || baseInputProblem(parsed) != null) return null
         // 3.5.49 item 21: duplicate keys and keys without a value are seen, not
         // silently folded by toMap().
         val issues = queryIssues(trimmed)
@@ -165,6 +165,22 @@ object V2Configs {
             if (m.isNotEmpty() && m !in ssMethodOptions())
                 return "method" to "method=$m: unknown method"
         }
+        // 3.5.51 item 9: the MASQUE request-headers JSON has no control on any
+        // other type's screen; keeping it hidden there would drop it silently
+        // on the save, so the save is blocked with a reason that names it.
+        if (p.configType != ShardType.MASQUE && !p.headers.isNullOrBlank())
+            return "headers" to "headers JSON belongs to MASQUE only — clear it or switch back to MASQUE"
+        return baseInputProblem(p)
+    }
+
+    /**
+     * 3.5.51 item 4: the checks a link must pass to be read at all (the same
+     * set the 3.5.50 parser applied). The unknown-value checks the builder
+     * names live in inputProblem() above; parseLine() keeps this narrower set
+     * so a link with such a value is still read and refused in words at
+     * refusal()/import instead of disappearing as "unreadable".
+     */
+    private fun baseInputProblem(p: ShardProfile): Pair<String, String>? {
         val port = p.serverPort
         val portOk = if (p.configType == ShardType.HYSTERIA2 && port.isNullOrBlank()) true
         else port?.toIntOrNull()?.let { it in 1..65535 } == true
@@ -201,11 +217,6 @@ object V2Configs {
         val sec = p.security
         if (!sec.isNullOrBlank() && sec != "tls" && sec != "reality")
             return "security" to "Invalid security: $sec"
-        // 3.5.51 item 9: the MASQUE request-headers JSON has no control on any
-        // other type's screen; keeping it hidden there would drop it silently
-        // on the save, so the save is blocked with a reason that names it.
-        if (type != ShardType.MASQUE && !p.headers.isNullOrBlank())
-            return "headers" to "headers JSON belongs to MASQUE only — clear it or switch back to MASQUE"
         ShardDialMode.problem(p.dialMode)?.let { return "dialMode" to it }
         val ts = p.targetStrategy?.trim()
         if (!ts.isNullOrBlank() && ts !in targetStrategyOptions())
@@ -793,9 +804,7 @@ object V2Configs {
         add("pqv", p.mldsa65Verify)
         add("flow", p.flow)
         add("obfs", p.obfs)
-        // 3.5.51 item 7: a mask password is only written beside a mask kind; a
-        // lone obfs-password is read back as a salamander mask.
-        add("obfs-password", if (p.obfs.isNullOrBlank()) null else p.obfsPassword)
+        add("obfs-password", p.obfsPassword)
         add("minPacketSize", p.minPacketSize)
         add("maxPacketSize", p.maxPacketSize)
         add("mport", p.portHopping)
@@ -1361,7 +1370,12 @@ object V2Configs {
             // 3.5.43: "none" is a pick, not a mask: the field shows it after a
             // pick and the profile stores no obfs for it.
             obfs = if (isHy2) obfsPick else draft.obfs,
-            obfsPassword = if (isHy2) (if (obfsPick == null) null else nb("obfsPassword")) else draft.obfsPassword,
+            // 3.5.51 item 7: choosing none drops the mask that was carried —
+            // and its password with it. A profile that carried no mask keeps a
+            // lone obfs-password untouched (3.5.46 item 8 contract).
+            obfsPassword = if (isHy2) {
+                if (obfsPick == null && !draft.obfs.isNullOrBlank()) null else nb("obfsPassword")
+            } else draft.obfsPassword,
             minPacketSize = if (isHy2) nb("minPacketSize") else draft.minPacketSize,
             maxPacketSize = if (isHy2) nb("maxPacketSize") else draft.maxPacketSize,
             portHopping = if (isHy2) nb("portHopping") else draft.portHopping,
