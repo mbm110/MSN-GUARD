@@ -190,6 +190,26 @@ object AetherLink {
         return link.trim().takeIf { it.length > SCHEME.length }
     }
 
+    /**
+     * 3.5.51 item 3: every aether:// link on the clipboard, also when several
+     * sit on one line beside other text.
+     */
+    fun linksIn(text: String?): List<String> {
+        val body = text ?: return emptyList()
+        val out = ArrayList<String>()
+        var from = 0
+        while (true) {
+            val at = body.indexOf(SCHEME, from)
+            if (at < 0) break
+            val tail = body.substring(at)
+            val end = tail.indexOfFirst { it.isWhitespace() || it == '"' || it == '\'' || it == ')' || it == ']' || it == '>' }
+            val link = if (end < 0) tail else tail.substring(0, end)
+            if (link.length > SCHEME.length) out.add(link)
+            from = at + SCHEME.length
+        }
+        return out.distinct()
+    }
+
     /** Reads a link. Never throws: a link this file cannot read is a [Outcome.No]. */
     fun parse(text: String?): Outcome {
         val raw = (linkIn(text) ?: text?.trim()).orEmpty()

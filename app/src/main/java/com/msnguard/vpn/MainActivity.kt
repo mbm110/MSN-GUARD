@@ -1189,9 +1189,18 @@ class MainActivity : Activity() {
             // otherwise the DNS bar keeps the card in "Connecting…" and the main
             // dial could start V2 from its own button.
             pendingV2Session = null
+            pendingV2Origin = false
             // 3.5.50 item 18: a pending settings-link session is dropped here too,
             // or the next tap resumes a session whose VPN consent was refused.
             pendingSettingsSession = null
+            // 3.5.51 item 12: every pending start id goes with the refused
+            // consent — a scheduled swap or link switch must not dial later.
+            v2ConfigSwitchId = null
+            v2ConfigSwitchGeneration++
+            settingsLinkSwitchId = null
+            settingsLinkSwitchGeneration++
+            masterDnsSwitchPending = false
+            masterDnsSwitchSeq++
             renderMasterDnsBar()
             showDisconnected(Strings.t("VPN permission required"))
         }
@@ -3433,6 +3442,11 @@ class MainActivity : Activity() {
             else -> {
                 masterDnsSwitchPending = false
                 masterDnsSwitchSeq++
+                // 3.5.51 item 12: the DNS tile never starts a V2 or settings
+                // session left pending by another dial.
+                pendingV2Session = null
+                pendingV2Origin = false
+                pendingSettingsSession = null
                 toggleTunnel()
             }
         }
@@ -6700,7 +6714,7 @@ class MainActivity : Activity() {
         // so a mixed clipboard no longer imports one and drops the rest.
         val targets = DnsClipboardImport.detectAll(text)
         if (targets.isEmpty()) {
-            toastShort(Strings.t("Clipboard has no link this app reads: DNS (masterdns, stormdns, cottendns, slipnet), Warp settings (aether), or a V2 link (vless, trojan, ss, socks, hysteria2, vmess, wireguard, masque)"))
+            toastShort(Strings.t("Clipboard has no link this app reads: DNS (masterdns, stormdns, cottendns, soar, slipnet, pmd, PingNG-MasterDNS), Warp settings (aether), or a V2 link (vless, trojan, ss, socks, hysteria2, vmess, wireguard, masque)"))
             return
         }
         for (target in targets) {
@@ -6830,6 +6844,10 @@ class MainActivity : Activity() {
     private fun v2SessionKey(entry: V2ConfigEntry): String = entry.id + ":" + entry.link
 
     private var pendingV2Session: String? = null
+
+    /** 3.5.51 item 12: which dial started the pending connect. Only the V2 dial
+     *  writes the V2 marker into configJson(); a stale session key cannot. */
+    private var pendingV2Origin = false
     private var v2ConfigSwitchGeneration = 0L
     private var v2ConfigSwitchId: String? = null
     private var v2ConfigPage: View? = null
@@ -6940,7 +6958,10 @@ class MainActivity : Activity() {
                 val wasConnected = ownsV2Session(entry)
                 // 3.5.50 item 16: deleting the card a pending swap waits for
                 // cancels that swap, so the timer can never dial a deleted card.
-                if (v2ConfigSwitchId == entry.id || pendingV2Session?.substringBefore(':') == entry.id) {
+                // 3.5.51 item 1: a card whose connect is still pending is a stop
+                // to send, not only a local clear.
+                val wasPendingStart = pendingV2Session?.substringBefore(':') == entry.id
+                if (v2ConfigSwitchId == entry.id || wasPendingStart) {
                     v2ConfigSwitchId = null
                     v2ConfigSwitchGeneration++
                     pendingV2Session = null
@@ -6951,7 +6972,7 @@ class MainActivity : Activity() {
                 }
                 rebuildMasterDnsCards()
                 renderMasterDnsBar()
-                if (wasConnected) disconnectTunnelFromUi()
+                if (wasConnected || wasPendingStart) disconnectTunnelFromUi()
             }
             .setNegativeButton(Strings.t("Cancel"), null)
             .show()
@@ -6970,7 +6991,12 @@ class MainActivity : Activity() {
         if (TunnelStatus.isActive() || MasterDnsEngine.isRunning || SlipNetEngine.isRunning ||
             visualState == OrbitDialView.State.CONNECTING
         ) {
-            if (!ownsV2Session(entry)) {
+            val own = ownsV2Session(entry)
+            // 3.5.51 item 1: the stop clears the pending switch, so a live-card
+            // swap arms its target after the stop, keeping it for the
+            // DISCONNECTED broadcast to re-tap.
+            disconnectTunnelFromUi()
+            if (!own) {
                 v2ConfigSwitchId = entry.id
                 val generation = ++v2ConfigSwitchGeneration
                 window.decorView.postDelayed({
@@ -6980,10 +7006,10 @@ class MainActivity : Activity() {
                     }
                 }, 10_000)
             } else v2ConfigSwitchId = null
-            disconnectTunnelFromUi()
             return
         }
         pendingV2Session = v2SessionKey(entry)
+        pendingV2Origin = true
         toggleTunnel()
     }
 
@@ -7786,6 +7812,8 @@ class MainActivity : Activity() {
             rebuildMasterDnsCards()
             showHomeTab(dns = true)
         }
+        // 3.5.51 item 4: the reason a link was refused is shown, not only counted.
+        result.reasons.firstOrNull()?.let { toastShort(it) }
         when {
             result.added > 0 && result.failed > 0 ->
                 toastShort(Strings.tf("%d configs added, %d links were invalid", result.added, result.failed))
@@ -17266,6 +17294,7 @@ class MainActivity : Activity() {
         v2ConfigSwitchId = null
         v2ConfigSwitchGeneration++
         pendingV2Session = null
+        pendingV2Origin = false
         startService(Intent(this, MsnGuardVpnService::class.java).setAction(MsnGuardVpnService.ACTION_DISCONNECT))
         showDisconnected(Strings.t("Disconnecting"))
     }
@@ -17315,6 +17344,9 @@ class MainActivity : Activity() {
             // the rail highlights it and the next tap needs no decision.
             updateConnectionMode(lastMainProtocol() ?: Protocol.MASQUE)
         }
+        // 3.5.51 item 12: this tap is MAIN's, not the V2 dial's.
+        pendingV2Session = null
+        pendingV2Origin = false
         toggleTunnel()
     }
 
@@ -17381,6 +17413,7 @@ class MainActivity : Activity() {
             .putExtra(MsnGuardVpnService.EXTRA_SAVED_V2_SESSION, pendingV2Session))
         pendingSettingsSession = null
         pendingV2Session = null
+        pendingV2Origin = false
     }
 
     /** The dedicated Foxy settings page, swapped in over the main content. */
@@ -18002,7 +18035,9 @@ class MainActivity : Activity() {
         // A V2Ray-family connect started from the DNS page: the service
         // dispatches on the "V2-<TYPE>" marker, and the config it reads is the
         // one the V2 bar's card selected.
-        if (pendingV2Session != null) {
+        // 3.5.51 item 12: the V2 marker follows the tap that started this
+        // connect, not any session key still lying around.
+        if (pendingV2Session != null && pendingV2Origin) {
             selectedV2Config()?.let { entry ->
                 V2Configs.parseLine(entry.link)?.let { profile ->
                     return CoreConfig.json(this, V2Configs.protocolMarker(profile).lowercase())

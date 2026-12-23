@@ -57,6 +57,8 @@ object V2Configs {
         val added: Int,
         val duplicates: Int,
         val failed: Int,
+        /** 3.5.51 item 4: why each refused link was refused, in words. */
+        val reasons: List<String> = emptyList(),
     )
 
     // ---- which link is which ----
@@ -154,6 +156,15 @@ object V2Configs {
      * the editor field to show the reason on and the reason itself.
      */
     fun inputProblem(p: ShardProfile): Pair<String, String>? {
+        // 3.5.51 item 4: the unknown network/header/flow/mode/method/size
+        // values the builder would refuse at connect are refused here with the
+        // same words, so the import loop can show them.
+        com.msnguard.vpn.shard.ShardOutboundBuilder.inputProblem(p)?.let { return it }
+        if (p.configType == ShardType.SHADOWSOCKS) {
+            val m = p.method?.trim().orEmpty()
+            if (m.isNotEmpty() && m !in ssMethodOptions())
+                return "method" to "method=$m: unknown method"
+        }
         val port = p.serverPort
         val portOk = if (p.configType == ShardType.HYSTERIA2 && port.isNullOrBlank()) true
         else port?.toIntOrNull()?.let { it in 1..65535 } == true
@@ -190,6 +201,11 @@ object V2Configs {
         val sec = p.security
         if (!sec.isNullOrBlank() && sec != "tls" && sec != "reality")
             return "security" to "Invalid security: $sec"
+        // 3.5.51 item 9: the MASQUE request-headers JSON has no control on any
+        // other type's screen; keeping it hidden there would drop it silently
+        // on the save, so the save is blocked with a reason that names it.
+        if (type != ShardType.MASQUE && !p.headers.isNullOrBlank())
+            return "headers" to "headers JSON belongs to MASQUE only — clear it or switch back to MASQUE"
         ShardDialMode.problem(p.dialMode)?.let { return "dialMode" to it }
         val ts = p.targetStrategy?.trim()
         if (!ts.isNullOrBlank() && ts !in targetStrategyOptions())
@@ -338,6 +354,38 @@ object V2Configs {
         if (empty.isNotEmpty()) notes += "key(s) with an empty value: " + empty.joinToString()
         val extra = pairs.map { it.first }.filter { it.isNotEmpty() && it !in parser.queryKeys }.distinct()
         if (extra.isNotEmpty()) notes += "key(s) no parser reads: " + extra.joinToString()
+        // 3.5.51 items 8/10: the plugin, the security the parser forced, a
+        // security leftover and a field outside the chosen network are named
+        // here, at import time, in the log.
+        if (!profile.ssPlugin.isNullOrBlank())
+            notes += "Shadowsocks plugin kept: plugin=${profile.ssPlugin}"
+        val given = pairs.map { it.first }.toSet()
+        if (profile.security == "tls" && "security" !in given)
+            notes += "security forced to tls for ${typeName(type)} (the link carried none)"
+        if (profile.security != "reality") {
+            val under = profile.security.orEmpty().ifBlank { "none" }
+            val leftovers = listOf(
+                "pbk" to profile.publicKey, "sid" to profile.shortId,
+                "spx" to profile.spiderX, "pqv" to profile.mldsa65Verify,
+            ).filter { (_, v) -> !v.isNullOrBlank() }.map { it.first }
+            if (leftovers.isNotEmpty())
+                notes += "security leftover(s) kept but unused under $under: " + leftovers.joinToString()
+        }
+        val net = ShardNetwork.fromString(profile.network)
+        val misplaced = ArrayList<String>()
+        if (net != ShardNetwork.GRPC) {
+            if (!profile.serviceName.isNullOrBlank()) misplaced += "serviceName"
+            if (!profile.authority.isNullOrBlank()) misplaced += "authority"
+            if (!profile.mode.isNullOrBlank()) misplaced += "mode"
+        }
+        if (net != ShardNetwork.KCP && !profile.seed.isNullOrBlank()) misplaced += "seed"
+        if (net != ShardNetwork.XHTTP) {
+            if (!profile.xhttpMode.isNullOrBlank()) misplaced += "xhttpMode"
+            if (!profile.xhttpExtra.isNullOrBlank()) misplaced += "xhttpExtra"
+        }
+        if (misplaced.isNotEmpty())
+            notes += "field(s) outside network $net (kept, the builder ignores them until it is chosen): " +
+                misplaced.joinToString()
         return notes
     }
 
@@ -390,14 +438,32 @@ object V2Configs {
         var added = 0
         var duplicates = 0
         var failed = 0
+        val reasons = ArrayList<String>()
         for (line in linkLines) {
-            val profile = parseLine(line) ?: run { failed++; null }
-            if (profile == null) continue
+            val profile = parseLine(line)
+            if (profile == null) {
+                failed++
+                // 3.5.51 item 4: an unreadable link is refused with its reason.
+                val why = "unreadable link: " + line.take(64)
+                reasons += why
+                ConnectionLog.record("V2 import refused: $why")
+                continue
+            }
             // 3.5.46: a key the scheme's parser never reads is named here — the
             // link is the store, so the first save would drop it without a word.
             // 3.5.50 item 14: every note the link carries — a repeated key, an
             // empty value, a key no parser reads — is in the log at import time.
             importNotes(profile, line).forEach { ConnectionLog.record("V2 import note: $it") }
+            // 3.5.51 item 4: a profile inputProblem refuses is not stored; the
+            // reason goes to the log and the screen with the field it names.
+            val problem = inputProblem(profile)
+            if (problem != null) {
+                failed++
+                val why = "${problem.first}: ${problem.second}"
+                reasons += why
+                ConnectionLog.record("V2 import refused: $why")
+                continue
+            }
             val k = key(profile)
             if (!existing.add(k)) { duplicates++; continue }
             val entry = V2ConfigEntry(
@@ -411,7 +477,7 @@ object V2Configs {
             added++
         }
         if (added > 0) write(context, saved)
-        return ImportResult(true, added, duplicates, failed)
+        return ImportResult(true, added, duplicates, failed, reasons)
     }
 
     private fun schemeLines(text: String): List<String> =
@@ -677,6 +743,10 @@ object V2Configs {
             if (!v.isNullOrBlank()) q += k + "=" + ShardUtils.encodeURIComponent(v)
         }
         if (p.configType == ShardType.VLESS) add("encryption", p.method?.ifBlank { "none" } ?: "none")
+        // 3.5.51 item 8: the Shadowsocks plugin changes what is dialled and is
+        // part of the identity (key()); without it here one save changed the
+        // identity and a re-import of the same link was not a duplicate.
+        if (p.configType == ShardType.SHADOWSOCKS) add("plugin", p.ssPlugin)
         add("type", p.network?.ifBlank { ShardNetwork.TCP })
         add("headerType", p.headerType)
         // Not in the reference editor, kept so an edit never drops what a link
@@ -723,7 +793,9 @@ object V2Configs {
         add("pqv", p.mldsa65Verify)
         add("flow", p.flow)
         add("obfs", p.obfs)
-        add("obfs-password", p.obfsPassword)
+        // 3.5.51 item 7: a mask password is only written beside a mask kind; a
+        // lone obfs-password is read back as a salamander mask.
+        add("obfs-password", if (p.obfs.isNullOrBlank()) null else p.obfsPassword)
         add("minPacketSize", p.minPacketSize)
         add("maxPacketSize", p.maxPacketSize)
         add("mport", p.portHopping)
@@ -1189,9 +1261,15 @@ object V2Configs {
         val security = when {
             hasNetwork -> picks["security"]?.ifBlank { null }
             isMasque -> "tls"
+            // 3.5.51 item 9: WireGuard has no security choice; a reality value
+            // carried by the draft does not stay on it.
+            isWg -> null
             else -> draft.security
         }
         val reality = security == "reality"
+        // 3.5.51 item 7: choosing none in the Hysteria2 obfs pick is the
+        // explicit denial of obfuscation — no mask and no mask password.
+        val obfsPick = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else null
         val server = t("server")
         // 3.5.45: a field this type's editor has no control for is not this
         // save's to clear. The link is the store, so every value the imported
@@ -1243,9 +1321,9 @@ object V2Configs {
             xhttpExtra = if (hasNetwork) nb("xhttpExtra") else draft.xhttpExtra,
             xdriveService = if (isXdrive) {
                 picks["xdriveService"]?.ifBlank { null } ?: draft.xdriveService?.ifBlank { null } ?: "google-drive"
-            } else draft.xdriveService,
-            xdriveSecrets = if (isXdrive) nb("xdriveSecrets") else draft.xdriveSecrets,
-            xdriveExtra = if (isXdrive) nb("xdriveExtra") else draft.xdriveExtra,
+            } else if (hasNetwork) draft.xdriveService else null,
+            xdriveSecrets = if (isXdrive) nb("xdriveSecrets") else if (hasNetwork) draft.xdriveSecrets else null,
+            xdriveExtra = if (isXdrive) nb("xdriveExtra") else if (hasNetwork) draft.xdriveExtra else null,
             finalMask = nb("finalMask"),
             dialMode = nb("dialMode"),
             tcpUserTimeout = ShardTcpUserTimeout.parse(t("tcpUserTimeout")),
@@ -1268,9 +1346,9 @@ object V2Configs {
                 reality -> nb("publicKey")
                 else -> draft.publicKey
             },
-            shortId = if (reality) nb("shortId") else draft.shortId,
-            spiderX = if (reality) nb("spiderX") else draft.spiderX,
-            mldsa65Verify = if (reality) nb("mldsa65Verify") else draft.mldsa65Verify,
+            shortId = if (reality) nb("shortId") else if (isWg) null else draft.shortId,
+            spiderX = if (reality) nb("spiderX") else if (isWg) null else draft.spiderX,
+            mldsa65Verify = if (reality) nb("mldsa65Verify") else if (isWg) null else draft.mldsa65Verify,
             preSharedKey = if (isWg) nb("preSharedKey") else draft.preSharedKey,
             reserved = if (isWg) nb("reserved") else draft.reserved,
             localAddress = if (isWg || isMasque) nb("localAddress") else draft.localAddress,
@@ -1282,8 +1360,8 @@ object V2Configs {
             mtu = if (isWg) nb("mtu") else draft.mtu,
             // 3.5.43: "none" is a pick, not a mask: the field shows it after a
             // pick and the profile stores no obfs for it.
-            obfs = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else draft.obfs,
-            obfsPassword = if (isHy2) nb("obfsPassword") else draft.obfsPassword,
+            obfs = if (isHy2) obfsPick else draft.obfs,
+            obfsPassword = if (isHy2) (if (obfsPick == null) null else nb("obfsPassword")) else draft.obfsPassword,
             minPacketSize = if (isHy2) nb("minPacketSize") else draft.minPacketSize,
             maxPacketSize = if (isHy2) nb("maxPacketSize") else draft.maxPacketSize,
             portHopping = if (isHy2) nb("portHopping") else draft.portHopping,

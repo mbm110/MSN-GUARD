@@ -824,6 +824,10 @@ object MasterDnsConfigs {
         // just fine, but the scanner never looked for it, so a locked link was
         // invisible to both the clipboard and the sheet.
         MsnLockLink.SCHEME,
+        // 3.5.51 item 3: PingNG's own families were decoded but never searched
+        // for, so a clipboard carrying one was "not recognised".
+        "pmd://",
+        "pingng-masterdns://",
     )
 
     /** Punctuation that glue itself to a pasted link's tail. */
@@ -856,7 +860,11 @@ object MasterDnsConfigs {
             }
             var end = at + scheme.length
             while (end < text.length && !text[end].isWhitespace() && text[end] !in "\"'<>()[]{}") end++
-            var link = text.substring(at, end).substringBefore('#').substringBefore('?')
+            var link = text.substring(at, end)
+            // 3.5.51 item 3: pmd://p?<payload> keeps its payload — the query is
+            // the link, not a fragment to drop.
+            link = if (scheme == "pmd://") link.substringBefore('#')
+            else link.substringBefore('#').substringBefore('?')
             link = link.trimEnd { it in LINK_TRAILING }
             if (link.length > scheme.length + 8) out.add(link)
             cursor = if (end > at + scheme.length) end else at + scheme.length

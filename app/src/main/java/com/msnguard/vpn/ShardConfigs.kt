@@ -555,7 +555,12 @@ object ShardConfigs {
                 // as well — otherwise every node sharing that helper calls the
                 // checker again and pays the same failure per node.
                 if (!helperMemo.containsKey(key)) {
-                    helperMemo[key] = try {
+                    // 3.5.51 item 2: a helper tag that is one of the tunnel's own
+                    // tags is refused here with the same clear reason the tunnel
+                    // gives, so the batch and the tunnel agree. Only this node
+                    // leaves the batch.
+                    val tagClash = ShardCoreCheck.helperTagConflict(ech, ShardCoreCheck.TUNNEL_TAGS)
+                    helperMemo[key] = if (tagClash != null) tagClash else try {
                         helperCheck.invoke(ech)
                     } catch (e: Exception) {
                         "not checked: " + (e.message ?: e.javaClass.simpleName)

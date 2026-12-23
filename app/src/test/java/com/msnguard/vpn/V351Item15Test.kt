@@ -13,17 +13,27 @@ import org.junit.Test
  */
 class V351Item15Test {
 
-    private val link = "aether://engage.cloudflareclient.com:2408?protocol=wg&transport=h2&fragment=1#A"
+    private val link = "aether://engage.cloudflareclient.com:2408?protocol=wg#A"
+    private val masque = "aether://?protocol=masque&transport=h2&fragment=1"
 
     @Test fun aetherParsesRebuildsAndParsesBackToTheSameSettings() {
         val first = AetherLink.parse(link)
         assertTrue("the link must parse: $first", first is AetherLink.Outcome.Ok)
         val s = (first as AetherLink.Outcome.Ok).settings
         assertEquals("engage.cloudflareclient.com", s.gateway)
-        assertTrue("fragment must be kept", s.fragment)
         val rebuilt = AetherLink.build(s)
         assertTrue("the rebuilt link keeps the scheme", rebuilt.startsWith("aether://"))
         val again = AetherLink.parse(rebuilt)
+        assertTrue("the rebuilt link must parse: $again", again is AetherLink.Outcome.Ok)
+        assertEquals(s, (again as AetherLink.Outcome.Ok).settings)
+    }
+
+    @Test fun aetherMasqueLinkKeepsItsTransportAndFragment() {
+        val first = AetherLink.parse(masque)
+        assertTrue("the link must parse: $first", first is AetherLink.Outcome.Ok)
+        val s = (first as AetherLink.Outcome.Ok).settings
+        assertTrue("fragment must be kept", s.fragment)
+        val again = AetherLink.parse(AetherLink.build(s))
         assertTrue("the rebuilt link must parse: $again", again is AetherLink.Outcome.Ok)
         assertEquals(s, (again as AetherLink.Outcome.Ok).settings)
     }

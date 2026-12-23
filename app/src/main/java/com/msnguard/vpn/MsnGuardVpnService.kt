@@ -2939,8 +2939,10 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
             ACTION_CONNECT -> intent.getStringExtra(EXTRA_CONFIG)?.let { config ->
                 savedSettingsSession = intent.getStringExtra(EXTRA_SAVED_SETTINGS_SESSION)
                 savedV2Session = intent.getStringExtra(EXTRA_SAVED_V2_SESSION)
-                // A fresh user-initiated start re-reads the selection (item 27).
-                pinnedV2Id = null
+                // 3.5.51 item 1: a fresh user-initiated start pins the link the
+                // activity sent (the card the user tapped); a reconnect starts
+                // that same link.
+                pinnedV2Id = savedV2Session?.takeIf { it.isNotBlank() }
                 // A fresh user-initiated connect clears both the "user switched it
                 // off" latch and the backoff counter, so a manual retry always
                 // starts from the first, shortest delay.
@@ -4172,7 +4174,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 val selectedEntry = if (pinned == null) V2Configs.byId(this, selectedId) else null
                 val link = V2Session.reconnectLink(pinned, selectedEntry?.link)
                     ?: run {
-                        pinnedV2Id = null
+                        // 3.5.51 item 1: a failed start does not erase the pin.
                         error(Strings.t("Select a V2Ray config first"))
                     }
                 val cardId = pinned?.substringBefore(':')?.takeIf { it.isNotBlank() }
@@ -4184,7 +4186,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 // its refusal names the parameter, so the screen never shows a
                 // connect that was doomed at parse time.
                 V2Configs.refusal(profile)?.let { why ->
-                    pinnedV2Id = null
+                    // 3.5.51 item 1: a refusal does not erase the pin either.
                     error(why)
                 }
                 pinnedV2Id = V2Session.key(cardId.orEmpty(), link)
@@ -7432,7 +7434,8 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
     private fun stopTunnel(notify: Boolean = true, teardownService: Boolean = true) {
         savedSettingsSession = null
         savedV2Session = null
-        pinnedV2Id = null
+        // 3.5.51 item 1: stopping keeps the pinned start link, so a reconnect
+        // reads the same link the session began with.
         stopRequested.set(true)
         // Work 6: one line per chained session with the facts a speed report needs
         // — what carried it, which country it exited from, how long the warm-up

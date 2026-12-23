@@ -549,10 +549,18 @@ object WarpIdentityFetcher {
                 xray,
                 probeBase,
                 cancel = { cancelled(token) },
-                helperCheck = { ech -> ShardCoreCheck.outboundProblem(context, ech) },
+                helperCheck = { ech ->
+                    ShardCoreCheck.helperTagConflict(ech, ShardCoreCheck.TUNNEL_TAGS)
+                        ?: ShardCoreCheck.outboundProblem(context, ech)
+                },
             )
             if (cancelled(token)) return null
             val ports = batch.ports
+            // 3.5.51 item 6: a node that left the fast batch names its reason
+            // in the log, so a dropped node is not a silent loss.
+            xray.indices.filter { ports[it] <= 0 }.forEach { i ->
+                ConnectionLog.record(WarpFastBatch.dropLine(xray[i].key, batch.buildErrors[i] ?: "not built"))
+            }
             val live = xray.indices.filter { ports[it] > 0 }
             if (live.isEmpty()) return null
             val cfg = batch.config
@@ -568,7 +576,7 @@ object WarpIdentityFetcher {
                 Thread({ try { java.io.BufferedReader(java.io.InputStreamReader(probeProc.inputStream)).forEachLine{} } catch(_: Exception){} }, "warp-fast-probe-log").apply{ isDaemon = true }.start()
             } catch(_: Exception){ return null }
             if (probeProc == null) return null
-            val upProbe = awaitPort(ports[live.first()], 4000)
+            val upProbe = WarpFastBatch.awaitPort(ports[live.first()], 4000) { cancelled(token) }
             if (!upProbe) return null
             if (cancelled(token)) return null
             ConnectionLog.record("Warp Identity: fast racing " + live.size + " nd — budget 12000ms, per-nd 5000ms")

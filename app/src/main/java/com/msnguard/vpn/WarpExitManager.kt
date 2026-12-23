@@ -41,9 +41,17 @@ object WarpExitManager {
         if (!ok) return false
         // Do not hand the listener to tun2socks until the rebuilt Xray
         // outbound has completed a real TCP dial through WARP.
+        val epoch = startEpoch.get()
         val deadline = android.os.SystemClock.elapsedRealtime() + 12_000L
         var tcpOk = false
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            // 3.5.51 item 5: a cancel ends the preflight at once, not after 12s.
+            if (startEpoch.get() != epoch) {
+                stopAndWait()
+                lastError = "connect cancelled"
+                ConnectionLog.record("$TAG attach cancelled during TCP preflight")
+                return false
+            }
             if (probeTcpThroughExit("www.cloudflare.com", 443, 2_000)) {
                 tcpOk = true
                 break
@@ -268,6 +276,14 @@ object WarpExitManager {
                 val deadline = android.os.SystemClock.elapsedRealtime() + 12_000L
                 var tcpOk = false
                 while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                    // 3.5.51 item 5: the reverse-chain preflight sees a cancel
+                    // each round and leaves at once.
+                    if (cancelled()) {
+                        stopAndWait()
+                        lastError = "connect cancelled"
+                        ConnectionLog.record("$TAG connect cancelled during reverse-chain preflight")
+                        return false
+                    }
                     if (probeTcpThroughExit("www.cloudflare.com", 443, 2_000)) {
                         tcpOk = true
                         break

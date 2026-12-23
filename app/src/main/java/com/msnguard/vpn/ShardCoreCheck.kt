@@ -107,7 +107,14 @@ object ShardCoreCheck {
      * refused by the tunnel; the batch helper check must refuse it with the
      * same words instead of only checking the helper body on its own.
      */
+    val TUNNEL_TAGS = listOf(
+        "in", "in-http", "blackhole", "dns-out", "proxy", "direct-plain", "warp-upstream",
+    )
+
     fun helperTagConflict(outbound: JSONObject, tunnelTags: Collection<String>): String? {
+        val tag = outbound.optString("tag")
+        if (tag.isNotBlank() && tunnelTags.contains(tag))
+            return "ECH helper tag \"$tag\" is already a tunnel tag"
         return null
     }
 

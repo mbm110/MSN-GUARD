@@ -41,38 +41,48 @@ internal object ShardOutboundBuilder {
      * lists stay the single source of what is known.
      */
     private fun validate(p: ShardProfile) {
+        inputProblem(p)?.let { (_, why) -> throw Unsupported("$why; connect refused") }
+    }
+
+    /**
+     * 3.5.51 item 4: the same unknown-value checks as (field, reason) so the
+     * import loop refuses a link with the words the connect would have used,
+     * instead of storing it and failing later.
+     */
+    fun inputProblem(p: ShardProfile): Pair<String, String>? {
         val sec = p.security?.trim().orEmpty()
         if (sec.isNotEmpty() && !sec.equals("tls", true) && !sec.equals("reality", true) && !sec.equals("none", true)) {
-            throw Unsupported("security=$sec: unknown security; connect refused")
+            return "security" to "security=$sec: unknown security"
         }
         val flow = p.flow?.trim().orEmpty()
         if (flow.isNotEmpty() && flow != "xtls-rprx-vision" && flow != "xtls-rprx-vision-udp443") {
-            throw Unsupported("flow=$flow: unknown flow; connect refused")
+            return "flow" to "flow=$flow: unknown flow"
         }
         val header = p.headerType?.trim().orEmpty()
         if (header.isNotEmpty() && !KNOWN_HEADERS.contains(header.lowercase())) {
-            throw Unsupported("headerType=$header: unknown header type; connect refused")
+            return "headerType" to "headerType=$header: unknown header type"
         }
         val mode = p.mode?.trim().orEmpty()
         if (mode.isNotEmpty() && !KNOWN_MODES.contains(mode.lowercase())) {
-            throw Unsupported("mode=$mode: unknown mode; connect refused")
+            return "mode" to "mode=$mode: unknown mode"
         }
         val obfs = p.obfs?.trim().orEmpty()
         if (obfs.isNotEmpty() && !KNOWN_OBFS.contains(obfs.lowercase())) {
-            throw Unsupported("obfs=$obfs: unknown obfuscation method; connect refused")
+            return "obfs" to "obfs=$obfs: unknown obfuscation method"
         }
         if (obfs.equals("gecko", true)) {
             for ((name, raw) in listOf("minPacketSize" to p.minPacketSize, "maxPacketSize" to p.maxPacketSize)) {
                 val v = raw?.trim().orEmpty()
                 if (v.isNotEmpty() && v.toIntOrNull() == null) {
-                    throw Unsupported("$name=$v: not a number; connect refused")
+                    return name to "$name=$v: not a number"
                 }
             }
         }
         val net = p.network?.trim()?.lowercase().orEmpty()
         if (net.isNotEmpty() && !KNOWN_NETWORKS.contains(net)) {
-            throw Unsupported("network=$net: unknown network; connect refused")
+            return "network" to "network=$net: unknown network"
         }
+        return null
     }
 
     private val KNOWN_HEADERS = setOf("none", "http", "srtp", "utp", "wechat-video", "dtls", "wireguard", "dns")
