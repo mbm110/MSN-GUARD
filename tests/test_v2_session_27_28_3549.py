@@ -34,7 +34,7 @@ class Item27ReconnectKeepsPinnedConfig(unittest.TestCase):
     def test_start_v2_tunnel_prefers_pinned_link_over_selection(self):
         body = fn_body(SVC, "private fun startV2Tunnel()")
         self.assertIn("pinnedV2Id", body)
-        self.assertIn("V2Session.reconnectLink(pinnedV2Id", body)
+        self.assertIn("V2Session.reconnectLink(pinned, selectedEntry?.link)", body)
 
     def test_connect_intent_resets_the_pin_before_a_fresh_start(self):
         body = fn_body(SVC, "ACTION_CONNECT -> intent.getStringExtra(EXTRA_CONFIG)", 800)
@@ -47,7 +47,7 @@ class Item27ReconnectKeepsPinnedConfig(unittest.TestCase):
 
 class Item28CardAndSession(unittest.TestCase):
     def test_delete_of_connected_card_disconnects(self):
-        body = fn_body(MAIN, "private fun confirmDeleteV2Config(", 900)
+        body = fn_body(MAIN, "private fun confirmDeleteV2Config(", 1400)
         self.assertIn("ownsV2Session(entry)", body)
         self.assertIn("disconnectTunnelFromUi()", body)
 

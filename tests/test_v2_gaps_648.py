@@ -42,8 +42,11 @@ class HelperIsCheckedByTheCore(unittest.TestCase):
         self.assertIn("helperCheck: ((JSONObject) -> String?)? = null,", batch)
         # 3.5.48: the helper answer is memoised per batch, so a shared helper —
         # an Unchecked answer included — is asked once, not once per node.
-        self.assertIn("else helperCheck.invoke(ech).also { helperMemo[key] = it }", batch)
-        self.assertIn("if (helperMemo.containsKey(key)) helperMemo[key]", batch)
+        # 3.5.50 item 5: a check that throws is memoised for the round too.
+        self.assertIn("helperMemo[key] = try {", batch)
+        self.assertIn("helperCheck.invoke(ech)", batch)
+        self.assertIn("if (!helperMemo.containsKey(key)) {", batch)
+        self.assertIn("val why = helperMemo[key]", batch)
         self.assertIn('buildErrors[index] = "echOutbound: $why"', batch)
         # the body was built and the helper exists only when the node has one
         self.assertIn("if (ech != null && helperCheck != null) {", batch)

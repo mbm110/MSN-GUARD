@@ -97,9 +97,11 @@ class Hysteria2Negation(unittest.TestCase):
     """item 14 — the reference's negation and mask condition, verbatim."""
 
     def test_parser_drops_an_explicit_none(self):
-        self.assertIn(
-            'obfs = qp["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }',
-            FMTS)
+        # 3.5.50 item 9: obfs=none is an explicit negation and clears the
+        # password too, so no salamander mask is written beside it.
+        self.assertIn('val rawObfs = qp["obfs"]?.trim()?.nullIfBlank()', FMTS)
+        self.assertIn('val obfsOff = rawObfs != null && rawObfs.equals("none", ignoreCase = true)', FMTS)
+        self.assertIn("obfsPassword = if (obfsOff) null else givenPwd", FMTS)
 
     def test_builder_uses_the_references_own_condition(self):
         self.assertIn('if (pwd.isNotEmpty() && obfs != "none") {', BUILDER)

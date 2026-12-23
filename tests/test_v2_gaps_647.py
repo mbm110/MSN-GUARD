@@ -62,7 +62,7 @@ class EchHelperInTheProbePath(unittest.TestCase):
         self.assertIn('echOutbound: tag \\"$original\\" is already used by another outbound', fn)
         tunnel = CONFIGS[CONFIGS.index("fun tunnelConfig("):]
         tunnel = tunnel[:tunnel.index("\n    /**")]
-        self.assertIn("appendEchOutbound(outbounds, proxy, ech, null)", tunnel)
+        self.assertIn("appendEchOutbound(outbounds, proxy, ech, null, reserved = TUNNEL_INBOUND_TAGS)", tunnel)
 
 
 class UntouchedFieldsSurviveSave(unittest.TestCase):

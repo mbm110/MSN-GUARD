@@ -97,7 +97,10 @@ class Wiring(unittest.TestCase):
         fast = body_of(FETCHER, "private fun tryFastShard(", "\n    private fun finishShardProvision")
         self.assertNotIn("anytls", fast.lower())
         self.assertIn("val xray = slice", fast)
-        self.assertIn("xray.forEachIndexed { idx, node -> portOf[node] = probeBase + idx }", fast)
+        # 3.5.50 item 1: the batch carries the per-node ports, so only live
+        # nodes get an entry — the mapping is never shifted by a refused node.
+        self.assertIn("ShardConfigs.probeBatch(", fast)
+        self.assertIn("xray.forEachIndexed { idx, node -> if (ports[idx] > 0) portOf[node] = ports[idx] }", fast)
 
     def test_engine_enum_and_live_dispatch_are_gone(self):
         for gone in ("enum class Engine", "liveEngine", "Engine.ANYTLS"):

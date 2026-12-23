@@ -93,9 +93,12 @@ class CacheHoldsDefiniteVerdictsOnly(unittest.TestCase):
     def test_only_accepted_and_refused_are_cached(self):
         cache = CORE_CHECK[CORE_CHECK.index("internal fun checkCached("):]
         cache = cache[:cache.index("internal fun clearCache()")]
-        self.assertIn("is Verdict.Accepted -> if (cache.size < CACHE_LIMIT) cache[key] = Decided(null)", cache)
-        self.assertIn("is Verdict.Refused -> if (cache.size < CACHE_LIMIT) cache[key] = Decided(v.reason)", cache)
-        self.assertEqual(2, cache.count("cache[key] = Decided("), "only Accepted and Refused may be cached")
+        # 3.5.50 item 5: the cap is enforced on insert through putCapped, which
+        # empties a full table so the newest verdict still lands.
+        self.assertIn("is Verdict.Accepted -> putCapped(key, Decided(null))", cache)
+        self.assertIn("is Verdict.Refused -> putCapped(key, Decided(v.reason))", cache)
+        self.assertIn("if (cache.size >= CACHE_LIMIT) cache.clear()", CORE_CHECK)
+        self.assertEqual(2, cache.count("putCapped(key, Decided("), "only Accepted and Refused may be cached")
 
     def test_a_cached_accept_or_refusal_is_returned_without_running_again(self):
         cache = CORE_CHECK[CORE_CHECK.index("internal fun checkCached("):]

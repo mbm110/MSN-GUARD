@@ -64,7 +64,7 @@ class ClipboardBranch(unittest.TestCase):
         fn = block(MAIN, "private fun importV2Links(text: String)", "private fun v2FieldLabel")
         self.assertIn("V2Configs.importText(this, text)", fn)
         self.assertIn("Config added", fn)
-        self.assertIn("Invalid share link", fn)
+        self.assertIn("V2Configs.recognisedSchemesText()", fn)
         self.assertNotIn("toggleTunnel", fn)
         self.assertNotIn("startForegroundService", fn)
 
@@ -180,8 +180,10 @@ class ServicePath(unittest.TestCase):
     def test_start_reads_the_selected_config_and_refuses_loudly(self):
         fn = block(SERVICE, "private fun startV2Tunnel()", "private fun startShardTunnel()")
         self.assertIn('profiled().getString(V2Configs.SELECTED_KEY, "")', fn)
-        self.assertIn("V2Configs.byId(this, id)", fn)
-        self.assertIn("V2Configs.refusal(profile)?.let { error(it) }", fn)
+        # 3.5.50 item 16: the reconnect target comes from the pin or the
+        # selection, never a bare byId of a stale id.
+        self.assertIn("V2Session.reconnectLink(pinned", fn)
+        self.assertIn("V2Configs.refusal(profile)?.let {", fn)
         self.assertIn("ShardManager.startPinned(", fn)
         self.assertIn("ShardSocksFront.start(ShardManager.liveSocksPort, shardSession = true)", fn)
         self.assertIn("TunEngineManager.start(this, tun!!, ShardSocksFront.LISTEN_PORT, mtu = v2Mtu, shard = true)", fn)
