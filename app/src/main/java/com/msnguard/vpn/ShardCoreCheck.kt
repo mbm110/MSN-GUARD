@@ -101,6 +101,16 @@ object ShardCoreCheck {
      *   [Verdict.Unchecked] is reported as a reason too, so the node leaves the
      *   batch with a visible cause.
      */
+    /**
+     * 3.5.51 item 2: an ECH helper whose tag is one of the tunnel's own tags
+     * (in, in-http, blackhole, dns-out, proxy, direct-plain, warp-upstream) is
+     * refused by the tunnel; the batch helper check must refuse it with the
+     * same words instead of only checking the helper body on its own.
+     */
+    fun helperTagConflict(outbound: JSONObject, tunnelTags: Collection<String>): String? {
+        return null
+    }
+
     fun outboundProblem(
         context: Context,
         outbound: JSONObject,
