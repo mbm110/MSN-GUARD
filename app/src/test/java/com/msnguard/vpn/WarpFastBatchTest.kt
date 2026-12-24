@@ -49,9 +49,11 @@ class WarpFastBatchTest {
         // 3.5.51 piece-two item 5: the fast path hands probeBatch the tunnel-config
         // check (the same single-path check), and probeBatch itself refuses a
         // helper tag that is a tunnel tag before running any check.
+        // the call's own text (the cancel lambda contains ')' so a [^)]* window would stop early)
+        val call = fast.substring(fast.indexOf("ShardConfigs.probeBatch(")).substringBefore("\n            )")
         assertTrue(
-            "probeBatch must be given the helper check",
-            Regex("probeBatch\\([^)]*tunnelCheck =").containsMatchIn(fast),
+            "probeBatch must be given the helper check: $call",
+            call.contains("tunnelCheck = { node ->"),
         )
         assertTrue(
             "the fast helper check must be the tunnel-config check",
