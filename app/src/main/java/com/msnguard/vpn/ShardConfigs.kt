@@ -498,8 +498,14 @@ object ShardConfigs {
          * [ShardCoreCheck.outboundProblem]; a null here keeps the shape check
          * only (JVM tests have no core binary to run).
          */
-        /** 3.5.51 piece-two item 5: judges the node inside the tunnel's own config. */
-        tunnelCheck: ((ShardNode) -> String?)? = null,
+        /**
+         * 3.5.51 piece-two item 5: judges the node inside the tunnel's own config.
+         * Fix item 4: it receives the port this node's inbound really listens on
+         * (basePort + index), so it judges the config the probe will load — not
+         * the first node's port for every node. Its answer is kept verbatim:
+         * it is already the whole reason, the same words the single paths give.
+         */
+        tunnelCheck: ((ShardNode, Int) -> String?)? = null,
         helperCheck: ((JSONObject) -> String?)? = null,
     ): ProbeBatch {
         val inbounds = JSONArray()
@@ -557,7 +563,7 @@ object ShardConfigs {
                 // answers with the whole refusal; helperCheck stays the JVM seam.
                 val why: String? = if (tunnelCheck != null) {
                     try {
-                        tunnelCheck.invoke(node)
+                        tunnelCheck.invoke(node, basePort + index)
                     } catch (e: Exception) {
                         "not checked: " + (e.message ?: e.javaClass.simpleName)
                     }
@@ -581,11 +587,15 @@ object ShardConfigs {
                     helperMemo[key]
                 }
                 if (why != null) {
-                    // 3.5.51 piece-two item 5: an answer that already names
-                    // echOutbound is kept verbatim, so the batch, the single path
-                    // and the tunnel refuse with the same words.
+                    // 3.5.51 piece-two fix item 4: the tunnel check's answer is
+                    // the whole reason (it names the field itself) and is kept
+                    // verbatim, so the batch, the single paths and the tunnel
+                    // refuse with exactly the same words and no second
+                    // "echOutbound:" is put in front of it. The legacy helper
+                    // seam answers with the core's bare words, so it gets the
+                    // field name once, here.
                     buildErrors[index] =
-                        if (why.startsWith("echOutbound")) why else "echOutbound: $why"
+                        if (tunnelCheck != null) why else "echOutbound: $why"
                     continue
                 }
             }
@@ -672,8 +682,10 @@ object ShardConfigs {
             com.msnguard.vpn.shard.ShardOutboundBuilder.echOutbound(node.toShardProfile())
         } catch (e: Exception) {
             // 3.5.51 piece-two item 5: the builder's refusal reaches the screen
-            // with its own words on every path (the batch keeps e.message as is).
-            return e.message ?: e.javaClass.simpleName
+            // with its own words. Fix item 4: this single path names the field
+            // once, here, so every path gives the same reason with no caller
+            // adding a second "echOutbound:".
+            return "echOutbound: " + (e.message ?: e.javaClass.simpleName)
         } ?: return null
         // 3.5.51 piece one item 2: the single paths refuse a tunnel-tag helper
         // with the same words the batch uses.
@@ -686,7 +698,10 @@ object ShardConfigs {
             // 3.5.51 piece-two fix item 4: the connect's own config — its listen
             // host, port, log level and the flags the caller dials with — not a
             // fixed stand-in shell.
-            ShardCoreCheck.configProblem(
+            // Fix item 4: the field is named once here (definite refusals and an
+            // unfinished check alike), so the batch, the queue, the pinned and
+            // the WARP paths carry the same reason and never a double prefix.
+            "echOutbound: " + ShardCoreCheck.configProblem(
                 context,
                 tunnelConfig(
                     context, node, listenHost, port, logLevel,
@@ -696,7 +711,7 @@ object ShardConfigs {
                 cancel,
             )
         } catch (e: Exception) {
-            "not checked: " + (e.message ?: e.javaClass.simpleName)
+            "echOutbound: not checked: " + (e.message ?: e.javaClass.simpleName)
         }
     }
 

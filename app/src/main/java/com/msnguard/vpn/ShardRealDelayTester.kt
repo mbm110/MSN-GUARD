@@ -145,9 +145,10 @@ object ShardRealDelayTester {
             cancel = { cancelFlag() },
             // 3.5.51 piece-two item 5: the helper is judged inside the node's own
             // tunnel config, the check the single paths run.
-            tunnelCheck = { node ->
+            // Fix item 4: with the port this node's inbound really listens on.
+            tunnelCheck = { node, port ->
                 ShardConfigs.echHelperProblem(
-                    context, node, { cancelFlag() }, "127.0.0.1", basePort, "warning",
+                    context, node, { cancelFlag() }, "127.0.0.1", port, "warning",
                 )
             },
         )

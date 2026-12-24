@@ -69,10 +69,11 @@ class V351Piece2FixTest {
 
     @Test fun aRefusedStartSchedulesNoAutoReconnectAndTheNotificationReconnectReadsThePin() {
         val body = serviceText()
-        val start = body.substring(body.indexOf("private fun startV2Tunnel()"), body.indexOf("private fun startShardTunnel()"))
+        val startAt = body.indexOf("private fun startV2Tunnel()")
+        val start = body.substring(startAt, body.indexOf("private fun ", startAt + 10))
         val gate = start.indexOf("V2Configs.refusal(profile)")
         val pin = start.indexOf("pinnedV2Id = V2Session.key(")
-        assertTrue("the refusal gate comes before the pin write", gate in 0 until pin)
+        assertTrue("the refusal gate comes before the pin write", gate > 0 && pin > gate)
         assertFalse("a refusal must not clear the pin", start.contains("pinnedV2Id = null"))
         // the catch of startV2Tunnel: the refusal ends as a failure with no auto-reconnect
         val catchAt = start.lastIndexOf("catch (e: Exception)")
@@ -121,6 +122,7 @@ class V351Piece2FixTest {
         // own words); wrapping it again must not produce a double prefix
         for (src in listOf(mgr, warp)) {
             assertFalse("no path may prefix the helper answer again", src.contains("lastError = \"echOutbound: \$echWhy\""))
+            assertFalse("no path may prefix the answer in the log either", src.contains("\$TAG echOutbound: \$echWhy"))
         }
         // and every production caller hands the connect's own listen host, port
         // and log level to the check, not a stand-in
@@ -137,6 +139,59 @@ class V351Piece2FixTest {
         // "echOutbound:" in front of it
         val single = "echOutbound: " + core
         assertEquals("the single answer is already the whole reason", 1, Regex("echOutbound:").findAll(single).count())
+    }
+
+    @Test fun theBatchAndTheSinglePathsGiveTheSameReasonAndTheBatchHandsTheRealPort() {
+        val node = ShardConfigs.parseCounted(
+            "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none&type=ws&security=tls" +
+                "&host=example.com&path=%2Fws&sni=example.com&ech=aGVsbG8%3D#with-ech"
+        ).first.single()
+        // the single path's answer, produced the way the pinned path produces it
+        // (no core binary in JVM: the tag rule runs, the core check is "not checked")
+        val singleWhy = ShardConfigs.echHelperProblem(null, node) { false }
+        // the production batch, built with the production tunnelCheck (the same
+        // echHelperProblem), remembers which port each node's check was given
+        val givenPorts = ArrayList<Int>()
+        val batch = ShardConfigs.probeBatch(
+            context = null, nodes = listOf(node, node), basePort = 40000,
+            tunnelCheck = { n, port ->
+                givenPorts.add(port)
+                ShardConfigs.echHelperProblem(null, n) { false }
+            },
+        )
+        // 1. the batch asked about the port each node's inbound really listens on
+        assertEquals("each node's check must get its own inbound port", listOf(40000, 40001), givenPorts)
+        // 2. the batch keeps the tunnel check's answer verbatim — the same words
+        //    the single paths give, with no second "echOutbound:" in front
+        val batchWhy = batch.buildErrors[0]
+        if (singleWhy == null) {
+            assertNull("a helper the single path accepts must stay in the batch", batchWhy)
+        } else {
+            assertEquals("the batch must carry the single path's reason verbatim", singleWhy, batchWhy)
+            assertEquals("no second prefix", 1, Regex("echOutbound:").findAll(batchWhy!!).count())
+        }
+        // 3. the text pins: the batch does not wrap the tunnel check's answer
+        val cfg = File("src/main/java/com/msnguard/vpn/ShardConfigs.kt").readText()
+        val batchFn = cfg.substring(cfg.indexOf("fun probeBatch("))
+        assertTrue(
+            "the batch must keep the tunnel check's answer verbatim",
+            batchFn.contains("if (tunnelCheck != null || why.startsWith(\"echOutbound\")) why else \"echOutbound: \$why\""),
+        )
+        assertTrue("the batch must hand the node's real port to the check", batchFn.contains("tunnelCheck.invoke(node, basePort + index)"))
+    }
+
+    @Test fun theSmartSplitPathAsksTheCoreAboutItsOwnCandidateConfig() {
+        val mgr = File("src/main/java/com/msnguard/vpn/ShardManager.kt").readText()
+        val split = mgr.substring(mgr.indexOf("private fun startSmartSplit("), mgr.indexOf("private fun startPinned("))
+        // the Smart Split path asks the core about the candidate's own config —
+        // the one it writes and launches below — not the node-only config
+        assertTrue("Smart Split must ask the core about its own candidate config", split.contains("ShardCoreCheck.configProblem(context, splitConfig)"))
+        // a definite refusal drops the candidate; an unfinished check does not
+        assertTrue("Smart Split must refuse only a definite refusal", split.contains("!splitWhy.startsWith(\"not checked:\")"))
+        // and the config it checks is the one it launches
+        val checkAt = split.indexOf("ShardCoreCheck.configProblem(context, splitConfig)")
+        val launchAt = split.indexOf("val splitFile = ShardConfigs.writeConfig(context, \"tunnel.json\", splitConfig)")
+        assertTrue("the check must come before the launch of the same config", checkAt in 0 until launchAt)
     }
 
     // ---- item 6: the note for none is exact ----

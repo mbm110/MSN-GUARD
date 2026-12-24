@@ -4172,6 +4172,10 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 val selectedId = profiled().getString(V2Configs.SELECTED_KEY, "") ?: ""
                 val pinned = pinnedV2Id?.takeIf { it.isNotBlank() }
                 val selectedEntry = if (pinned == null) V2Configs.byId(this, selectedId) else null
+                // 3.5.51 piece-two fix item 2: the pinned link is the target on
+                // every later start of this session — the user's Reconnect from
+                // the notification comes back through startTunnel(config) to
+                // here and reads the same pin — and a refusal keeps the pin.
                 val link = V2Session.reconnectLink(pinned, selectedEntry?.link)
                     ?: run {
                         // 3.5.51 item 1: a failed start does not erase the pin.

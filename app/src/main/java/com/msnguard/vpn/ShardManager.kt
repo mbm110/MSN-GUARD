@@ -746,7 +746,7 @@ object ShardManager {
                 browserDnsTcp = true,
             )
         } catch (e: Exception) {
-            "not checked: " + (e.message ?: e.javaClass.simpleName)
+            "echOutbound: not checked: " + (e.message ?: e.javaClass.simpleName)
         }
         if (echWhy != null) {
             lastError = echWhy
@@ -831,6 +831,21 @@ object ShardManager {
             val splitConfig = ShardConfigs.tunnelConfig(
                 context, winner, listenHost, port, logLevel, smartSplit = profile, browserDnsTcp = true,
             )
+            // 3.5.51 piece-two fix item 4: the Smart Split path asks the core about
+            // the same config it is about to load — this candidate's own config,
+            // not the node-only one checked before the loop. A refused candidate
+            // hands the baton to the next one with the core's own words. An
+            // unfinished check (no core binary, timeout, cancel) only goes to
+            // the log: it is not a refusal and must not drop a candidate.
+            val splitWhy = try {
+                ShardCoreCheck.configProblem(context, splitConfig) { stopRequestedDuringStart }
+            } catch (e: Exception) {
+                "not checked: " + (e.message ?: e.javaClass.simpleName)
+            }
+            if (splitWhy != null) {
+                ConnectionLog.record("$TAG Smart Split: ${profile.attempt}: $splitWhy")
+                if (!splitWhy.startsWith("not checked:")) continue
+            }
             val splitFile = ShardConfigs.writeConfig(context, "tunnel.json", splitConfig)
             if (!launch(context, splitFile, TAG)) continue
             if (!awaitListener(port)) {

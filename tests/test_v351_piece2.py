@@ -227,8 +227,19 @@ class CheckContextWiringTest(unittest.TestCase):
 
     def test_the_batch_does_not_double_the_ech_prefix(self):
         body = block(self.configs, "fun probeBatch(", 9000)
-        self.assertIn("startsWith(\"echOutbound\")", body,
-                      "a check answer that already names echOutbound must not be prefixed twice")
+        # fix item 4: the production check (tunnelCheck) names the field itself and
+        # is kept verbatim; only the legacy helper seam's bare answer is prefixed
+        self.assertIn("if (tunnelCheck != null) why else \"echOutbound: $why\"", body,
+                      "the tunnel check's answer must not be prefixed twice")
+        # the single path names the field once for every outcome
+        single = block(self.configs, "fun echHelperProblem(", 3200)
+        self.assertEqual(1, single.count('"echOutbound: " + ShardCoreCheck.configProblem('))
+        self.assertIn('"echOutbound: not checked: " + (e.message', single)
+        self.assertIn('return "echOutbound: " + (e.message', single)
+        # and no caller puts a second prefix in front of it
+        for src, name in ((read(SRC, "ShardManager.kt"), "ShardManager"), (read(SRC, "WarpExitManager.kt"), "WarpExitManager")):
+            self.assertNotIn('"echOutbound: $echWhy"', src, f"{name} doubles the prefix")
+            self.assertNotIn("echOutbound: ${echWhy}", src, f"{name} doubles the prefix")
 
     def test_config_problem_exists_and_runs_the_core_on_the_given_text(self):
         self.assertIn("fun configProblem(", self.core_check)

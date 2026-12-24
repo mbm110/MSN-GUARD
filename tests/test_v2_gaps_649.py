@@ -66,10 +66,10 @@ class FourStateVerdict(unittest.TestCase):
         # 3.5.51 piece-two item 5: the tester judges the helper inside the node's own
         # tunnel config; the single path runs the core over the tunnel's whole config.
         self.assertIn("ShardConfigs.echHelperProblem(", TESTER)
-        self.assertIn("context, node, { cancelFlag() }, \"127.0.0.1\", basePort, \"warning\",", TESTER)
+        self.assertIn("context, node, { cancelFlag() }, \"127.0.0.1\", port, \"warning\",", TESTER)
         self.assertIn("ShardCoreCheck.configProblem(", CONFIGS)
         self.assertIn('is Verdict.Unchecked -> "not checked: " + v.reason', CORE_CHECK)
-        self.assertIn('if (why.startsWith("echOutbound")) why else "echOutbound: $why"', CONFIGS)
+        self.assertIn('if (tunnelCheck != null) why else "echOutbound: $why"', CONFIGS)
         # the JVM path that injects no checker keeps its default
         self.assertIn("helperCheck: ((JSONObject) -> String?)? = null,", CONFIGS)
 
@@ -190,7 +190,8 @@ class RealJvmTests(unittest.TestCase):
 
     def test_the_bad_helper_leaves_only_its_node(self):
         self.assertIn("intArrayOf(-1, 20001, 20002)", JVM)
-        self.assertIn('"echOutbound: not checked: core binary not found"', JVM)
+        # fix item 4: the single path names the field once, for an unfinished check too
+        self.assertIn('"echOutbound: not checked: " + (e.message', CONFIGS)
 
 
 if __name__ == "__main__":

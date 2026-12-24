@@ -49,13 +49,13 @@ class HelperIsCheckedByTheCore(unittest.TestCase):
         # 3.5.51 piece-two item 5: production judges the helper inside the node's
         # own tunnel config (tunnelCheck); helperCheck stays the JVM seam and is
         # still invoked exactly like before when it is the one given.
-        self.assertIn("tunnelCheck: ((ShardNode) -> String?)? = null,", batch)
+        self.assertIn("tunnelCheck: ((ShardNode, Int) -> String?)? = null,", batch)
         self.assertIn("helperCheck!!.invoke(ech)", batch)
-        self.assertIn("tunnelCheck.invoke(node)", batch)
+        self.assertIn("tunnelCheck.invoke(node, basePort + index)", batch)
         self.assertIn("if (!helperMemo.containsKey(key)) {", batch)
         self.assertIn("helperMemo[key]", batch)
         # 3.5.51 piece-two item 5: an answer that already names echOutbound is kept verbatim.
-        self.assertIn('if (why.startsWith("echOutbound")) why else "echOutbound: $why"', batch)
+        self.assertIn('if (tunnelCheck != null) why else "echOutbound: $why"', batch)
         # the body was built and the helper exists only when the node has one
         self.assertIn("if (ech != null && (helperCheck != null || tunnelCheck != null)) {", batch)
 
@@ -63,13 +63,13 @@ class HelperIsCheckedByTheCore(unittest.TestCase):
         # 3.5.51 piece-two item 5: the tester judges the helper inside the node's
         # own tunnel config — the same single-path check (echHelperProblem) that
         # runs the core over the tunnel's whole config.
-        self.assertIn("tunnelCheck = { node ->", TESTER)
+        self.assertIn("tunnelCheck = { node, port ->", TESTER)
         self.assertIn("ShardConfigs.echHelperProblem(", TESTER)
-        self.assertIn("context, node, { cancelFlag() }, \"127.0.0.1\", basePort, \"warning\",", TESTER)
+        self.assertIn("context, node, { cancelFlag() }, \"127.0.0.1\", port, \"warning\",", TESTER)
         fn = CONFIGS[CONFIGS.index("fun probeBatch("):]
         fn = fn[:fn.index("ProbeBatch(")]
         # the helper check runs before the node enters the batch
-        self.assertLess(fn.index("tunnelCheck.invoke(node)"), fn.index("outbounds.put(nodeOutbounds.get(i))"))
+        self.assertLess(fn.index("tunnelCheck.invoke(node, basePort + index)"), fn.index("outbounds.put(nodeOutbounds.get(i))"))
         self.assertLess(fn.index("helperCheck!!.invoke(ech)"), fn.index("outbounds.put(nodeOutbounds.get(i))"))
 
     def test_core_check_runs_the_core_with_test_config(self):

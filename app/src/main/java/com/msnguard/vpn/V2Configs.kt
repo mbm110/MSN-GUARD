@@ -136,9 +136,9 @@ object V2Configs {
 
     /** 3.5.51 piece-two fix item 6: the profile's notes after the obfs pick — the
      *  notes the draft carried, plus the none note when the mask was removed. */
-    private fun notesAfterObfsPick(isHy2: Boolean, obfsPick: String?, draft: ShardProfile): String? {
+    private fun notesAfterObfsPick(nonePicked: Boolean, draft: ShardProfile): String? {
         val kept = draft.parseNotes?.split("\n")?.filter { it.isNotBlank() } ?: emptyList()
-        return if (isHy2 && obfsPick == "none") (kept + NOTE_OBFS_NONE).joinToString("\n")
+        return if (nonePicked) (kept + NOTE_OBFS_NONE).joinToString("\n")
         else kept.joinToString("\n").ifBlank { null }
     }
 
@@ -1304,6 +1304,11 @@ object V2Configs {
         // 3.5.51 item 7: choosing none in the Hysteria2 obfs pick is the
         // explicit denial of obfuscation — no mask and no mask password.
         val obfsPick = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else null
+        // 3.5.51 piece-two fix item 6: "none" is not a mask, but it is a choice
+        // of its own — the profile's notes name it at the save, so the next
+        // connect never reads the removed mask as an unknown one. It is read
+        // from the raw pick, before the mask pick drops it.
+        val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true)
         val server = t("server")
         // 3.5.45: a field this type's editor has no control for is not this
         // save's to clear. The link is the store, so every value the imported
@@ -1401,7 +1406,7 @@ object V2Configs {
             // 3.5.51 piece-two fix item 6: the drop is recorded on the profile
             // (parseNotes), so it is named at the next connect and never read
             // as an unknown mask.
-            parseNotes = notesAfterObfsPick(isHy2, obfsPick, draft),
+            parseNotes = notesAfterObfsPick(obfsNonePicked, draft),
             obfsPassword = obfsPasswordAfterPick(isHy2, obfsPick, draft) { nb(it) },
             minPacketSize = if (isHy2) nb("minPacketSize") else draft.minPacketSize,
             maxPacketSize = if (isHy2) nb("maxPacketSize") else draft.maxPacketSize,
