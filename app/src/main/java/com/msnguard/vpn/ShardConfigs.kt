@@ -648,6 +648,9 @@ object ShardConfigs {
         } catch (e: Exception) {
             return "not checked: " + (e.message ?: e.javaClass.simpleName)
         } ?: return null
+        // 3.5.51 piece one item 2: the single paths refuse a tunnel-tag helper
+        // with the same words the batch uses.
+        ShardCoreCheck.helperTagConflict(ech, ShardCoreCheck.TUNNEL_TAGS)?.let { return "echOutbound: $it" }
         return try {
             ShardCoreCheck.outboundProblem(context, ech, cancel)
         } catch (e: Exception) {
@@ -676,6 +679,11 @@ object ShardConfigs {
     ) {
         val original = ech.optString("tag")
         if (used == null) {
+            // 3.5.51 piece one item 2: one reason on every path (batch, single
+            // check and tunnel) when the helper tag is a tunnel tag.
+            ShardCoreCheck.helperTagConflict(ech, ShardCoreCheck.TUNNEL_TAGS)?.let {
+                throw com.msnguard.vpn.shard.ShardOutboundBuilder.Unsupported(it)
+            }
             // 3.5.50 item 4: the helper stands beside the tunnel's inbounds too.
             // A tag an inbound owns is refused before the batch/tunnel, by name,
             // instead of letting the core reject the assembled config later.

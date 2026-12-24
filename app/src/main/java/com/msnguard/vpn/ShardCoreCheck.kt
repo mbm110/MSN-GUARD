@@ -118,6 +118,22 @@ object ShardCoreCheck {
         return null
     }
 
+    /**
+     * 3.5.51 piece one item 2: the outbound tags the built tunnel config
+     * (ShardConfigs.tunnelConfig) always carries beside the node.
+     */
+    val TUNNEL_OUTBOUND_TAGS = listOf("proxy", "dns-out", "blackhole", "direct-plain", "warp-upstream")
+
+    /** The tunnel context the core check loads the helper inside. */
+    fun tunnelContextOutbounds(): JSONArray = JSONArray().apply {
+        for (t in TUNNEL_OUTBOUND_TAGS) put(
+            JSONObject().apply {
+                put("tag", t)
+                put("protocol", "blackhole")
+            }
+        )
+    }
+
     fun outboundProblem(
         context: Context,
         outbound: JSONObject,
@@ -397,6 +413,7 @@ object ShardCoreCheck {
         timeoutMs: Long,
         assetsDir: String = dir?.absolutePath.orEmpty(),
         cancel: () -> Boolean = { false },
+        contextOutbounds: JSONArray? = tunnelContextOutbounds(),
     ): Verdict {
         if (bin == null || !bin.exists()) return Verdict.Unchecked("core binary not found")
         if (dir == null) return Verdict.Unchecked("temp dir not writable")
@@ -413,9 +430,15 @@ object ShardCoreCheck {
         return try {
             val file = newTempFile(dir)
             try {
+                // 3.5.51 piece one item 2: the helper never stands alone — the
+                // core loads it inside the tunnel's own outbound tags, so what
+                // the batch accepts is what the tunnel accepts.
+                val outs = JSONArray()
+                contextOutbounds?.let { c -> for (i in 0 until c.length()) outs.put(c.get(i)) }
+                outs.put(JSONObject(outboundText))
                 val cfg = JSONObject()
                     .put("log", JSONObject().put("loglevel", "warning"))
-                    .put("outbounds", JSONArray().put(JSONObject(outboundText)))
+                    .put("outbounds", outs)
                 file.writeText(cfg.toString())
                 val p = ProcessBuilder(bin.absolutePath, "run", "-test", "-c", file.absolutePath)
                     .directory(dir)

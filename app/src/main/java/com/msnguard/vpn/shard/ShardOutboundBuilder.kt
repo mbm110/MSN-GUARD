@@ -155,6 +155,8 @@ internal object ShardOutboundBuilder {
         if (p.configType == ShardType.HYSTERIA2) {
             val obfs = p.obfs?.trim()?.lowercase().orEmpty()
             when {
+                obfs.isEmpty() && !p.obfsPassword.isNullOrEmpty() ->
+                    out.add("obfs-password without an obfs mask: kept in the link, no mask is written")
                 obfs.isNotEmpty() && p.obfsPassword.isNullOrEmpty() ->
                     out.add("obfs=${p.obfs}: the salamander/gecko mask needs obfs-password; no mask is written")
                 obfs.isNotEmpty() && obfs != "salamander" && obfs != "gecko" ->
@@ -440,9 +442,10 @@ internal object ShardOutboundBuilder {
         val obfs = p.obfs?.trim()?.lowercase().orEmpty()
         val udp = JSONArray()
         val pwd = p.obfsPassword.orEmpty()
-        // Reference condition: password set and obfs not "none" (a link that
-        // names no obfs but carries obfs-password still gets salamander).
-        if (pwd.isNotEmpty() && obfs != "none") {
+        // 3.5.51 piece one item 3: the mask kind must be named; a lone
+        // obfs-password (no mask carried, or the negation picked) never turns
+        // into a salamander mask.
+        if (pwd.isNotEmpty() && (obfs == "salamander" || obfs == "gecko")) {
             val settings = JSONObject().apply {
                 put("password", pwd)
                 if (obfs == "gecko") {
