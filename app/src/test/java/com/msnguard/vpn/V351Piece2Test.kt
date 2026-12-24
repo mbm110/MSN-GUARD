@@ -202,15 +202,24 @@ class V351Piece2Test {
 
     @Test fun theUnknownObfsMaskNoteSaysNoMaskIsWritten() {
         val p = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443?obfs=foo&obfs-password=s3cr3t#hy2-u")!!
-        val notes = ShardOutboundBuilder.notes(p)
-        val maskNote = notes.firstOrNull { it.contains("obfs=foo") }
-        assertNotNull("the unknown mask must be named: $notes", maskNote)
-        assertTrue("the note must say no mask is written: $maskNote", maskNote!!.contains("no mask is written"))
-        assertFalse("the note must not claim a salamander mask was written: $maskNote", maskNote.contains("wrote salamander"))
-        val fm = ShardOutboundBuilder.outbound(p, "proxy")
-            .getJSONObject("streamSettings").optJSONObject("finalmask")
-        val udp = fm?.optJSONArray("udp")
-        val types = (0 until (udp?.length() ?: 0)).map { udp!!.getJSONObject(it).optString("type") }
-        assertTrue("an unknown mask must write no mask at all: $types", types.isEmpty())
+        // 3.5.51 piece-two item 6: an unknown mask is refused in words before any
+        // outbound is built — the builder never writes a salamander mask for it.
+        val why = ShardOutboundBuilder.inputProblem(p)
+        assertNotNull("the unknown mask must be refused in words", why)
+        assertEquals("obfs", why!!.first)
+        assertTrue("the refusal must name the value: ${why.second}", why.second.contains("obfs=foo"))
+        val thrown = try {
+            ShardOutboundBuilder.outbound(p, "proxy")
+            null
+        } catch (e: ShardOutboundBuilder.Unsupported) {
+            e.message
+        }
+        assertEquals("the connect refusal must carry the same words", why.second + "; connect refused", thrown)
+        // a profile that reaches notes() (known mask without a password, or a lone
+        // password) never hears that a salamander mask was written
+        val lone = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443?obfs-password=s3cr3t#hy2-lone")!!
+        val loneNotes = ShardOutboundBuilder.notes(lone)
+        assertTrue("a lone password must be named: $loneNotes", loneNotes.any { it.contains("obfs-password") && it.contains("no mask is written") })
+        assertFalse("no note may claim a salamander mask was written", loneNotes.any { it.contains("wrote salamander") })
     }
 }

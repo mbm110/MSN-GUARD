@@ -46,16 +46,19 @@ class WarpFastBatchTest {
 
     @Test fun theFastBatchPassesTheCheckingHelper() {
         val fast = fastPath()
+        // 3.5.51 piece-two item 5: the fast path hands probeBatch the tunnel-config
+        // check (the same single-path check), and probeBatch itself refuses a
+        // helper tag that is a tunnel tag before running any check.
         assertTrue(
-            "probeBatch must be given the core helper check",
-            Regex("probeBatch\\([^)]*\\{ *ech ->").containsMatchIn(fast) ||
-                fast.contains("helperCheck"),
+            "probeBatch must be given the helper check",
+            Regex("probeBatch\\([^)]*tunnelCheck =").containsMatchIn(fast),
         )
-        // 3.5.51 item 2: a helper tag that is a tunnel tag is refused in words.
         assertTrue(
-            "the fast helper check must refuse a tunnel tag first",
-            fast.contains("ShardCoreCheck.helperTagConflict(ech, ShardCoreCheck.TUNNEL_TAGS)"),
+            "the fast helper check must be the tunnel-config check",
+            fast.contains("ShardConfigs.echHelperProblem(context, node) { cancelled(token) }"),
         )
+        // the tunnel-tag refusal itself is exercised for real in V351Piece1Test
+        // (batch vs single path, every tunnel tag).
     }
 
     @Test fun theFastBatchGetsTheCancel() {
