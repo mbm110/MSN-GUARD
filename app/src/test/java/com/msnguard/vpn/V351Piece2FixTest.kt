@@ -1,5 +1,7 @@
 package com.msnguard.vpn
 
+import android.content.Context
+import android.content.ContextWrapper
 import com.msnguard.vpn.shard.ShardOutboundBuilder
 import java.io.File
 import org.json.JSONObject
@@ -19,6 +21,12 @@ import org.junit.rules.TemporaryFolder
  */
 class V351Piece2FixTest {
     @get:Rule val files = TemporaryFolder()
+
+    // the same stand-in the piece-one test uses: a Context that only answers
+    // getFilesDir(), which is all tunnelConfig asks of it on the JVM
+    private val context: Context = object : ContextWrapper(null) {
+        override fun getFilesDir(): File = files.root
+    }
 
     @After fun forgetEveryCachedVerdict() {
         ShardCoreCheck.clearCache()
@@ -148,15 +156,15 @@ class V351Piece2FixTest {
         ).first.single()
         // the single path's answer, produced the way the pinned path produces it
         // (no core binary in JVM: the tag rule runs, the core check is "not checked")
-        val singleWhy = ShardConfigs.echHelperProblem(null, node) { false }
+        val singleWhy = ShardConfigs.echHelperProblem(context, node, cancel = { false })
         // the production batch, built with the production tunnelCheck (the same
         // echHelperProblem), remembers which port each node's check was given
         val givenPorts = ArrayList<Int>()
         val batch = ShardConfigs.probeBatch(
-            context = null, nodes = listOf(node, node), basePort = 40000,
+            context = context, nodes = listOf(node, node), basePort = 40000,
             tunnelCheck = { n, port ->
                 givenPorts.add(port)
-                ShardConfigs.echHelperProblem(null, n) { false }
+                ShardConfigs.echHelperProblem(context, n, cancel = { false })
             },
         )
         // 1. the batch asked about the port each node's inbound really listens on
