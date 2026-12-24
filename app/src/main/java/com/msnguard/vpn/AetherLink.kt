@@ -205,11 +205,24 @@ object AetherLink {
         var inQuery = false
         var inFragment = false
         var lastWasSeparator = false
+        var valueOpen = false
         for (i in tail.indices) {
             val c = tail[i]
             when {
-                inQuote != 0 -> if (c == inQuote.toChar()) inQuote = 0
-                c == '"' || c == '\'' -> inQuote = c.code
+                // A quote opens only inside a value (after '='), and whitespace
+                // ends the link inside it too: an unmatched quote or apostrophe
+                // glued to the link never swallows the rest of the line.
+                // A quote opens only inside the query, right after '=' (a quoted
+                // value), and whitespace ends the link inside it too — an
+                // unmatched quote or apostrophe glued to the link never swallows
+                // the rest of the line.
+                inQuote != 0 -> when (c) {
+                    inQuote.toChar() -> inQuote = 0
+                    else -> if (c.isWhitespace()) { end = i; break }
+                }
+                c == '"' || c == '\'' -> {
+                    if (inQuery && valueOpen) inQuote = c.code else { end = i; break }
+                }
                 depth > 0 -> if (c == ']') depth--
                 inFragment -> when (c) {
                     // the name after # is a single word: the first separator
@@ -218,7 +231,8 @@ object AetherLink {
                     else -> if (c.isWhitespace()) { end = i; break }
                 }
                 inQuery -> when (c) {
-                    '&' -> lastWasSeparator = true
+                    '&' -> { lastWasSeparator = true; valueOpen = false }
+                    '=' -> valueOpen = true
                     '#' -> { inFragment = true; inQuery = false }
                     ']' , '>' -> { end = i; break }
                     ',' , ';' -> {
@@ -227,9 +241,14 @@ object AetherLink {
                         // It ends the link when what follows is a new key with a
                         // value ("x=1;y=2" — two links glued together) or another
                         // link of this app; an empty item (",,") ends it too.
-                        if (lastWasSeparator || tail.startsWith(SCHEME, i + 1) ||
-                            Regex("[^&#=;,]*=").containsMatchIn(tail.substring(i + 1).substringBefore('&').substringBefore('#'))
-                        ) {
+                        // The lookahead is anchored: only a whole new key of the
+                        // link ("key=value", the key made of name characters and
+                        // nothing but) that ends at '&' or '#' is a second link.
+                        // A list item such as "note=hi" inside a value that runs
+                        // on to '&' is not.
+                        val rest = tail.substring(i + 1).substringBefore('#')
+                        val nextKey = Regex("^[A-Za-z0-9_-]+=[^&]*&").containsMatchIn(rest)
+                        if (lastWasSeparator || tail.startsWith(SCHEME, i + 1) || nextKey) {
                             end = i; break
                         }
                     }
@@ -546,17 +565,33 @@ object AetherLink {
         return parts.distinct().joinToString(join)
     }
 
+    /**
+     * A server name the
+     * core takes — a domain name, a trailing dot or not, and no IP address. A
+     * label may not start or end with '-' either.
+     */
+    internal fun isMasqueSni(value: String): Boolean {
+        val name = value.removeSuffix(".")
+        return !name.endsWith('.') && !isAddress(name) && isServerName(name)
+    }
+
+    private val serverNameLabel = Regex("[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?")
+
+    private fun isServerName(name: String): Boolean =
+        name.isNotEmpty() && name.length <= 253 && name.split('.').all { serverNameLabel.matches(it) }
+
     /** `auto`, or the names the link names, de-duplicated and comma-joined. */
     internal fun sniOf(text: String?): String? {
         val value = text?.trim().orEmpty()
         if (value.isEmpty()) return null
         if (value == "auto") return "auto"
-        val names = value.split(',')
-            .map { it.trim().removeSuffix(".") }
-            .filter { it.isNotEmpty() && !isAddress(it) }
-            .distinct()
-        if (names.isEmpty()) return null
-        return names.joinToString(",")
+        // The MASQUE SNI list is split on
+        // commas only; a name that is empty, "auto" inside the list, or not a
+        // domain name (an address, or one carrying a separator such as ';')
+        // refuses the whole value. The semicolon is not a list separator here.
+        val names = value.split(',').map { it.trim() }
+        if (names.any { it.isEmpty() || it.equals("auto", true) || !isMasqueSni(it) }) return null
+        return names.distinctBy { it.removeSuffix(".") }.joinToString(",")
     }
 
     /**

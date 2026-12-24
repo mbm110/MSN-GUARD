@@ -131,7 +131,7 @@ class Item12RefusedConsent(unittest.TestCase):
             "settingsLinkSwitchId = null",
             "settingsLinkSwitchGeneration++",
             "masterDnsSwitchPending = false",
-            "masterDnsSwitchSeq++",
+            "dnsSwitchGuard.retire()",
         ):
             self.assertIn(pin, fn)
 

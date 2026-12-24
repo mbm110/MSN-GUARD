@@ -552,10 +552,13 @@ object WarpIdentityFetcher {
                 // 3.5.51 piece-two item 5: the helper is judged inside the node's own
                 // tunnel config, the check the single paths run.
                 // Fix item 4: with the port this node's inbound really listens on.
+                // fix 2, item 5: each node's config is built once and that same
+                // text is what the core is asked about
                 tunnelCheck = { node, port ->
-                    ShardConfigs.echHelperProblem(
-                        context, node, { cancelled(token) }, "127.0.0.1", port, "warning",
+                    val config = ShardManager.checkAndBuild(
+                        context, node, "127.0.0.1", port, "warning", cancel = { cancelled(token) },
                     )
+                    if (config == null) ShardManager.lastError else null
                 },
             )
             if (cancelled(token)) return null

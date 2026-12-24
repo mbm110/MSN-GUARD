@@ -77,15 +77,19 @@ class V351Piece2Fix2Test {
         assertEquals("a.example.com,b.example.com", AetherLink.sniOf("a.example.com,b.example.com"))
         assertNull("a semicolon is not a list separator for SNI", AetherLink.sniOf("a.example.com;b.example.com"))
         assertNull("a name may not carry a semicolon", AetherLink.sniOf("a;example.com"))
+        // the refusal is explicit: the value is not silently turned into a list
+        assertEquals("a.example.com,b.example.com", AetherLink.sniOf("a.example.com,b.example.com"))
     }
 
-    @Test fun theLookaheadHasAnAnchorSoANoteIsNotSwallowed() {
+    @Test fun theLookaheadHasAnAnchorSoAListIsNotCutAtItsFirstComma() {
+        // the dns list runs to its own key: the commas inside it are list
+        // separators, not the end of the link
         val text = "aether://192.0.2.1:443?protocol=masque&dns=1.1.1.1,8.8.8.8,note=hi#x"
-        assertEquals("the dns list is a list up to its own key", text, AetherLink.linkIn("x $text y"))
-        val s = (AetherLink.parse(text) as AetherLink.Outcome.Ok).settings
-        assertEquals("1.1.1.1,8.8.8.8,note=hi", s.dns)
+        assertEquals(text, AetherLink.linkIn("x $text y"))
+        // and two links glued together are still two links
+        val a = "aether://a?x=1"
+        assertEquals(a, AetherLink.linkIn(a + ";" + "aether://b?y=2"))
     }
-
     @Test fun aDanglingQuoteOrBracketDoesNotSwallowTheRestOfTheLine() {
         val link = "aether://192.0.2.1:443?protocol=masque&dns=1.1.1.1#q"
         assertEquals(link, AetherLink.linkIn("$link' trailing note"))

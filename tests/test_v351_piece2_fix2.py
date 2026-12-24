@@ -35,21 +35,28 @@ class Item1DnsSwapGuard(unittest.TestCase):
     def test_the_receiver_does_not_retire_the_generation(self):
         branch = block(self.main, "if (masterDnsSwitchPending) {", 1400)
         self.assertNotIn("masterDnsSwitchSeq++", branch)
-        self.assertIn("masterDnsSwitchSeq == seq", branch)
+        self.assertIn("dnsSwitchGuard.fire(seq)", branch)
 
     def test_the_stop_the_swap_asks_for_does_not_retire_it(self):
         # the swap arms its waiter, then asks for the stop of the other transport.
         # That stop must not retire the waiter it just armed, or the second half
         # of the swap can never fire (the 3.5.51 piece-two regression).
-        fn = block(self.main, "private fun stopForMasterDnsDial()", 400)
+        fn = block(self.main, "private fun stopForMasterDnsDial()", 900)
         self.assertNotIn("disconnectTunnelFromUi()", fn,
                          "the swap's own stop must be a different call from the user's stop")
+        self.assertNotIn("dnsSwitchGuard.retire()", fn)
+        # its DISCONNECTED is told apart by the swap's own generation
+        self.assertIn("dnsSwapStopInFlight = dnsSwitchGuard.armedGeneration()", fn)
 
     def test_the_user_stop_and_the_main_dial_retire_it(self):
         stop = block(self.main, "private fun disconnectTunnelFromUi()", 900)
         self.assertIn("dnsSwitchGuard.retire()", stop)
         dial = block(self.main, "private fun onMainDialTapped()", 600)
         self.assertIn("dnsSwitchGuard.retire()", dial)
+        # only the DISCONNECTED the swap itself asked for fires the second half
+        receive = block(self.main, "if (masterDnsSwitchPending) {", 1200)
+        self.assertIn("dnsSwapStopInFlight == dnsSwitchGuard.armedGeneration()", receive)
+        self.assertIn("dnsSwitchGuard.retire()", receive)
 
     def test_a_tile_tap_never_starts_the_dns_transport(self):
         start = self.tile[self.tile.index("// Connect."):]
@@ -142,8 +149,8 @@ class Item4Runner(unittest.TestCase):
         self.assertIn("fun theConnectBuildsOneConfigAndChecksThatSameOne", src)
         self.assertIn("fun aRefusedHelperIsRefusedWithTheCoreWordsBeforeAnyLaunch", src)
         methods = self.runner.expected_test_methods()
-        self.assertIn("V351Fix2RealPathTest.theConnectBuildsOneConfigAndChecksThatSameOne", methods)
-        self.assertIn("V351Fix2RealPathTest.aRefusedHelperIsRefusedWithTheCoreWordsBeforeAnyLaunch", methods)
+        self.assertIn("com.msnguard.vpn.V351Fix2RealPathTest.theConnectBuildsOneConfigAndChecksThatSameOne", methods)
+        self.assertIn("com.msnguard.vpn.V351Fix2RealPathTest.aRefusedHelperIsRefusedWithTheCoreWordsBeforeAnyLaunch", methods)
 
     def test_a_fresh_xml_with_zero_tests_is_not_green(self):
         # every class reports, one of them with zero tests (a crashed class)
@@ -186,15 +193,22 @@ class Item5CheckContext(unittest.TestCase):
         self.tester = read("ShardRealDelayTester.kt")
 
     def test_queue_pinned_and_warp_hand_the_same_flags_to_check_and_config(self):
+        # one build on every path: the config the core checked IS the config launched
         one = block(self.manager, "private fun connectOne(", 4000)
-        self.assertEqual(one.count("useCustomIp"), 2)
+        self.assertIn("checkAndBuild(context, node, listenHost, port, logLevel, browserDnsTcp = true)", one)
+        pinned = block(self.manager, "fun startPinned(", 3000)
+        self.assertIn("useCustomIp = false", pinned)
         for name, text in (("warp", self.warp), ("tester", self.tester)):
-            self.assertIn("echHelperProblem(", text)
+            self.assertIn("checkAndBuild(", text)
+        # no path runs a second, helper-only check beside the whole-config check
+        self.assertEqual(0, self.manager.count("ShardConfigs.echHelperProblem("))
+        self.assertEqual(0, self.warp.count("ShardConfigs.echHelperProblem("))
 
     def test_smart_split_writes_its_reason_to_last_error_and_refuses_an_unfinished_check(self):
         split = block(self.manager, "private fun startSmartSplit(", 6000)
         self.assertIn("lastError = ", split)
         self.assertNotIn('startsWith("not checked:")', split)
+        self.assertIn("checkAndBuild(", split)
 
 
 class Item6ObfsNote(unittest.TestCase):
@@ -204,19 +218,24 @@ class Item6ObfsNote(unittest.TestCase):
         self.builder = read("shard", "ShardOutboundBuilder.kt")
         self.v2 = read("V2Configs.kt")
 
-    def test_the_builder_writes_no_salamander_claim_and_no_removed_mask_note(self):
+    def test_the_builder_says_honestly_what_became_of_the_mask(self):
         notes = block(self.builder, "fun notes(", 6000)
         self.assertNotIn("wrote salamander", notes)
-        self.assertNotIn("removed by the user", notes)
+        # a password with no mask named: the salamander mask IS built, said honestly
+        self.assertIn("the salamander mask is built from the password", notes)
+        # the explicit negation with a password: no mask, and the password's fate is said
+        self.assertIn("obfs=none: no mask is built; obfs-password stays in the link and is not sent", notes)
 
-    def test_obfs_password_is_written_only_beside_a_mask_like_the_reference(self):
+    def test_an_explicit_none_keeps_its_password_in_the_link(self):
         to_link = block(self.v2, "fun toLink(", 9000)
-        # reference Hysteria2Fmt.kt:72-74: obfs-password is written only when a mask is written
-        self.assertRegex(to_link, r'if \(!p\.obfs\.isNullOrBlank\(\)[^\n]*\n[^\n]*add\("obfs-password"')
+        self.assertIn('if (p.obfs.equals("none", ignoreCase = true)) {', to_link)
+        self.assertIn('add("obfs", "none")', to_link)
+        self.assertIn('add("obfs-password", p.obfsPassword)', to_link)
 
     def test_a_profile_without_a_mask_gets_no_note(self):
-        fn = block(self.v2, "private fun notesAfterObfsPick(", 600)
-        self.assertNotIn("NOTE_OBFS_NONE", fn)
+        # the note is written only for a mask the card carried and the user negated
+        editor = block(self.v2, "val obfsNonePicked = ", 400)
+        self.assertIn("!draft.obfs.isNullOrBlank()", editor)
 
 
 if __name__ == "__main__":

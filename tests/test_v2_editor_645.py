@@ -238,12 +238,14 @@ class ObfsAndRebuild(unittest.TestCase):
         has(self, MAIN, 'V2Configs.onObfsPicked(picks, picked)')
         self.assertNotIn('picks["obfs"] = if (picked == "none") "" else picked', MAIN)
         # fromEditor still stores no obfs for "none".
-        has(self, V2, 'obfs = if (isHy2) obfsPick else draft.obfs,')
+        has(self, V2, 'obfs = if (isHy2) (obfsPick ?: if (obfsNonePicked) "none" else null) else draft.obfs,')
         # 3.5.51 item 7: none drops the mask password that was carried with a
         # mask; a lone obfs-password (no mask carried) stays untouched.
-        has(self, V2, 'obfsPassword = obfsPasswordAfterPick(isHy2, obfsPick, draft) { nb(it) },')
-        has(self, V2, 'obfsPick == "none" -> null')
-        has(self, V2, 'obfsPick == null && !draft.obfs.isNullOrBlank() -> null')
+        has(self, V2, 'obfsPassword = obfsPasswordAfterPick(isHy2, obfsNonePicked, draft) { nb(it) },')
+        # the user's decision (3.5.51 piece two, fix 2): the password is kept in
+        # every case — beside an explicit none it stays in the link, not sent.
+        has(self, V2, 'field("obfsPassword") ?: if (obfsNonePicked) draft.obfsPassword else null')
+        has(self, V2, 'val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true) && !draft.obfs.isNullOrBlank()')
 
     def test_only_a_structural_pick_rebuilds(self):
         pick = block(MAIN, "fun pick(", "fun switch(")

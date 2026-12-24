@@ -32,8 +32,17 @@ object V2Session {
         return selected?.trim()?.takeIf { it.isNotEmpty() }
     }
 
-    /** 3.5.51 piece two, fix 2 (item 3): the pin after a refused start. */
-    fun pinAfterRefusal(pinned: String?, why: String): String? = null
+    /**
+     * 3.5.51 piece two, fix 2 (item 3): the pin after a refused start.
+     *
+     * A refusal ends this start with no retry of its own; it is not the end of
+     * the session the user started, so the pin of the start link is kept: the
+     * notification's Reconnect starts the stored config again, reads this same
+     * pin and meets the same refusal until the card is edited or another card is
+     * connected (which re-pins). Nothing here clears the pin — a refused start
+     * is not a running session, and it is not a user's stop either.
+     */
+    fun pinAfterRefusal(pinned: String?, why: String): String? = pinned
 
     /** The session key a fresh start pins. The id first, its link after a colon. */
     fun key(id: String, link: String): String = id + ":" + link

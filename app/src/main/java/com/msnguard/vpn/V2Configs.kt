@@ -147,14 +147,13 @@ object V2Configs {
      *  a lone obfs-password untouched (3.5.46 item 8 contract). */
     private fun obfsPasswordAfterPick(
         isHy2: Boolean,
-        obfsPick: String?,
+        obfsNonePicked: Boolean,
         draft: ShardProfile,
         field: (String) -> String?,
-    ): String? = if (!isHy2) draft.obfsPassword else when {
-        obfsPick == "none" -> null
-        obfsPick == null && !draft.obfs.isNullOrBlank() -> null
-        else -> field("obfsPassword")
-    }
+    ): String? =
+        // the password is kept in every case (kept in the link, not sent beside
+        // "none"), so the link says what became of it
+        if (!isHy2) draft.obfsPassword else (field("obfsPassword") ?: if (obfsNonePicked) draft.obfsPassword else null)
 
     /** 3.5.49 item 21: duplicate keys and keys without a value in a link's query. */
     private fun queryIssues(line: String): List<String> {
@@ -828,8 +827,21 @@ object V2Configs {
         add("spx", p.spiderX)
         add("pqv", p.mldsa65Verify)
         add("flow", p.flow)
-        add("obfs", p.obfs)
-        add("obfs-password", p.obfsPassword)
+        // Reference PattNG Hysteria2Fmt.kt:72-74:
+        //   if (config.obfsPassword.isNotNullEmpty() && !config.obfs.equals("none", ignoreCase = true)) {
+        //       dicQuery["obfs"] = if (isGecko) "gecko" else "salamander"
+        //       dicQuery["obfs-password"] = config.obfsPassword.orEmpty() }
+        // The reference (Hysteria2Fmt.kt:37) turns an explicit "none" into an
+        // empty mask and writes neither it nor the password back. Here the
+        // negation is a decision the user made on purpose: it is kept in the
+        // link with its password, so the next connect says what became of them.
+        if (p.obfs.equals("none", ignoreCase = true)) {
+            add("obfs", "none")
+            add("obfs-password", p.obfsPassword)
+        } else if (!p.obfsPassword.isNullOrEmpty()) {
+            add("obfs", if (p.obfs.equals("gecko", ignoreCase = true)) "gecko" else "salamander")
+            add("obfs-password", p.obfsPassword)
+        }
         add("minPacketSize", p.minPacketSize)
         add("maxPacketSize", p.maxPacketSize)
         add("mport", p.portHopping)
@@ -1308,7 +1320,10 @@ object V2Configs {
         // of its own — the profile's notes name it at the save, so the next
         // connect never reads the removed mask as an unknown one. It is read
         // from the raw pick, before the mask pick drops it.
-        val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true)
+        // The explicit negation of a mask the draft carried: the profile keeps
+        // "none" and the password, so the link and the next connect say what
+        // became of them. A draft that never had a mask stays empty here.
+        val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true) && !draft.obfs.isNullOrBlank()
         val server = t("server")
         // 3.5.45: a field this type's editor has no control for is not this
         // save's to clear. The link is the store, so every value the imported
@@ -1399,7 +1414,7 @@ object V2Configs {
             mtu = if (isWg) nb("mtu") else draft.mtu,
             // 3.5.43: "none" is a pick, not a mask: the field shows it after a
             // pick and the profile stores no obfs for it.
-            obfs = if (isHy2) obfsPick else draft.obfs,
+            obfs = if (isHy2) (obfsPick ?: if (obfsNonePicked) "none" else null) else draft.obfs,
             // 3.5.51 item 7: choosing none drops the mask that was carried —
             // and its password with it. A profile that carried no mask keeps a
             // lone obfs-password untouched (3.5.46 item 8 contract).
@@ -1407,7 +1422,7 @@ object V2Configs {
             // (parseNotes), so it is named at the next connect and never read
             // as an unknown mask.
             parseNotes = notesAfterObfsPick(obfsNonePicked, draft),
-            obfsPassword = obfsPasswordAfterPick(isHy2, obfsPick, draft) { nb(it) },
+            obfsPassword = obfsPasswordAfterPick(isHy2, obfsNonePicked, draft) { nb(it) },
             minPacketSize = if (isHy2) nb("minPacketSize") else draft.minPacketSize,
             maxPacketSize = if (isHy2) nb("maxPacketSize") else draft.maxPacketSize,
             portHopping = if (isHy2) nb("portHopping") else draft.portHopping,

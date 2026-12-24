@@ -624,22 +624,28 @@ class MainActivity : Activity() {
                     // Second half of a transport swap started on the DNS bar.
                     // The service tears the old transport down before it
                     // broadcasts, so the ordinary connect path is clear here.
+                    // 3.5.51 piece-two fix 2, item 1: the swap's own stop arrives
+                    // here. The waiter it armed must survive it, or the second
+                    // half of the swap never runs (the piece-two regression).
                     if (masterDnsSwitchPending) {
-                        masterDnsSwitchPending = false
-                        masterDnsSwitchSeq++
-                        // 3.5.51 piece-two fix item 5: the generation is captured
-                        // here and the two facts are re-checked INSIDE the post,
-                        // against the state at fire time. A rail change, the main
-                        // dial or a manual stop advances masterDnsSwitchSeq, so
-                        // the queued start of an older swap never dials the
-                        // protocol the user has since left, and never stops the
-                        // session that replaced it.
-                        val seq = masterDnsSwitchSeq
-                        // This fires on whatever DISCONNECTED arrives next, which
-                        // may be much later than the swap and after the user has
-                        // changed things.
+                        // 3.5.51 piece-two fix 2, item 1: only the DISCONNECTED
+                        // the swap's own stop caused fires the second half; one that
+                        // came from the tile, the notification's stop or the user
+                        // retires the swap instead.
+                        val ownStop = dnsSwapStopInFlight == dnsSwitchGuard.armedGeneration()
+                        dnsSwapStopInFlight = -1L
+                        if (!ownStop) {
+                            masterDnsSwitchPending = false
+                            dnsSwitchGuard.retire()
+                        }
+                        // each armed swap has its own generation; the two facts
+                        // are re-checked INSIDE the post, against the state at
+                        // fire time. A retired swap (user stop, rail change, main
+                        // dial) never fires.
+                        val seq = dnsSwitchGuard.armedGeneration()
                         window.decorView.post {
-                            if (isFinishing || isDestroyed || masterDnsSwitchSeq != seq) return@post
+                            if (isFinishing || isDestroyed || !dnsSwitchGuard.fire(seq)) return@post
+                            masterDnsSwitchPending = false
                             val stillSelected = !(preferences()
                                 .getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: "").isBlank()
                             val stillDns = selectedProtocol == Protocol.MASTERDNS
@@ -1204,7 +1210,7 @@ class MainActivity : Activity() {
             settingsLinkSwitchId = null
             settingsLinkSwitchGeneration++
             masterDnsSwitchPending = false
-            masterDnsSwitchSeq++
+            dnsSwitchGuard.retire()
             renderMasterDnsBar()
             showDisconnected(Strings.t("VPN permission required"))
         }
@@ -3367,7 +3373,11 @@ class MainActivity : Activity() {
     @Volatile private var masterDnsSwitchPending: Boolean = false
 
     /** Generation of the pending swap; a stale timeout must not clear a newer one. */
-    @Volatile private var masterDnsSwitchSeq: Int = 0
+    /** 3.5.51 piece-two fix 2, item 1: the queued DNS swap's generation guard. */
+    private val dnsSwitchGuard = DnsSwitchGuard()
+
+    /** The swap whose own stop is on its way; -1 when none. */
+    @Volatile private var dnsSwapStopInFlight: Long = -1L
 
     /** Marker for the one-time "nothing is selected" migration of the DNS page. */
     private val MASTERDNS_SELECTION_V2 = "masterdns_selection_v2"
@@ -3420,22 +3430,23 @@ class MainActivity : Activity() {
             // DNS is up, or still coming up under the DNS protocol: stop it.
             dnsRunning || (dnsSelected && busy) -> {
                 masterDnsSwitchPending = false
-                masterDnsSwitchSeq++
+                dnsSwitchGuard.retire()
                 stopForMasterDnsDial()
             }
             // Another transport is up or on its way: stop it, then come back
             // here on the DISCONNECTED broadcast to connect DNS.
             busy -> {
                 masterDnsSwitchPending = true
-                val seq = ++masterDnsSwitchSeq
+                val seq = dnsSwitchGuard.queue()
                 // The DISCONNECTED broadcast normally lands in a second or two.
                 // If it never does (dead service, lost broadcast, recreated
                 // activity) the pending flag would hold the bar on "Connecting…"
                 // forever, so it expires on its own. The generation check keeps a
                 // stale expiry from clearing a swap the user started since.
                 window.decorView.postDelayed({
-                    if (masterDnsSwitchSeq == seq && masterDnsSwitchPending) {
+                    if (dnsSwitchGuard.stillArmed(seq) && masterDnsSwitchPending) {
                         masterDnsSwitchPending = false
+                        dnsSwitchGuard.retire()
                         renderMasterDnsBar()
                     }
                 }, 10_000)
@@ -3445,7 +3456,7 @@ class MainActivity : Activity() {
             // whatever the rail says, and picking a DNS card set MASTERDNS.
             else -> {
                 masterDnsSwitchPending = false
-                masterDnsSwitchSeq++
+                dnsSwitchGuard.retire()
                 // 3.5.51 item 12: the DNS tile never starts a V2 or settings
                 // session left pending by another dial.
                 pendingV2Session = null
@@ -3455,8 +3466,6 @@ class MainActivity : Activity() {
             }
         }
     }
-
-    private fun stopForMasterDnsDial() = disconnectTunnelFromUi()
 
     /**
      * 3.4.48: the label of the DNS engine the active config runs.
@@ -17245,7 +17254,7 @@ class MainActivity : Activity() {
         // 3.5.51 piece-two fix item 5: a rail change ends a queued DNS swap —
         // its start must not dial the protocol the user just left.
         masterDnsSwitchPending = false
-        masterDnsSwitchSeq++
+        dnsSwitchGuard.retire()
         // Picking another method while a Shard delay test is running stops that
         // test here and leaves the new method's connect alone.
         if (protocol != Protocol.SHARD) ShardManager.cancelTest("method switched")
@@ -17301,11 +17310,30 @@ class MainActivity : Activity() {
         // wait must not dial the card the user just stopped.
         // 3.5.51 piece-two fix item 5: it ends a queued DNS swap the same way.
         masterDnsSwitchPending = false
-        masterDnsSwitchSeq++
+        dnsSwitchGuard.retire()
         v2ConfigSwitchId = null
         v2ConfigSwitchGeneration++
         pendingV2Session = null
         pendingV2Origin = false
+        startService(Intent(this, MsnGuardVpnService::class.java).setAction(MsnGuardVpnService.ACTION_DISCONNECT))
+        showDisconnected(Strings.t("Disconnecting"))
+    }
+
+    /**
+     * 3.5.51 piece-two fix 2, item 1: the stop the DNS bar's own swap asks for.
+     * It is not the user's stop — it must not retire the waiter the swap just
+     * armed, or the second half of the swap (connecting the DNS config on the
+     * DISCONNECTED this stop produces) never runs.
+     */
+    private fun stopForMasterDnsDial() {
+        v2ConfigSwitchId = null
+        v2ConfigSwitchGeneration++
+        pendingV2Session = null
+        pendingV2Origin = false
+        // The swap's own stop is remembered, so the DISCONNECTED it causes is
+        // told apart from a stop that came from the tile, the notification or
+        // the user — any of those retires the swap instead.
+        dnsSwapStopInFlight = dnsSwitchGuard.armedGeneration()
         startService(Intent(this, MsnGuardVpnService::class.java).setAction(MsnGuardVpnService.ACTION_DISCONNECT))
         showDisconnected(Strings.t("Disconnecting"))
     }
@@ -17327,7 +17355,7 @@ class MainActivity : Activity() {
         // 3.5.51 piece-two fix item 5: the main dial is a newer user decision;
         // a queued DNS swap must not fire after it.
         masterDnsSwitchPending = false
-        masterDnsSwitchSeq++
+        dnsSwitchGuard.retire()
         if (settingsLinkSwitchId != null) {
             settingsLinkSwitchId = null
             settingsLinkSwitchGeneration++

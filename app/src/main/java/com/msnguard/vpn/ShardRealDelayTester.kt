@@ -146,10 +146,13 @@ object ShardRealDelayTester {
             // 3.5.51 piece-two item 5: the helper is judged inside the node's own
             // tunnel config, the check the single paths run.
             // Fix item 4: with the port this node's inbound really listens on.
+            // fix 2, item 5: each node's config is built once, the core is asked
+            // about that same text (the whole configuration, every tag it carries)
             tunnelCheck = { node, port ->
-                ShardConfigs.echHelperProblem(
-                    context, node, { cancelFlag() }, "127.0.0.1", port, "warning",
+                val config = ShardManager.checkAndBuild(
+                    context, node, "127.0.0.1", port, "warning", cancel = { cancelFlag() },
                 )
+                if (config == null) ShardManager.lastError else null
             },
         )
         val runners = ArrayList<Triple<Int, ShardNode, Int>>(items.size)

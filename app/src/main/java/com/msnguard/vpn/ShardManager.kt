@@ -41,8 +41,18 @@ import java.util.concurrent.atomic.AtomicBoolean
 object ShardManager {
 
     /**
-     * 3.5.51 piece two, fix 2 (item 5): the config a connect checks and the
-     * config it launches. (checked, launched)
+     * 3.5.51 piece two, fix 2 (item 5): the config a connect checks is the
+     * config it launches.
+     *
+     * The config is built ONCE from the connect's own arguments (listen host,
+     * port, log level and dial flags), the core is asked about that same text,
+     * and that same text is what the connect launches.
+     *
+     * Reference PattNG EchOutbound.kt:72-111: the ECH outbound is judged inside
+     * the whole final configuration, against every tag it carries.
+     *
+     * @return the config text, or null with [lastError] set when the core
+     * refused it (a check that could not finish refuses the same way).
      */
     fun checkAndBuild(
         context: Context,
@@ -50,7 +60,36 @@ object ShardManager {
         listenHost: String,
         port: Int,
         logLevel: String,
-    ): Pair<String, String>? = null
+        smartSplit: ShardConfigs.SmartSplit.FragmentProfile? = null,
+        dialViaPort: Int? = null,
+        reverseChain: Boolean = false,
+        reverseUdp: Boolean = false,
+        browserDnsTcp: Boolean = false,
+        useCustomIp: Boolean = true,
+        cancel: () -> Boolean = { stopRequestedDuringStart },
+    ): String? {
+        val config = try {
+            ShardConfigs.tunnelConfig(
+                context, node, listenHost, port, logLevel, smartSplit = smartSplit,
+                dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp,
+                browserDnsTcp = browserDnsTcp, useCustomIp = useCustomIp,
+            )
+        } catch (e: Exception) {
+            lastError = e.message ?: e.javaClass.simpleName
+            return null
+        }
+        val why = try {
+            ShardCoreCheck.configProblem(context, config, cancel)
+        } catch (e: Exception) {
+            "not checked: " + (e.message ?: e.javaClass.simpleName)
+        }
+        if (why != null) {
+            // the core's own words, verbatim: the same reason on every path
+            lastError = why
+            return null
+        }
+        return config
+    }
 
 
     private const val TAG = "ShardManager"
@@ -603,28 +642,15 @@ object ShardManager {
         val listenHost = if (CoreConfig.lanSharingEnabled(context)) "0.0.0.0" else "127.0.0.1"
         val logLevel = if (verboseLog) "info" else "warning"
         // 3.5.48: the pinned path (imported V2 configs included) gets the same
-        // core check the delay-test batch runs. A helper the core refuses is
-        // refused here with the core's own reason, instead of surfacing as a
-        // listener that never came up.
-        // 3.5.51 piece-two fix item 4: the same config the connect loads below,
-        // and the helper answer already carries its own "echOutbound:" prefix.
-        val echWhy = ShardConfigs.echHelperProblem(
-            context, node, { stopRequestedDuringStart }, listenHost, port, logLevel,
-            browserDnsTcp = true, useCustomIp = false,
-        )
-        if (echWhy != null) {
-            lastError = echWhy
-            ConnectionLog.record("$TAG ${LogRedactor.nodeTag(node.key)} $echWhy")
-            return false
-        }
-        val config = try {
-            ShardConfigs.tunnelConfig(
-                context, node, listenHost, port, logLevel, browserDnsTcp = true, useCustomIp = false,
-            )
-        } catch (e: Exception) {
-            val why = e.message ?: e.javaClass.simpleName
-            lastError = why
-            ConnectionLog.record("$TAG ${LogRedactor.nodeTag(node.key)} config refused: $why")
+        // core check the other paths run. A helper the core refuses is refused
+        // here with the core's own reason, instead of surfacing as a listener
+        // that never came up.
+        // fix 2, item 5: one build — the config the core checked is the config
+        // launched; a pinned config's address is the user's (no custom IP)
+        val config = checkAndBuild(
+            context, node, listenHost, port, logLevel, browserDnsTcp = true, useCustomIp = false,
+        ) ?: run {
+            ConnectionLog.record("$TAG ${LogRedactor.nodeTag(node.key)} config refused: $lastError")
             return false
         }
         val configFile = ShardConfigs.writeConfig(context, "pinned.json", config)
@@ -753,20 +779,10 @@ object ShardManager {
         // instead of failing later inside the launched tunnel.
         // 3.5.51 piece-two fix item 4: the same config the connect loads below,
         // and the helper answer already carries its own "echOutbound:" prefix.
-        val echWhy = try {
-            ShardConfigs.echHelperProblem(
-                context, node, { stopRequestedDuringStart }, listenHost, port, logLevel,
-                browserDnsTcp = true,
-            )
-        } catch (e: Exception) {
-            "echOutbound: not checked: " + (e.message ?: e.javaClass.simpleName)
-        }
-        if (echWhy != null) {
-            lastError = echWhy
-            return false
-        }
-
-        val config = ShardConfigs.tunnelConfig(context, node, listenHost, port, logLevel, browserDnsTcp = true)
+        // fix 2, item 5: one build — the config the core checked (the whole
+        // final configuration) is the config launched
+        val config = checkAndBuild(context, node, listenHost, port, logLevel, browserDnsTcp = true)
+            ?: return false
         val configFile = ShardConfigs.writeConfig(context, "tunnel.json", config)
         if (stopRequestedDuringStart) {
             lastError = "connect cancelled"
@@ -841,23 +857,17 @@ object ShardManager {
                 return false
             }
             ConnectionLog.record("$TAG Smart Split: tuning, ${profile.attempt}")
-            val splitConfig = ShardConfigs.tunnelConfig(
-                context, winner, listenHost, port, logLevel, smartSplit = profile, browserDnsTcp = true,
-            )
-            // 3.5.51 piece-two fix item 4: the Smart Split path asks the core about
-            // the same config it is about to load — this candidate's own config,
-            // not the node-only one checked before the loop. A refused candidate
-            // hands the baton to the next one with the core's own words. An
-            // unfinished check (no core binary, timeout, cancel) only goes to
-            // the log: it is not a refusal and must not drop a candidate.
-            val splitWhy = try {
-                ShardCoreCheck.configProblem(context, splitConfig) { stopRequestedDuringStart }
-            } catch (e: Exception) {
-                "not checked: " + (e.message ?: e.javaClass.simpleName)
-            }
-            if (splitWhy != null) {
-                ConnectionLog.record("$TAG Smart Split: ${profile.attempt}: $splitWhy")
-                if (!splitWhy.startsWith("not checked:")) continue
+            // fix 2, item 5: the candidate's own config, built once; the core is
+            // asked about that same text. A refusal — definite, or a check that
+            // could not finish — drops the candidate, with the reason in
+            // lastError as well as in the log.
+            val splitConfig = checkAndBuild(
+                context, winner, listenHost, port, logLevel,
+                smartSplit = profile, browserDnsTcp = true, useCustomIp = false,
+            ) ?: run {
+                lastError = "Smart Split ${profile.attempt}: $lastError"
+                ConnectionLog.record("$TAG Smart Split: ${profile.attempt}: $lastError")
+                continue
             }
             val splitFile = ShardConfigs.writeConfig(context, "tunnel.json", splitConfig)
             if (!launch(context, splitFile, TAG)) continue

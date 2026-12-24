@@ -236,24 +236,21 @@ object WarpExitManager {
         // 3.5.51 piece-two fix item 4: the same config the connect loads below
         // (dial-via, reverse chain and UDP included); the helper answer already
         // carries its own "echOutbound:" prefix.
-        val echWhy = ShardConfigs.echHelperProblem(
-            context, node, { cancelled() }, listenHost, port, logLevel,
+        // fix 2, item 5: one build — the config the core checked is the config
+        // launched, with the connect's own dial flags (dial-via, reverse chain
+        // and UDP included)
+        val config = ShardManager.checkAndBuild(
+            context, node, listenHost, port, logLevel,
             dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp,
+            cancel = { cancelled() },
         )
         if (cancelled()) {
             lastError = "connect cancelled"
-            ConnectionLog.record("$TAG connect cancelled during the helper check")
+            ConnectionLog.record("$TAG connect cancelled during the config check")
             return false
         }
-        if (echWhy != null) {
-            lastError = echWhy
-            ConnectionLog.record("$TAG $echWhy")
-            return false
-        }
-        val config = try {
-            ShardConfigs.tunnelConfig(context, node, listenHost, port, logLevel, dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp)
-        } catch (e: Exception) {
-            lastError = e.message ?: e.javaClass.simpleName
+        if (config == null) {
+            lastError = ShardManager.lastError
             ConnectionLog.record("$TAG config refused: $lastError")
             return false
         }

@@ -31,7 +31,8 @@ class V351Fix2RealPathTest {
         assertNotNull("the link is refused by the builder", why)
         // the decision the service makes after that refusal — the real function
         val after = V2Session.pinAfterRefusal(pin, why!!)
-        assertEquals("a refusal keeps the pin of the start link", pin, after)
+        assertNotNull("a refusal keeps the pin of the start link", after)
+        assertEquals("a refusal keeps the pin of the start link", pin, after!!)
         // so the notification's Reconnect, which starts the stored config again,
         // reads the same pinned link and meets the same refusal (no silent retry)
         assertEquals(link, V2Session.reconnectLink(after, null))
@@ -53,9 +54,10 @@ class V351Fix2RealPathTest {
         val start = body.substring(startAt, body.indexOf("private fun ", startAt + 10))
         assertTrue("the start path must use the one refusal decision",
             start.contains("V2Session.pinAfterRefusal("))
-        // a refused start must not schedule a retry of its own
-        val catchAt = start.lastIndexOf("catch (e: Exception)")
-        val fail = start.substring(catchAt).lineSequence().first { it.contains("allowAutoReconnect") }
+        // a refused start must not schedule a retry of its own: the catch that
+        // ends it fails with auto-reconnect off
+        val catchAt = start.indexOf("} catch (e: Exception) {")
+        val fail = start.substring(catchAt).lineSequence().first { it.contains("failAndStop(") }
         assertTrue("the refusal must not schedule a retry: $fail", fail.contains("allowAutoReconnect = false"))
     }
 
@@ -87,27 +89,60 @@ class V351Fix2RealPathTest {
         ).first.single()
     }
 
-    @Test fun theConnectBuildsOneConfigAndChecksThatSameOne() {
-        // the real connect: build once, ask the core about that text, keep the text
-        val verdict = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning")
-        assertNotNull("the connect's own build must be used", verdict)
-        val (checked, launched) = verdict!!
-        assertEquals("the checked config must be the launched config, byte for byte", checked, launched)
+    /** The stand-in core, as ShardCoreCheckTest builds it. */
+    private fun standInCore(dir: File, body: String): File {
+        dir.mkdirs()
+        File(dir, "geosite.dat").writeText("geosite")
+        File(dir, "geoip.dat").writeText("geoip")
+        val bin = File(dir, "core-stand-in.sh")
+        bin.writeText("#!/bin/sh\n" + body + "\n")
+        bin.setExecutable(true)
+        ShardCoreCheck.testPaths = ShardCoreCheck.Paths(bin, dir, dir.absolutePath, dir.absolutePath)
+        return bin
     }
 
-    @Test fun aRefusedHelperIsRefusedWithTheCoreWordsBeforeAnyLaunch() {
-        val n = node()
+    @org.junit.After fun tearDown() {
+        ShardCoreCheck.testPaths = null
+        ShardCoreCheck.clearCache()
+        ShardManager.lastError = ""
+    }
+
+    @Test fun theConnectBuildsOneConfigAndTheCoreJudgesThatSameOne() {
+        // the core accepts the config the connect built: that same text is launched
+        val dir = org.junit.rules.TemporaryFolder().apply { create() }.newFolder("accept")
+        standInCore(dir, """echo "Configuration OK."
+            exit 0""")
+        val launched = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning")
+        assertNotNull("an accepted config is launched: ${ShardManager.lastError}", launched)
+        // the launched text is the config the connect's own arguments build
+        assertEquals(
+            ShardConfigs.tunnelConfig(context, node(), "127.0.0.1", 21080, "warning"),
+            launched,
+        )
+        assertTrue("the helper rides inside the tunnel's own outbound", launched!!.contains("\"tag\":\"ech-h1\""))
+    }
+
+    @Test fun aRefusedConfigIsRefusedWithTheCoreWordsAndNeverLaunched() {
         // a stand-in core that refuses every config with its own words
-        val dir = files
-        val bin = File(dir, "core-refuse.sh").apply { writeText("#!/bin/sh\necho 'Failed to load config: bad helper' >&2\nexit 1\n"); setExecutable(true) }
-        ShardCoreCheck.testPaths = ShardCoreCheck.Paths(bin, dir, dir.absolutePath, dir.absolutePath)
-        try {
-            val why = ShardConfigs.echHelperProblem(context, n) { false }
-            assertNotNull("a refused helper must be refused in words", why)
-            assertTrue("the core's own words: $why", why!!.contains("bad helper"))
-        } finally {
-            ShardCoreCheck.testPaths = null
-            ShardCoreCheck.clearCache()
-        }
+        val dir = org.junit.rules.TemporaryFolder().apply { create() }.newFolder("refuse")
+        standInCore(dir, """echo "Failed to start: failed to load config files: [\$4]: failed to decode config: bad helper"
+            exit 23""")
+        val launched = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning")
+        assertNull("a config the core refuses is never launched", launched)
+        // the core's own words, with no second prefix on top
+        assertEquals("the core refuses it: failed to decode config: bad helper", ShardManager.lastError)
+    }
+
+    @Test fun anUnfinishedCheckRefusesTooAndSaysWhy() {
+        // no core binary: the check cannot finish, and that is a refusal with a reason
+        val dir = org.junit.rules.TemporaryFolder().apply { create() }.newFolder("no-core")
+        dir.mkdirs()
+        File(dir, "geosite.dat").writeText("geosite")
+        File(dir, "geoip.dat").writeText("geoip")
+        ShardCoreCheck.testPaths = ShardCoreCheck.Paths(File(dir, "missing-core"), dir, dir.absolutePath, dir.absolutePath)
+        val launched = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning")
+        assertNull("an unchecked config is never launched", launched)
+        assertTrue("the reason is in lastError: ${ShardManager.lastError}",
+            ShardManager.lastError?.startsWith("not checked:") == true)
     }
 }

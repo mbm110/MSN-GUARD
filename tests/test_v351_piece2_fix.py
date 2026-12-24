@@ -55,9 +55,16 @@ class ExpectedTestList(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             started = time.time() - 1
             expected = r.expected_jvm_tests(ROOT)
+            methods = r.expected_test_methods()
+            by_class = {}
+            for m in methods:
+                cls, method = m.rsplit(".", 1)
+                by_class.setdefault(cls, []).append(method)
             for name in expected:
+                names = by_class.get(name, [])
+                cases = "".join('<testcase classname="%s" name="%s"/>' % (name, m) for m in names)
                 pathlib.Path(d, "TEST-" + name + ".xml").write_text(
-                    '<testsuite name="%s" tests="3" failures="0" errors="0" skipped="0"/>' % name
+                    '<testsuite name="%s" tests="%d" failures="0" errors="0" skipped="0">%s</testsuite>' % (name, len(names), cases)
                 )
             incomplete = []
             self.assertEqual(0, r.report_jvm(d, started, incomplete))
@@ -102,24 +109,24 @@ class SwapGuardInsideTheQueue(unittest.TestCase):
         post = body[body.index("window.decorView.post {"):body.index("renderMasterDnsBar()")]
         self.assertIn("val stillSelected", post)
         self.assertIn("val stillDns = selectedProtocol == Protocol.MASTERDNS", post)
-        self.assertIn("masterDnsSwitchSeq != seq) return@post", post)
+        self.assertIn("!dnsSwitchGuard.fire(seq)) return@post", post)
 
     def test_rail_change_advances_the_generation(self):
         body = self.ui[self.ui.index("private fun updateConnectionMode("):]
         body = body[:body.index("\n    private fun ")]
-        self.assertIn("masterDnsSwitchSeq++", body)
+        self.assertIn("dnsSwitchGuard.retire()", body)
         self.assertIn("masterDnsSwitchPending = false", body)
 
     def test_main_dial_advances_the_generation(self):
         body = self.ui[self.ui.index("private fun onMainDialTapped("):]
         body = body[:body.index("\n    private fun ")]
-        self.assertIn("masterDnsSwitchSeq++", body)
+        self.assertIn("dnsSwitchGuard.retire()", body)
         self.assertIn("masterDnsSwitchPending = false", body)
 
     def test_manual_stop_advances_the_generation(self):
         body = self.ui[self.ui.index("private fun disconnectTunnelFromUi("):]
         body = body[:body.index("\n    private fun ")]
-        self.assertIn("masterDnsSwitchSeq++", body)
+        self.assertIn("dnsSwitchGuard.retire()", body)
         self.assertIn("masterDnsSwitchPending = false", body)
 
 

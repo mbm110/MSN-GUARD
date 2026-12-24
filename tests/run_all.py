@@ -33,10 +33,27 @@ ENV_HINTS = ("javac", "No such file or directory: 'javac'", "JAVA_HOME")
 START_MARKER = os.environ.get("SUITE_START_FILE", "/tmp/suite-start")
 
 
-def exit_code(code_failures, env_errors, jvm_failures, jvm_ran, missing=0):
+def classify(case, tb, kind="FAIL"):
+    """(code_failures, env_errors): an environment-only failure is one whose
+    LAST line names a missing tool; anything else is a code failure. Only the
+    last line is read — the traceback above it may quote any text, this
+    runner's own included (fix 2, item 4)."""
+    text = tb.strip().splitlines()[-1] if tb.strip() else ""
+    entry = f"{case} [{kind}] {text}"
+    # The tool must be what the exception itself names — a missing javac in the
+    # "No such file or directory: 'javac'" the OS raised — not a word that
+    # merely appears in a message a test printed (a test that quotes this
+    # runner's own text says JAVA_HOME too).
+    missing_tool = re.search(r"No such file or directory: '(?:javac|java)'", text)
+    if missing_tool:
+        return [], [entry]
+    return [entry], []
+
+
+def exit_code(code_failures, env_errors, jvm_failures, jvm_ran, missing=0, not_run=0):
     """1 when anything failed, when the JVM suite did not run, or when tests
     were discovered but not run (a crashed or half-executed suite), 0 otherwise."""
-    if code_failures or env_errors or jvm_failures or missing:
+    if code_failures or env_errors or jvm_failures or missing or not_run:
         return 1
     return 0 if jvm_ran else 1
 
@@ -172,10 +189,9 @@ def run_python_suite():
     for case, tb in list(result.failures) + list(result.errors):
         text = tb.strip().splitlines()[-1] if tb.strip() else ""
         kind = "ERROR" if (case, tb) in result.errors else "FAIL"
-        if any(hint in tb for hint in ENV_HINTS):
-            env_errors.append(f"{case} [{kind}] {text}")
-        else:
-            code_failures.append(f"{case} [{kind}] {text}")
+        c, e = classify(case, tb, kind)
+        code_failures += c
+        env_errors += e
     code_failures += m_code
     env_errors += m_env
     for line in code_failures:
@@ -189,7 +205,35 @@ def run_python_suite():
     return len(code_failures), len(env_errors), discovered, ran
 
 
-def report_jvm(directory, started_at, incomplete=None):
+def expected_test_methods(root=ROOT):
+    """Every JVM test method of the tree, as the runner's class list names the
+    class — `package.Class.method`, from the same scan as expected_jvm_tests
+    (a class is the declaration whose own body, up to the next declaration,
+    carries the @Test). (3.5.51 piece two, fix 2, item 4: the expected list is
+    the tests themselves, not only the classes.)"""
+    base = os.path.join(root, "app", "src", "test", "java")
+    out = []
+    for dirpath, _dirs, names in os.walk(base):
+        rel = os.path.relpath(dirpath, base)
+        package = "" if rel == "." else ".".join(rel.split(os.sep)) + "."
+        for name in names:
+            if not name.endswith(".kt"):
+                continue
+            with open(os.path.join(dirpath, name), encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            if "@Test" not in text:
+                continue
+            decls = [(m.start(), m.group(1)) for m in re.finditer(
+                r"(?m)^\s*(?:@[\w.]+(?:\([^\n]*\))?\s*)*(?:internal |private )?(?:open |abstract )?class\s+(\w+)", text)]
+            for n, (pos, cls) in enumerate(decls):
+                end = decls[n + 1][0] if n + 1 < len(decls) else len(text)
+                body = text[pos:end]
+                for m in re.finditer(r"@Test(?:\([^\n]*\))?\s*(?:\n\s*@[\w.]+(?:\([^\n]*\))?\s*)*fun\s+(\w+)\s*\(", body):
+                    out.append(f"{package}{cls}.{m.group(1)}")
+    return sorted(set(out))
+
+
+def report_jvm(directory, started_at, incomplete=None, expected=None):
     """Failure count of this run's JVM XML, or None when this run has none.
 
     None means NOT RUN: no XML, or every XML is older than [started_at].
@@ -199,7 +243,8 @@ def report_jvm(directory, started_at, incomplete=None):
     INCOMPLETE — the stale ones are not this run's result and the run is not
     green; [incomplete] (a list, when the caller passes one) gets a reason.
     """
-    expected = expected_jvm_tests(ROOT)
+    expected = expected if expected is not None else expected_jvm_tests(ROOT)
+    expected_methods = expected_test_methods()
     files = sorted(glob.glob(os.path.join(directory, "*.xml")))
     if not files:
         print(f"JVM SUITE: NOT RUN — no test results in {directory} ({len(expected)} test class(es) in the tree)")
@@ -213,6 +258,7 @@ def report_jvm(directory, started_at, incomplete=None):
         )
         return None
     total = failures = errors = skipped = 0
+    zero = []
     for f in fresh:
         r = ET.parse(f).getroot()
         t = int(r.get("tests", 0))
@@ -224,6 +270,10 @@ def report_jvm(directory, started_at, incomplete=None):
         errors += er
         skipped += sk
         print(f"{r.get('name')}: tests={t} failures={fl} errors={er} skipped={sk}")
+        # a fresh result with no test at all (the class crashed before its
+        # first test) or with every test skipped is not a pass for that class
+        if t == 0 or (t > 0 and sk == t):
+            zero.append(r.get("name"))
     reported = {os.path.basename(f)[5:-4] for f in fresh}
     missing = sorted(set(expected) - reported)
     if stale:
@@ -233,6 +283,28 @@ def report_jvm(directory, started_at, incomplete=None):
         )
         if incomplete is not None:
             incomplete.append(f"{stale} stale result file(s)")
+    if zero:
+        print(
+            f"JVM SUITE: INCOMPLETE — {len(zero)} result file(s) of this run hold no "
+            "test or only skipped ones (a class that crashed before its first test): "
+            + ", ".join(zero[:6])
+        )
+        if incomplete is not None:
+            incomplete.append(f"{len(zero)} result file(s) without a test")
+    # every expected test method must have been reported by name
+    ran_methods = set()
+    for f in fresh:
+        for tc in ET.parse(f).getroot().iter("testcase"):
+            ran_methods.add(f"{tc.get('classname', '')}.{tc.get('name')}")
+    missing_methods = sorted(set(expected_methods) - ran_methods)
+    if missing_methods:
+        print(
+            f"JVM SUITE: INCOMPLETE — {len(missing_methods)} of {len(expected_methods)} expected "
+            "test method(s) reported nothing for this run; the first few: "
+            + ", ".join(missing_methods[:6])
+        )
+        if incomplete is not None:
+            incomplete.append(f"{len(missing_methods)} expected test method(s) without a result")
     if missing:
         print(
             f"JVM SUITE: INCOMPLETE — {len(missing)} of {len(expected)} test class(es) "
@@ -241,7 +313,7 @@ def report_jvm(directory, started_at, incomplete=None):
         )
         if incomplete is not None:
             incomplete.append(f"{len(missing)} test class(es) without a result")
-    if stale or missing:
+    if stale or missing or zero or missing_methods:
         return max(failures + errors, 1)
     print(f"JVM SUITE: tests={total} failures={failures} errors={errors} skipped={skipped}")
     return failures + errors
@@ -261,7 +333,7 @@ def main():
         + (f" jvm_incomplete=1 ({'; '.join(incomplete)})" if incomplete else "")
         + (f" python_missing={missing}" if missing else "")
     )
-    sys.exit(exit_code(code, env, jvm or 0, jvm_ran and not incomplete, missing))
+    sys.exit(exit_code(code, env, jvm or 0, jvm_ran and not incomplete, missing, not_run=missing))
 
 
 if __name__ == "__main__":

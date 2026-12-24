@@ -155,17 +155,22 @@ internal object ShardOutboundBuilder {
         if (p.configType == ShardType.HYSTERIA2) {
             val obfs = p.obfs?.trim()?.lowercase().orEmpty()
             when {
-                // 3.5.51 piece-two fix item 6: the negation picked in the editor
-                // is its own case — the mask was removed on purpose, it is not
-                // an unknown name and nothing is written.
-                obfs == "none" ->
-                    out.add("obfs=none: the mask was removed by the user; no mask is written")
-                obfs.isEmpty() && !p.obfsPassword.isNullOrEmpty() ->
-                    out.add("obfs-password without an obfs mask: kept in the link, no mask is written")
-                obfs.isNotEmpty() && p.obfsPassword.isNullOrEmpty() ->
-                    out.add("obfs=${p.obfs}: the salamander/gecko mask needs obfs-password; no mask is written")
+                // a password with no mask named: the reference builds salamander
+                obfs.isEmpty() && pwd.isNotEmpty() ->
+                    out.add("obfs-password with no obfs mask: the salamander mask is built from the password")
+                // the explicit negation, with a password: no mask, and the
+                // password is kept in the link and not sent
+                obfs.equals("none", ignoreCase = true) && pwd.isNotEmpty() ->
+                    out.add("obfs=none: no mask is built; obfs-password stays in the link and is not sent")
+                // the explicit negation, without a password
+                obfs.equals("none", ignoreCase = true) ->
+                    out.add("obfs=none: no mask is built")
+                // a mask named without its password
+                obfs.isNotEmpty() && pwd.isNullOrEmpty() ->
+                    out.add("obfs=$obfs: the mask needs obfs-password; no mask is built")
+                // a name the core does not know
                 obfs.isNotEmpty() && obfs != "salamander" && obfs != "gecko" ->
-                    out.add("obfs=${p.obfs}: the core's hysteria2 masks are salamander and gecko; no mask is written, the mask stays in the link")
+                    out.add("obfs=$obfs: the core's hysteria2 masks are salamander and gecko; no mask is built, the name stays in the link")
             }
             if (obfs == "gecko") {
                 val min = p.minPacketSize?.toIntOrNull() ?: 512
@@ -450,7 +455,9 @@ internal object ShardOutboundBuilder {
         // 3.5.51 piece one item 3: the mask kind must be named; a lone
         // obfs-password (no mask carried, or the negation picked) never turns
         // into a salamander mask.
-        if (pwd.isNotEmpty() && (obfs == "salamander" || obfs == "gecko")) {
+        // Reference PattNG CoreOutboundBuilder.kt:862:
+        //   if (profileItem.obfsPassword.isNotNullEmpty() && !profileItem.obfs.equals("none", ignoreCase = true))
+        if (pwd.isNotEmpty() && !obfs.equals("none", ignoreCase = true)) {
             val settings = JSONObject().apply {
                 put("password", pwd)
                 if (obfs == "gecko") {
