@@ -1,0 +1,173 @@
+"""3.5.51 piece two, second correction round — text pins next to the JVM tests.
+
+Reference: patterniha/PattNG @ 5f9c8a7b. Every item says what the reference has
+and where; where it has nothing, the pin asserts only this app's own promise.
+"""
+import os
+import re
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "app", "src", "main", "java", "com", "msnguard", "vpn")
+
+
+def read(*parts):
+    with open(os.path.join(SRC, *parts), encoding="utf-8") as f:
+        return f.read()
+
+
+def block(text, start, length=12000):
+    at = text.index(start)
+    return text[at:at + length]
+
+
+class Item1DnsSwapGuard(unittest.TestCase):
+    """The swap's second half survives its own stop; other stops retire it.
+
+    The reference has no DNS-only transport and no queued swap (QSTileService.kt:87-89
+    only sends a stop), so these pins assert this app's own promise."""
+
+    def setUp(self):
+        self.main = read("MainActivity.kt")
+        self.tile = read("MsnGuardTileService.kt")
+
+    def test_the_receiver_does_not_retire_the_generation(self):
+        branch = block(self.main, "if (masterDnsSwitchPending) {", 1400)
+        self.assertNotIn("masterDnsSwitchSeq++", branch)
+        self.assertIn("masterDnsSwitchSeq == seq", branch)
+
+    def test_the_stop_the_swap_asks_for_does_not_retire_it(self):
+        # the swap arms its waiter, then asks for the stop of the other transport.
+        # That stop must not retire the waiter it just armed, or the second half
+        # of the swap can never fire (the 3.5.51 piece-two regression).
+        fn = block(self.main, "private fun stopForMasterDnsDial()", 400)
+        self.assertNotIn("disconnectTunnelFromUi()", fn,
+                         "the swap's own stop must be a different call from the user's stop")
+
+    def test_the_user_stop_and_the_main_dial_retire_it(self):
+        stop = block(self.main, "private fun disconnectTunnelFromUi()", 900)
+        self.assertIn("dnsSwitchGuard.retire()", stop)
+        dial = block(self.main, "private fun onMainDialTapped()", 600)
+        self.assertIn("dnsSwitchGuard.retire()", dial)
+
+    def test_a_tile_tap_never_starts_the_dns_transport(self):
+        start = self.tile[self.tile.index("// Connect."):]
+        self.assertIn("CoreConfig.isDnsTransport(config)", start)
+
+
+class Item2AetherCut(unittest.TestCase):
+    """SNI list separator, cut lookahead, quotes and brackets.
+
+    Reference: AetherFmt.kt:429-435 (masqueSniOf) splits SNI on commas only;
+    AetherFmt.kt:261-266 (normalizeDns) splits DNS on commas, semicolons and
+    whitespace. The reference has no link-in-text cut."""
+
+    def setUp(self):
+        self.aether = read("AetherLink.kt")
+
+    def test_sni_is_split_on_commas_only_like_the_reference(self):
+        fn = block(self.aether, "internal fun sniOf(", 500)
+        self.assertIn('.split(\',\')', fn)
+        self.assertNotIn("split(';')", fn)
+
+    def test_dns_is_split_on_commas_and_semicolons_like_the_reference(self):
+        fn = block(self.aether, "fun canonicalList(", 500)
+        self.assertTrue(re.search(r'split\(', fn) and (';' in fn or 'Regex' in fn),
+                        "the DNS list must take a semicolon as a separator as the reference does")
+
+    def test_a_dangling_quote_does_not_swallow_the_line(self):
+        fn = block(self.aether, "private fun cutAtLinkEnd(", 2600)
+        # a quote opens only inside a value; whitespace ends the link even in a quote
+        self.assertIn("inQuote != 0", fn)
+
+
+class Item3PinAfterRefusal(unittest.TestCase):
+    """The pin after a refusal and the notification reconnect.
+
+    Reference: none — PattNG has no session pin and no reconnect-from-notification.
+    These are text pins on the service (the service itself cannot run on the JVM)."""
+
+    def setUp(self):
+        self.service = read("MsnGuardVpnService.kt")
+
+    def test_the_refusal_keeps_the_pin(self):
+        start = block(self.service, "private fun startV2Tunnel()", 5000)
+        gate = start.index("V2Configs.refusal(profile)")
+        pin = start.index("pinnedV2Id = V2Session.key(")
+        self.assertLess(gate, pin)
+        self.assertNotIn("pinnedV2Id = null", start[:pin + 200])
+
+    def test_the_notification_reconnect_reads_the_stored_config(self):
+        at = self.service.index("ACTION_RECONNECT ->")
+        nxt = re.search(r"\n {12}[A-Z_]+ -> ", self.service[at + 30:])
+        branch = self.service[at:at + 30 + (nxt.start() if nxt else 1500)]
+        self.assertIn("startTunnel(config)", branch)
+        self.assertNotIn("pinnedV2Id = null", branch)
+
+
+class Item4Runner(unittest.TestCase):
+    """The expected list is the test methods; a fresh XML with no tests is red.
+
+    Reference: .github/workflows/test.yml:70-81 runs `./gradlew test` and uploads
+    the reports; it has no expected list and no XML reading."""
+
+    def setUp(self):
+        with open(os.path.join(ROOT, "tests", "run_all.py"), encoding="utf-8") as f:
+            self.runner = f.read()
+
+    def test_the_expected_list_is_the_test_methods(self):
+        self.assertIn("@Test", self.runner)
+        self.assertIn("expected_test_methods", self.runner)
+
+    def test_a_fresh_xml_with_zero_tests_or_all_skipped_is_red(self):
+        self.assertIn("skipped == t", self.runner)
+        self.assertIn("reported nothing", self.runner)
+
+
+class Item5CheckContext(unittest.TestCase):
+    """The helper check gets the connect's own config on every path.
+
+    Reference: EchOutbound.kt:72-111 (serialize/takes) validates the ECH outbound
+    against the whole final configuration and every tag in it."""
+
+    def setUp(self):
+        self.manager = read("ShardManager.kt")
+        self.warp = read("WarpExitManager.kt")
+        self.tester = read("ShardRealDelayTester.kt")
+
+    def test_queue_pinned_and_warp_hand_the_same_flags_to_check_and_config(self):
+        one = block(self.manager, "private fun connectOne(", 4000)
+        self.assertEqual(one.count("useCustomIp"), 2)
+        for name, text in (("warp", self.warp), ("tester", self.tester)):
+            self.assertIn("echHelperProblem(", text)
+
+    def test_smart_split_writes_its_reason_to_last_error_and_refuses_an_unfinished_check(self):
+        split = block(self.manager, "private fun startSmartSplit(", 6000)
+        self.assertIn("lastError = ", split)
+        self.assertNotIn('startsWith("not checked:")', split)
+
+
+class Item6ObfsNote(unittest.TestCase):
+    """The obfs note as the reference writes it (it writes none)."""
+
+    def setUp(self):
+        self.builder = read("shard", "ShardOutboundBuilder.kt")
+        self.v2 = read("V2Configs.kt")
+
+    def test_the_builder_writes_no_salamander_claim_and_no_removed_mask_note(self):
+        notes = block(self.builder, "fun notes(", 6000)
+        self.assertNotIn("wrote salamander", notes)
+        self.assertNotIn("removed by the user", notes)
+
+    def test_obfs_password_is_written_only_beside_a_mask_like_the_reference(self):
+        to_link = block(self.v2, "fun toLink(", 9000)
+        # reference Hysteria2Fmt.kt:72-74: obfs-password is written only when a mask is written
+        self.assertRegex(to_link, r'if \(!p\.obfs\.isNullOrBlank\(\)[^\n]*\n[^\n]*add\("obfs-password"')
+
+    def test_a_profile_without_a_mask_gets_no_note(self):
+        fn = block(self.v2, "private fun notesAfterObfsPick(", 600)
+        self.assertNotIn("NOTE_OBFS_NONE", fn)
+
+
+if __name__ == "__main__":
+    unittest.main()

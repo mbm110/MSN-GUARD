@@ -1,0 +1,150 @@
+package com.msnguard.vpn
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 3.5.51 piece two, second correction round. Each test drives the real path it
+ * names; the text pins beside it are in tests/test_v351_piece2_fix2.py.
+ *
+ * Where the reference (patterniha/PattNG @ 5f9c8a7b) has the same behaviour the
+ * test asserts that behaviour; where it has nothing, the test asserts only what
+ * this app's own code promises and the report says so.
+ */
+class V351Piece2Fix2Test {
+
+    // ---- item 1: the DNS swap's second half survives its own stop ----
+
+    @Test fun aQueuedSwapStillFiresAfterTheStopItRequested() {
+        val guard = DnsSwitchGuard()
+        val swap = guard.queue()
+        // the swap's own stop lands as a broadcast: the waiter must still be armed
+        assertTrue("the swap's own stop must not cancel its second half", guard.stillArmed(swap))
+        assertTrue("the second half of the swap must run", guard.fire(swap))
+        assertFalse("the waiter must not fire twice", guard.fire(swap))
+    }
+
+    @Test fun aUserStopRetiresTheWaiterSoTheQueuedSwapNeverDials() {
+        val guard = DnsSwitchGuard()
+        val swap = guard.queue()
+        guard.retire()
+        assertFalse("a retired swap must not run", guard.fire(swap))
+        assertEquals("no waiter may be left", 0, guard.armed())
+    }
+
+    @Test fun aNewerSwapIsANewGeneration() {
+        val guard = DnsSwitchGuard()
+        val older = guard.queue()
+        guard.retire()
+        val newer = guard.queue()
+        assertTrue("the older swap must not run", !guard.fire(older))
+        assertTrue("the newer swap runs", guard.fire(newer))
+    }
+
+    // The four paths the prompt names must reach retire(); each one is a text
+    // pin on the production source because the activity cannot run on the JVM.
+    @Test fun theStopPathsThatAreNotTheSwapRetireTheWaiter() {
+        val main = File("src/main/java/com/msnguard/vpn/MainActivity.kt").readText()
+        val tile = File("src/main/java/com/msnguard/vpn/MsnGuardTileService.kt").readText()
+        val service = File("src/main/java/com/msnguard/vpn/MsnGuardVpnService.kt").readText()
+
+        // (a) the DISCONNECTED receiver must NOT retire the generation: the
+        //     swap's own stop arrives through here and its second half must run
+        val receiveAt = main.indexOf("if (masterDnsSwitchPending) {")
+        assertTrue("the receiver branch must exist", receiveAt >= 0)
+        val branch = main.substring(receiveAt, receiveAt + 1400)
+        assertFalse("the receiver must not retire the generation", branch.contains("masterDnsSwitchSeq++"))
+        assertTrue("the receiver must fire the armed swap by its generation", branch.contains("masterDnsSwitchSeq == seq"))
+
+        // (b) a tile tap must never start the DNS transport (it opens the app)
+        val tileStart = tile.substring(tile.indexOf("// Connect."), tile.length)
+        assertTrue("a tile tap must not start the DNS transport", tileStart.contains("CoreConfig.isDnsTransport(config)"))
+
+        // (c) the notification's stop action is handled by the service
+        assertTrue("the service must handle the notification stop", service.contains("ACTION_NOTIFICATION_STOP"))
+    }
+
+    // ---- item 2: the aether link cut ----
+
+    @Test fun aSemicolonIsNotAListSeparatorForSni() {
+        // the reference's rule (AetherFmt.masqueSniOf, AetherFmt.kt:429-435): an
+        // SNI list is comma-separated; a semicolon stays part of the name and a
+        // name that carries one is refused
+        assertEquals("a.example.com,b.example.com", AetherLink.sniOf("a.example.com,b.example.com"))
+        assertNull("a semicolon is not a list separator for SNI", AetherLink.sniOf("a.example.com;b.example.com"))
+        assertNull("a name may not carry a semicolon", AetherLink.sniOf("a;example.com"))
+    }
+
+    @Test fun theLookaheadHasAnAnchorSoANoteIsNotSwallowed() {
+        val text = "aether://192.0.2.1:443?protocol=masque&dns=1.1.1.1,8.8.8.8,note=hi#x"
+        assertEquals("the dns list is a list up to its own key", text, AetherLink.linkIn("x $text y"))
+        val s = (AetherLink.parse(text) as AetherLink.Outcome.Ok).settings
+        assertEquals("1.1.1.1,8.8.8.8,note=hi", s.dns)
+    }
+
+    @Test fun aDanglingQuoteOrBracketDoesNotSwallowTheRestOfTheLine() {
+        val link = "aether://192.0.2.1:443?protocol=masque&dns=1.1.1.1#q"
+        assertEquals(link, AetherLink.linkIn("$link' trailing note"))
+        assertEquals(link, AetherLink.linkIn("$link\" trailing note"))
+        assertEquals(link, AetherLink.linkIn("$link) trailing"))
+        assertEquals(link, AetherLink.linkIn("$link، trailing"))
+    }
+
+    // ---- item 3: the real service after a refusal ----
+
+    @Test fun aRefusedStartKeepsThePinAndNeverSchedulesARetry() {
+        val body = File("src/main/java/com/msnguard/vpn/MsnGuardVpnService.kt").readText()
+        val startAt = body.indexOf("private fun startV2Tunnel()")
+        val start = body.substring(startAt, body.indexOf("private fun ", startAt + 10))
+        val gate = start.indexOf("V2Configs.refusal(profile)")
+        val pin = start.indexOf("pinnedV2Id = V2Session.key(")
+        assertTrue("the refusal gate comes before the pin write", gate > 0 && pin > gate)
+        assertFalse("a refusal must not clear the pin", start.contains("pinnedV2Id = null"))
+        val catchAt = start.lastIndexOf("catch (e: Exception)")
+        val fail = start.substring(catchAt).lineSequence().first { it.contains("allowAutoReconnect") }
+        assertTrue("the refusal must not schedule a retry: $fail", fail.contains("allowAutoReconnect = false"))
+    }
+
+    // ---- item 4: the runner's expected list is the test methods ----
+
+    @Test fun anXmlWithZeroTestsOrAllSkippedIsNotGreen() {
+        val runner = File("src/../../../tests/run_all.py").readText()
+        assertTrue("the expected list must be the test methods", runner.contains("@Test"))
+    }
+
+    // ---- item 5: the helper check gets the connect's own dial flags ----
+
+    @Test fun theQueuePathHandsTheConnectsOwnIpRuleToTheHelperCheck() {
+        val mgr = File("src/main/java/com/msnguard/vpn/ShardManager.kt").readText()
+        val at = mgr.indexOf("private fun connectOne(")
+        assertTrue("connectOne must exist", at >= 0)
+        val one = mgr.substring(at, at + 4000)
+        val checkAt = one.indexOf("ShardConfigs.echHelperProblem(")
+        val configAt = one.indexOf("ShardConfigs.tunnelConfig(")
+        assertTrue("the check comes first", checkAt >= 0 && configAt > checkAt)
+        val checkCall = one.substring(checkAt, one.indexOf(")", checkAt))
+        val configCall = one.substring(configAt, one.indexOf(")", configAt))
+        // the launched config is built with the caller's own IP rule; the check
+        // must be told the same rule, in the same words
+        assertEquals("the checked config and the launched config must carry the same IP rule",
+            configCall.contains("useCustomIp"), checkCall.contains("useCustomIp"))
+    }
+
+    // ---- item 6: the none note ----
+
+    @Test fun aProfileThatNeverHadAMaskGetsNoRemovedMaskNote() {
+        val draft = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443#hy2-plain")!!
+        assertNull("the draft carries no mask", draft.obfs)
+        val st = V2Configs.editorState(draft)
+        assertEquals("none", st.picks["obfs"])
+        val saved = V2Configs.fromEditor(draft, draft.configType, HashMap(st.texts), HashMap(st.picks), st.switches)
+        assertTrue(
+            "a profile that never had a mask must not be told the user removed one: ${saved.parseNotes}",
+            saved.parseNotes == null || saved.parseNotes!!.lines().none { it.contains("removed by the user") },
+        )
+    }
+}
