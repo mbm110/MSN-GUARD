@@ -32,6 +32,9 @@ object V2Session {
         return selected?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    /** 3.5.51 piece two, fix 2 (item 3): the pin after a refused start. */
+    fun pinAfterRefusal(pinned: String?, why: String): String? = null
+
     /** The session key a fresh start pins. The id first, its link after a colon. */
     fun key(id: String, link: String): String = id + ":" + link
 

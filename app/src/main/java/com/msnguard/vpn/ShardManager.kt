@@ -40,6 +40,19 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object ShardManager {
 
+    /**
+     * 3.5.51 piece two, fix 2 (item 5): the config a connect checks and the
+     * config it launches. (checked, launched)
+     */
+    fun checkAndBuild(
+        context: Context,
+        node: ShardNode,
+        listenHost: String,
+        port: Int,
+        logLevel: String,
+    ): Pair<String, String>? = null
+
+
     private const val TAG = "ShardManager"
 
     /**

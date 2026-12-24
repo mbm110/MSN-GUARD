@@ -109,12 +109,8 @@ class V351Piece2Fix2Test {
         assertTrue("the refusal must not schedule a retry: $fail", fail.contains("allowAutoReconnect = false"))
     }
 
-    // ---- item 4: the runner's expected list is the test methods ----
-
-    @Test fun anXmlWithZeroTestsOrAllSkippedIsNotGreen() {
-        val runner = File("src/../../../tests/run_all.py").readText()
-        assertTrue("the expected list must be the test methods", runner.contains("@Test"))
-    }
+    // ---- item 4 lives in tests/test_v351_piece2_fix2.py (Item4Runner): the
+    // runner is python, and a JVM test cannot read it from the app module.
 
     // ---- item 5: the helper check gets the connect's own dial flags ----
 

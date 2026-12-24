@@ -5,6 +5,7 @@ and where; where it has nothing, the pin asserts only this app's own promise.
 """
 import os
 import re
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -109,19 +110,68 @@ class Item4Runner(unittest.TestCase):
     """The expected list is the test methods; a fresh XML with no tests is red.
 
     Reference: .github/workflows/test.yml:70-81 runs `./gradlew test` and uploads
-    the reports; it has no expected list and no XML reading."""
+    the reports; it has no expected list and no XML reading. Driven for real: the
+    runner's own report_jvm() is called on a temporary results directory."""
 
-    def setUp(self):
-        with open(os.path.join(ROOT, "tests", "run_all.py"), encoding="utf-8") as f:
-            self.runner = f.read()
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "run_all_under_test", os.path.join(ROOT, "tests", "run_all.py"))
+        cls.runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.runner)
 
-    def test_the_expected_list_is_the_test_methods(self):
-        self.assertIn("@Test", self.runner)
-        self.assertIn("expected_test_methods", self.runner)
+    def _report(self, xml_by_name):
+        import tempfile
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            for name, body in xml_by_name.items():
+                with open(os.path.join(d, f"TEST-{name}.xml"), "w", encoding="utf-8") as f:
+                    f.write(body)
+            return self.runner.report_jvm(d, started_at=0)
 
-    def test_a_fresh_xml_with_zero_tests_or_all_skipped_is_red(self):
-        self.assertIn("skipped == t", self.runner)
-        self.assertIn("reported nothing", self.runner)
+    def _xml(self, cls, tests, failures=0, errors=0, skipped=0):
+        return (f'<testsuite name="{cls}" tests="{tests}" failures="{failures}" '
+                f'errors="{errors}" skipped="{skipped}"></testsuite>')
+
+    def test_the_expected_list_is_the_test_methods_not_only_classes(self):
+        # two methods in one class: the expected list must hold both names
+        with open(os.path.join(ROOT, "app", "src", "test", "java", "com", "msnguard", "vpn",
+                               "V351Fix2RealPathTest.kt"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("fun theConnectBuildsOneConfigAndChecksThatSameOne", src)
+        self.assertIn("fun aRefusedHelperIsRefusedWithTheCoreWordsBeforeAnyLaunch", src)
+        methods = self.runner.expected_test_methods()
+        self.assertIn("V351Fix2RealPathTest.theConnectBuildsOneConfigAndChecksThatSameOne", methods)
+        self.assertIn("V351Fix2RealPathTest.aRefusedHelperIsRefusedWithTheCoreWordsBeforeAnyLaunch", methods)
+
+    def test_a_fresh_xml_with_zero_tests_is_not_green(self):
+        # every class reports, one of them with zero tests (a crashed class)
+        xml = {"A": self._xml("A", 3), "B": self._xml("B", 0)}
+        self.assertNotEqual(0, self._report(xml))
+
+    def test_a_fresh_xml_with_every_test_skipped_is_not_green(self):
+        xml = {"A": self._xml("A", 3, skipped=3)}
+        self.assertNotEqual(0, self._report(xml))
+
+    def test_a_class_of_the_tree_that_reported_nothing_is_red(self):
+        # the tree holds a class; the results directory has none of its XML
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "TEST-Other.xml"), "w", encoding="utf-8") as f:
+                f.write(self._xml("Other", 2))
+            self.assertNotEqual(0, self.runner.report_jvm(d, started_at=0, expected=["Other", "Gone"]))
+
+    def test_an_ordinary_failure_is_a_code_failure_not_an_env_error(self):
+        # the message quotes the runner's own text, which contains JAVA_HOME:
+        # the classification must look at the failure's last line only
+        code, env = self.runner.classify(
+            "test_x", "Traceback\n  File \"run_all.py\", line 1\nAssertionError: 'x' not found in '#!/usr/bin/env python3\nJAVA_HOME'")
+        self.assertEqual(1, len(code))
+        self.assertEqual(0, len(env))
+
+    def test_the_main_wiring_fails_on_a_missing_class_and_on_discovered_but_not_run(self):
+        self.assertEqual(1, self.runner.exit_code(0, 0, 0, True, missing=1))
+        self.assertEqual(1, self.runner.exit_code(0, 0, 0, True, missing=0, not_run=1))
 
 
 class Item5CheckContext(unittest.TestCase):
