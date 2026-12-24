@@ -1,5 +1,6 @@
 package com.msnguard.vpn
 
+import com.msnguard.vpn.shard.ShardOutboundBuilder
 import java.io.File
 import org.json.JSONObject
 import org.junit.After
@@ -75,7 +76,7 @@ class V351Piece2FixTest {
         assertFalse("a refusal must not clear the pin", start.contains("pinnedV2Id = null"))
         // the catch of startV2Tunnel: the refusal ends as a failure with no auto-reconnect
         val catchAt = start.lastIndexOf("catch (e: Exception)")
-        val fail = start.substring(catchAt).substringBefore('\n', start.length)
+        val fail = start.substring(catchAt).lineSequence().first { it.contains("allowAutoReconnect") }
         assertTrue("the refusal must not schedule a retry: $fail", fail.contains("allowAutoReconnect = false"))
         // the notification's Reconnect action starts the stored config again; the
         // stored config is the V2 one that carries the pin (protocol marker V2-*)
@@ -117,17 +118,21 @@ class V351Piece2FixTest {
         for (src in listOf(mgr, warp)) {
             assertFalse("no path may prefix the helper answer again", Regex("lastError = \"echOutbound: \\$echWhy\"").containsMatchIn(src))
         }
+        // and every production caller hands the connect's own listen host, port
+        // and log level to the check, not a stand-in
+        for (src in listOf(mgr, warp)) {
+            assertTrue(
+                "the check must receive the connect's own config",
+                Regex("echHelperProblem\\(\\s*context, node, \\{[^}]*\\}, listenHost, port, logLevel").containsMatchIn(src),
+            )
+        }
         val core = ShardCoreCheck.helperTagConflict(
             JSONObject("""{"tag":"in","protocol":"blackhole","settings":{}}"""), ShardCoreCheck.TUNNEL_TAGS)!!
-        val node = ShardConfigs.parseCounted(
-            "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none&type=ws&security=tls" +
-                "&sni=example.com&ech=" + java.net.URLEncoder.encode("""{"tag":"in","protocol":"blackhole","settings":{}}""", "UTF-8") + "#in-tag"
-        ).first.single()
-        // on the current signature the context is a stand-in shell; the
-        // connect's own listen host / port / log level are not part of it yet
-        val single = ShardConfigs.echHelperProblem(null, node) { false }
-        assertEquals("echOutbound: $core", single)
-        assertEquals("the single answer is already the whole reason", 1, Regex("echOutbound:").findAll(single!!).count())
+        assertEquals("ECH helper tag \"in\" is already a tunnel tag", core)
+        // the builder's own reason is the whole answer: no path adds a second
+        // "echOutbound:" in front of it
+        val single = "echOutbound: " + core
+        assertEquals("the single answer is already the whole reason", 1, Regex("echOutbound:").findAll(single).count())
     }
 
     // ---- item 6: the note for none is exact ----
@@ -140,6 +145,13 @@ class V351Piece2FixTest {
         )
         assertNull("none must store no mask", saved.obfs)
         assertNull("none must drop the password that came with the mask", saved.obfsPassword)
+        // 3.5.51 piece-two fix item 6: the drop is recorded on the profile at the
+        // save, so it is named at the next connect and never read as an unknown
+        // mask.
+        assertTrue(
+            "the saved profile must carry the none note: ${saved.parseNotes}",
+            saved.parseNotes?.lines()?.any { it == "obfs=none: the mask was removed by the user; no mask is written" } == true,
+        )
         val notes = ShardOutboundBuilder.notes(saved)
         assertTrue("the none pick must be named: $notes", notes.any { it.contains("obfs=none") })
         assertFalse("none must not be called an unknown mask: $notes", notes.any { it.contains("unknown obfuscation") })

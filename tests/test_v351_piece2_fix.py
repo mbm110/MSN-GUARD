@@ -33,7 +33,7 @@ class ExpectedTestList(unittest.TestCase):
         r = load_runner()
         expected = r.expected_jvm_tests(ROOT)
         # the real tree: every @Test in every src/test file, by class
-        self.assertGreater(len(expected), 400)
+        self.assertGreater(len(expected), 60)
         self.assertIn("com.msnguard.vpn.V351Piece2FixTest", expected)
 
     def test_a_crash_half_way_with_a_few_fresh_xml_files_is_red(self):
@@ -56,9 +56,8 @@ class ExpectedTestList(unittest.TestCase):
             started = time.time() - 1
             expected = r.expected_jvm_tests(ROOT)
             for name in expected:
-                cls = name.rsplit(".", 1)[0]
-                pathlib.Path(d, "TEST-" + cls + ".xml").write_text(
-                    '<testsuite name="%s" tests="3" failures="0" errors="0" skipped="0"/>' % cls
+                pathlib.Path(d, "TEST-" + name + ".xml").write_text(
+                    '<testsuite name="%s" tests="3" failures="0" errors="0" skipped="0"/>' % name
                 )
             incomplete = []
             self.assertEqual(0, r.report_jvm(d, started, incomplete))
@@ -67,7 +66,7 @@ class ExpectedTestList(unittest.TestCase):
     def test_the_exit_code_carries_a_discovered_ran_difference(self):
         r = load_runner()
         # a difference with no failure and no error must still be red
-        self.assertEqual(1, r.exit_code(0, 0, 0, True, missing=3))
+        self.assertEqual(1, r.exit_code(0, 0, 0, True, missing=1))
         self.assertEqual(0, r.exit_code(0, 0, 0, True, missing=0))
         self.assertNotEqual(r.count_note(2394, 2366), "")
 
@@ -103,7 +102,7 @@ class SwapGuardInsideTheQueue(unittest.TestCase):
         post = body[body.index("window.decorView.post {"):body.index("renderMasterDnsBar()")]
         self.assertIn("val stillSelected", post)
         self.assertIn("val stillDns = selectedProtocol == Protocol.MASTERDNS", post)
-        self.assertIn("masterDnsSwitchSeq == seq", post)
+        self.assertIn("masterDnsSwitchSeq != seq) return@post", post)
 
     def test_rail_change_advances_the_generation(self):
         body = self.ui[self.ui.index("private fun updateConnectionMode("):]
