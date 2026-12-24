@@ -1,0 +1,150 @@
+package com.msnguard.vpn
+
+import java.io.File
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/**
+ * 3.5.51 piece two, correction round (six items). Each test drives the real
+ * path it names; the text pins beside them are in tests/test_v351_piece2_fix.py.
+ */
+class V351Piece2FixTest {
+    @get:Rule val files = TemporaryFolder()
+
+    @After fun forgetEveryCachedVerdict() {
+        ShardCoreCheck.clearCache()
+        ShardCoreCheck.testPaths = null
+    }
+
+    // ---- item 1: the aether link cut keeps SNI / DNS lists and IPv6 gateways ----
+
+    private val v6 = "aether://[2001:db8::1]:443?protocol=wireguard&scan=auto&ip=auto&sni=a.example.com,b.example.com" +
+        "&dns=1.1.1.1,8.8.8.8#v6"
+
+    @Test fun anIpv6GatewayAndCommaListsSurviveTheClipboardCut() {
+        assertEquals(v6, AetherLink.linkIn("copy: $v6; next"))
+        assertEquals(v6, AetherLink.linkIn(v6))
+        assertEquals(listOf(v6, v6.replace("db8", "db9")), AetherLink.linksIn("$v6,${v6.replace("db8", "db9")}"))
+        val o = AetherLink.parse(v6)
+        assertTrue("the link must be read: $o", o is AetherLink.Outcome.Ok)
+        val s = (o as AetherLink.Outcome.Ok).settings
+        assertEquals("[2001:db8::1]:443", s.gateway)
+        assertEquals("a.example.com,b.example.com", s.sni)
+        assertEquals("1.1.1.1,8.8.8.8", s.dns)
+        assertEquals("aether://[2001:db8::1]:443?protocol=wireguard&scan=auto&ip=auto&sni=a.example.com,b.example.com" +
+            "&dns=1.1.1.1,8.8.8.8#v6", AetherLink.build(s))
+    }
+
+    @Test fun aSemicolonSeparatedListStillCutsPerLink() {
+        val a = "aether://192.0.2.1:443?protocol=wireguard&scan=auto&ip=auto#a"
+        val b = "aether://192.0.2.2:443?protocol=wireguard&scan=auto&ip=auto#b"
+        assertEquals(listOf(a, b), AetherLink.linksIn("$a;$b"))
+        assertEquals(a, AetherLink.linkIn("$a; note"))
+    }
+
+    // ---- item 2: the pin after a refusal, on every path ----
+
+    private val refusedLink = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+        "?encryption=none&type=ws&security=none&flow=xtls-rprx-magic#refused"
+
+    @Test fun aRefusedStartKeepsThePinAndDialsTheSameLinkAgain() {
+        val p = V2Configs.parseLine(refusedLink)!!
+        val why = V2Configs.refusal(p)
+        assertNotNull("the link must be refused by the builder", why)
+        // the pin the activity sent is "card:link"; a reconnect must read exactly
+        // that link and see the same refusal — nothing else is dialled.
+        val pin = V2Session.key("card-1", refusedLink)
+        assertEquals(refusedLink, V2Session.reconnectLink(pin, null))
+        assertEquals(why, V2Configs.refusal(V2Configs.parseLine(V2Session.reconnectLink(pin, null))!!))
+    }
+
+    @Test fun aRefusedStartSchedulesNoAutoReconnectAndTheNotificationReconnectReadsThePin() {
+        val body = serviceText()
+        val start = body.substring(body.indexOf("private fun startV2Tunnel()"), body.indexOf("private fun startShardTunnel()"))
+        val gate = start.indexOf("V2Configs.refusal(profile)")
+        val pin = start.indexOf("pinnedV2Id = V2Session.key(")
+        assertTrue("the refusal gate comes before the pin write", gate in 0 until pin)
+        assertFalse("a refusal must not clear the pin", start.contains("pinnedV2Id = null"))
+        // the catch of startV2Tunnel: the refusal ends as a failure with no auto-reconnect
+        val catchAt = start.lastIndexOf("catch (e: Exception)")
+        val fail = start.substring(catchAt).substringBefore('\n', start.length)
+        assertTrue("the refusal must not schedule a retry: $fail", fail.contains("allowAutoReconnect = false"))
+        // the notification's Reconnect action starts the stored config again; the
+        // stored config is the V2 one that carries the pin (protocol marker V2-*)
+        val reconnect = body.substring(body.indexOf("ACTION_RECONNECT ->"), body.indexOf("ACTION_NOTIFICATION_HEALTH"))
+        assertTrue("the notification reconnect must start the stored config", reconnect.contains("startTunnel(config)"))
+        assertFalse("the notification reconnect must not erase the pin", reconnect.contains("pinnedV2Id = null"))
+        // and the connect path reads the pin before anything else
+        val connect = body.substring(body.indexOf("ACTION_CONNECT ->"), body.indexOf("ACTION_DISCONNECT ->"))
+        assertTrue(connect.contains("pinnedV2Id = savedV2Session?.takeIf { it.isNotBlank() }"))
+    }
+
+    private fun serviceText(): String =
+        File("src/main/java/com/msnguard/vpn/MsnGuardVpnService.kt").readText()
+
+    // ---- item 4: the check context is the real connect's config; one reason ----
+
+    @Test fun theHelperCheckJudgesTheConfigTheConnectWillLoad() {
+        val node = ShardConfigs.parseCounted(
+            "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none&type=ws&security=tls" +
+                "&sni=example.com&ech=aGVsbG8%3D#with-ech"
+        ).first.single()
+        // the single check must build the tunnel config with the connect's own
+        // listen host, port and log level — a stand-in 0.0.0.0:10808 shell is
+        // not what the core loads at connect
+        val text = File("src/main/java/com/msnguard/vpn/ShardConfigs.kt").readText()
+        val fn = text.substring(text.indexOf("fun echHelperProblem("), text.indexOf("fun appendEchOutbound("))
+        assertFalse("the check must not build a fixed stand-in config", fn.contains("\"0.0.0.0\", 10808"))
+        assertTrue("the check must take the connect's own listen host, port and log level",
+            Regex("listenHost: String[^)]*port: Int[^)]*logLevel: String").containsMatchIn(fn))
+        assertTrue("the check must build the same config the connect loads",
+            fn.contains("tunnelConfig(context, node, listenHost, port, logLevel"))
+    }
+
+    @Test fun theRefusalIsNotPrefixedTwiceOnThePinnedQueueAndWarpPaths() {
+        val mgr = File("src/main/java/com/msnguard/vpn/ShardManager.kt").readText()
+        val warp = File("src/main/java/com/msnguard/vpn/WarpExitManager.kt").readText()
+        // echHelperProblem already answers with "echOutbound: …" (or the core's
+        // own words); wrapping it again must not produce a double prefix
+        for (src in listOf(mgr, warp)) {
+            assertFalse("no path may prefix the helper answer again", Regex("lastError = \"echOutbound: \\$echWhy\"").containsMatchIn(src))
+        }
+        val core = ShardCoreCheck.helperTagConflict(
+            JSONObject("""{"tag":"in","protocol":"blackhole","settings":{}}"""), ShardCoreCheck.TUNNEL_TAGS)!!
+        val node = ShardConfigs.parseCounted(
+            "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none&type=ws&security=tls" +
+                "&sni=example.com&ech=" + java.net.URLEncoder.encode("""{"tag":"in","protocol":"blackhole","settings":{}}""", "UTF-8") + "#in-tag"
+        ).first.single()
+        // on the current signature the context is a stand-in shell; the
+        // connect's own listen host / port / log level are not part of it yet
+        val single = ShardConfigs.echHelperProblem(null, node) { false }
+        assertEquals("echOutbound: $core", single)
+        assertEquals("the single answer is already the whole reason", 1, Regex("echOutbound:").findAll(single!!).count())
+    }
+
+    // ---- item 6: the note for none is exact ----
+
+    @Test fun theNonePickHasItsOwnExactNote() {
+        val draft = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443?obfs=salamander&obfs-password=s3cr3t#hy2-e")!!
+        val st = V2Configs.editorState(draft)
+        val saved = V2Configs.fromEditor(
+            draft, draft.configType, HashMap(st.texts), HashMap(st.picks).apply { put("obfs", "none") }, st.switches,
+        )
+        assertNull("none must store no mask", saved.obfs)
+        assertNull("none must drop the password that came with the mask", saved.obfsPassword)
+        val notes = ShardOutboundBuilder.notes(saved)
+        assertTrue("the none pick must be named: $notes", notes.any { it.contains("obfs=none") })
+        assertFalse("none must not be called an unknown mask: $notes", notes.any { it.contains("unknown obfuscation") })
+        val note = notes.first { it.contains("obfs=none") }
+        assertTrue("the note must say the mask was removed, not kept: $note", note.contains("removed"))
+        assertTrue("the note must say no mask is written: $note", note.contains("no mask is written"))
+    }
+}
