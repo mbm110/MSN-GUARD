@@ -64,7 +64,8 @@ class HelperIsCheckedByTheCore(unittest.TestCase):
         # own tunnel config — the same single-path check (echHelperProblem) that
         # runs the core over the tunnel's whole config.
         self.assertIn("tunnelCheck = { node ->", TESTER)
-        self.assertIn("ShardConfigs.echHelperProblem(context, node) { cancelFlag() }", TESTER)
+        self.assertIn("ShardConfigs.echHelperProblem(", TESTER)
+        self.assertIn("context, node, { cancelFlag() }, \"127.0.0.1\", basePort, \"warning\",", TESTER)
         fn = CONFIGS[CONFIGS.index("fun probeBatch("):]
         fn = fn[:fn.index("ProbeBatch(")]
         # the helper check runs before the node enters the batch

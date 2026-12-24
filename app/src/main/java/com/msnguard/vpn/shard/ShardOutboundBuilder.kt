@@ -155,6 +155,11 @@ internal object ShardOutboundBuilder {
         if (p.configType == ShardType.HYSTERIA2) {
             val obfs = p.obfs?.trim()?.lowercase().orEmpty()
             when {
+                // 3.5.51 piece-two fix item 6: the negation picked in the editor
+                // is its own case — the mask was removed on purpose, it is not
+                // an unknown name and nothing is written.
+                obfs == "none" ->
+                    out.add("obfs=none: the mask was removed by the user; no mask is written")
                 obfs.isEmpty() && !p.obfsPassword.isNullOrEmpty() ->
                     out.add("obfs-password without an obfs mask: kept in the link, no mask is written")
                 obfs.isNotEmpty() && p.obfsPassword.isNullOrEmpty() ->

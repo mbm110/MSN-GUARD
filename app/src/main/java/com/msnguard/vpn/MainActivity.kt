@@ -627,23 +627,23 @@ class MainActivity : Activity() {
                     if (masterDnsSwitchPending) {
                         masterDnsSwitchPending = false
                         masterDnsSwitchSeq++
-                        // 3.5.51 piece-two item 1: capture this swap's generation so a
-                        // newer swap or DNS-bar action invalidates the queued start
-                        // before it runs — a stale generation must never dial.
+                        // 3.5.51 piece-two fix item 5: the generation is captured
+                        // here and the two facts are re-checked INSIDE the post,
+                        // against the state at fire time. A rail change, the main
+                        // dial or a manual stop advances masterDnsSwitchSeq, so
+                        // the queued start of an older swap never dials the
+                        // protocol the user has since left, and never stops the
+                        // session that replaced it.
                         val seq = masterDnsSwitchSeq
                         // This fires on whatever DISCONNECTED arrives next, which
                         // may be much later than the swap and after the user has
-                        // changed things. Re-check the two facts the swap relied
-                        // on; if either moved, drop it instead of connecting.
-                        val stillSelected = !(preferences()
-                            .getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: "").isBlank()
-                        val stillDns = selectedProtocol == Protocol.MASTERDNS
-                        if (stillSelected && stillDns) {
-                            window.decorView.post {
-                                if (!isFinishing && !isDestroyed && masterDnsSwitchSeq == seq) toggleTunnel()
-                            }
-                        } else {
-                            renderMasterDnsBar()
+                        // changed things.
+                        window.decorView.post {
+                            if (isFinishing || isDestroyed || masterDnsSwitchSeq != seq) return@post
+                            val stillSelected = !(preferences()
+                                .getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: "").isBlank()
+                            val stillDns = selectedProtocol == Protocol.MASTERDNS
+                            if (stillSelected && stillDns) toggleTunnel() else renderMasterDnsBar()
                         }
                     }
                 }
@@ -17242,6 +17242,10 @@ class MainActivity : Activity() {
 
     private fun updateConnectionMode(protocol: Protocol) {
         if (selectedProtocol == protocol) return
+        // 3.5.51 piece-two fix item 5: a rail change ends a queued DNS swap —
+        // its start must not dial the protocol the user just left.
+        masterDnsSwitchPending = false
+        masterDnsSwitchSeq++
         // Picking another method while a Shard delay test is running stops that
         // test here and leaves the new method's connect alone.
         if (protocol != Protocol.SHARD) ShardManager.cancelTest("method switched")
@@ -17295,6 +17299,9 @@ class MainActivity : Activity() {
     private fun disconnectTunnelFromUi() {
         // 3.5.50 item 16: a user stop ends a pending V2 card swap too — the old
         // wait must not dial the card the user just stopped.
+        // 3.5.51 piece-two fix item 5: it ends a queued DNS swap the same way.
+        masterDnsSwitchPending = false
+        masterDnsSwitchSeq++
         v2ConfigSwitchId = null
         v2ConfigSwitchGeneration++
         pendingV2Session = null
@@ -17317,6 +17324,10 @@ class MainActivity : Activity() {
      * there nothing honest to dial, and then it says so instead of guessing.
      */
     private fun onMainDialTapped() {
+        // 3.5.51 piece-two fix item 5: the main dial is a newer user decision;
+        // a queued DNS swap must not fire after it.
+        masterDnsSwitchPending = false
+        masterDnsSwitchSeq++
         if (settingsLinkSwitchId != null) {
             settingsLinkSwitchId = null
             settingsLinkSwitchGeneration++

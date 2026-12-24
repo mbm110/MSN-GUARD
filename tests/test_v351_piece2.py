@@ -150,7 +150,10 @@ class RunnerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             fresh = self._write(d, "TEST-Fresh.xml", XML % 0)
             os.utime(fresh, (time.time(), time.time()))
-            self.assertFalse(self.mod.report_jvm(d, started_at=time.time() - 60))
+            # 3.5.51 piece-two fix item 3: a fresh XML file alone is not a
+            # finished suite — every test class in the tree must have reported.
+            incomplete = []
+            self.assertTrue(self.mod.report_jvm(d, started_at=time.time() - 60, incomplete=incomplete))
 
 
 class ClipboardMessageTest(unittest.TestCase):

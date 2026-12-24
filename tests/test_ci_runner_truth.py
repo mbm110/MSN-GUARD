@@ -87,7 +87,11 @@ class RunnerTruthTest(unittest.TestCase):
             p = os.path.join(d, "TEST-Sample.xml")
             with open(p, "w") as f:
                 f.write(XML % 0)
-            self.assertFalse(self.mod.report_jvm(d, started_at=time.time() - 60))
+            # 3.5.51 piece-two fix item 3: a few fresh XML files are not a
+            # finished suite — every test class in the tree must have reported.
+            incomplete = []
+            self.assertTrue(self.mod.report_jvm(d, started_at=time.time() - 60, incomplete=incomplete))
+            self.assertTrue(incomplete)
 
     def test_count_discrepancy_is_explained(self):
         note = self.mod.count_note(discovered=2321, ran=2319)

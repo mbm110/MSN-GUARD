@@ -4186,9 +4186,13 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                 // its refusal names the parameter, so the screen never shows a
                 // connect that was doomed at parse time.
                 V2Configs.refusal(profile)?.let { why ->
-                    // 3.5.51 piece one item 1: a refusal keeps the pin of the
-                    // link that started, so a reconnect after it reads the same
-                    // start link; the pin is written only after this gate.
+                    // 3.5.51 piece-two fix item 2: a refusal keeps the pin of the
+                    // link that started. Nothing retries on its own (the catch
+                    // below fails with allowAutoReconnect = false); the user's
+                    // Reconnect from the notification starts the stored config
+                    // again, which reads this same pinned link and meets the
+                    // same refusal until the card is edited or another card is
+                    // connected (ACTION_CONNECT re-pins).
                     error(why)
                 }
                 pinnedV2Id = V2Session.key(cardId.orEmpty(), link)

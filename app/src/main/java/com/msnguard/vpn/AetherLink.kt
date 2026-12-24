@@ -192,9 +192,55 @@ object AetherLink {
      * bracket ends at that character instead of swallowing the rest of the line.
      */
     private fun cutAtLinkEnd(tail: String): String {
-        var end = tail.indexOfFirst {
-            it.isWhitespace() || it == '"' || it == '\'' || it == ')' || it == ']' ||
-                it == '>' || it == ',' || it == ';' || it == '،'
+        // 3.5.51 piece-two fix item 1: a comma or a semicolon inside the link's
+        // own text — a bracketed IPv6 gateway, an SNI or DNS list in the query,
+        // a quoted value — is part of the link. The link ends at the first
+        // separator that sits at the link's top level: not inside [..] or a
+        // quote, and either before the query or, inside the query, a comma or
+        // semicolon that starts an empty value ("a=1,,b") or follows another
+        // separator — a separator right after a value is a list the link keeps.
+        var end = -1
+        var depth = 0
+        var inQuote = 0
+        var inQuery = false
+        var inFragment = false
+        var lastWasSeparator = false
+        for (i in tail.indices) {
+            val c = tail[i]
+            when {
+                inQuote != 0 -> if (c == inQuote.toChar()) inQuote = 0
+                c == '"' || c == '\'' -> inQuote = c.code
+                depth > 0 -> if (c == ']') depth--
+                inFragment -> when (c) {
+                    // the name after # is a single word: the first separator
+                    // that follows it ends the link
+                    ',' , ';' , '>' , '"' , '\'' , ')' -> { end = i; break }
+                    else -> if (c.isWhitespace()) { end = i; break }
+                }
+                inQuery -> when (c) {
+                    '&' -> lastWasSeparator = true
+                    '#' -> { inFragment = true; inQuery = false }
+                    ']' , '>' -> { end = i; break }
+                    ',' , ';' -> {
+                        // a separator that follows a value or a list item is a
+                        // list inside the value ("sni=a,b", "dns=1.1.1.1,8.8.8.8")
+                        // and stays; one that starts an empty value, or one that
+                        // is followed by another link of this app, ends the link
+                        if (lastWasSeparator || tail.startsWith(SCHEME, i + 1)) {
+                            end = i; break
+                        }
+                    }
+                    else -> lastWasSeparator = false
+                }
+                else -> when (c) {
+                    '[' -> depth++
+                    '?' -> { inQuery = true; lastWasSeparator = true }
+                    '#' -> { inFragment = true }
+                    ']' , '>' , '"' , '\'' , ')' -> { end = i; break }
+                    ',' , ';' , '،' -> { end = i; break }
+                    else -> if (c.isWhitespace()) { end = i; break }
+                }
+            }
         }
         if (end < 0) end = tail.length
         var link = tail.substring(0, end)

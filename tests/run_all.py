@@ -19,6 +19,7 @@ import ast
 import glob
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import time
@@ -32,21 +33,47 @@ ENV_HINTS = ("javac", "No such file or directory: 'javac'", "JAVA_HOME")
 START_MARKER = os.environ.get("SUITE_START_FILE", "/tmp/suite-start")
 
 
-def exit_code(code_failures, env_errors, jvm_failures, jvm_ran):
-    """1 when anything failed or when the JVM suite did not run, 0 otherwise."""
-    if code_failures or env_errors or jvm_failures:
+def exit_code(code_failures, env_errors, jvm_failures, jvm_ran, missing=0):
+    """1 when anything failed, when the JVM suite did not run, or when tests
+    were discovered but not run (a crashed or half-executed suite), 0 otherwise."""
+    if code_failures or env_errors or jvm_failures or missing:
         return 1
     return 0 if jvm_ran else 1
 
 
+def expected_jvm_tests(root):
+    """The JVM test classes this build has, by fully-qualified name, read from
+    the source tree: every `class X` under app/src/test/java whose own body
+    carries a @Test (a file may hold several classes, nested ones included;
+    only the ones with a @Test are reported by Gradle)."""
+    base = os.path.join(root, "app", "src", "test", "java")
+    out = []
+    for dirpath, _dirs, names in os.walk(base):
+        rel = os.path.relpath(dirpath, base)
+        package = "" if rel == "." else ".".join(rel.split(os.sep)) + "."
+        for name in names:
+            if not name.endswith(".kt"):
+                continue
+            with open(os.path.join(dirpath, name), encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            if "@Test" not in text:
+                continue
+            # each `class X` whose body (up to the next class declaration)
+            # carries a @Test is a test class Gradle reports
+            decls = [(m.start(), m.group(1)) for m in re.finditer(
+                r"(?m)^\s*(?:@[\w.]+(?:\([^\n]*\))?\s*)*(?:internal |private )?(?:open |abstract )?class\s+(\w+)", text)]
+            for n, (pos, cls) in enumerate(decls):
+                end = decls[n + 1][0] if n + 1 < len(decls) else len(text)
+                if "@Test" in text[pos:end]:
+                    out.append(package + cls)
+    return sorted(set(out))
 def count_note(discovered, ran):
-    """Explains a discovered-vs-ran count difference; empty when equal."""
+    """The difference between the discovered and the ran python test count, or ""."""
     if discovered == ran:
         return ""
     return (
-        f"python count: discovered={discovered} but ran={ran}; "
-        "the difference is test cases that could not be loaded or instantiated "
-        "(import / setUpClass error) and are listed below as errors"
+        f"PYTHON COUNT: discovered={discovered} ran={ran} "
+        f"(a difference means some tests were collected but not executed)"
     )
 
 
@@ -157,9 +184,9 @@ def run_python_suite():
         print(f"ENV ERROR (not a code failure): {line}")
     print(
         f"PYTHON RESULT: code_failures={len(code_failures)} "
-        f"env_errors={len(env_errors)}"
+        f"env_errors={len(env_errors)} discovered={discovered} ran={ran}"
     )
-    return len(code_failures), len(env_errors)
+    return len(code_failures), len(env_errors), discovered, ran
 
 
 def report_jvm(directory, started_at, incomplete=None):
@@ -172,12 +199,13 @@ def report_jvm(directory, started_at, incomplete=None):
     INCOMPLETE — the stale ones are not this run's result and the run is not
     green; [incomplete] (a list, when the caller passes one) gets a reason.
     """
+    expected = expected_jvm_tests(ROOT)
     files = sorted(glob.glob(os.path.join(directory, "*.xml")))
     if not files:
-        print("JVM SUITE: NOT RUN — no test results in", directory)
+        print(f"JVM SUITE: NOT RUN — no test results in {directory} ({len(expected)} test class(es) in the tree)")
         return None
     fresh = [f for f in files if os.path.getmtime(f) >= started_at]
-    stale = len(files) - len(fresh)
+    stale = len(files) - fresh.__len__()
     if not fresh:
         print(
             f"JVM SUITE: NOT RUN — all {stale} result file(s) in {directory} "
@@ -196,6 +224,8 @@ def report_jvm(directory, started_at, incomplete=None):
         errors += er
         skipped += sk
         print(f"{r.get('name')}: tests={t} failures={fl} errors={er} skipped={sk}")
+    reported = {os.path.basename(f)[5:-4] for f in fresh}
+    missing = sorted(set(expected) - reported)
     if stale:
         print(
             f"JVM SUITE: INCOMPLETE — {stale} result file(s) older than this run "
@@ -203,6 +233,15 @@ def report_jvm(directory, started_at, incomplete=None):
         )
         if incomplete is not None:
             incomplete.append(f"{stale} stale result file(s)")
+    if missing:
+        print(
+            f"JVM SUITE: INCOMPLETE — {len(missing)} of {len(expected)} test class(es) "
+            "in the tree reported nothing for this run (crashed, or not reached); "
+            "the first few: " + ", ".join(missing[:6])
+        )
+        if incomplete is not None:
+            incomplete.append(f"{len(missing)} test class(es) without a result")
+    if stale or missing:
         return max(failures + errors, 1)
     print(f"JVM SUITE: tests={total} failures={failures} errors={errors} skipped={skipped}")
     return failures + errors
@@ -210,17 +249,19 @@ def report_jvm(directory, started_at, incomplete=None):
 
 def main():
     started_at = run_started_at()
-    code, env = run_python_suite()
+    code, env, discovered, ran = run_python_suite()
     jvm_dir = os.path.join(ROOT, "app", "build", "test-results", "testReleaseUnitTest")
     incomplete = []
     jvm = report_jvm(jvm_dir, started_at, incomplete)
     jvm_ran = jvm is not None
+    missing = max(discovered - ran, 0)
     print(
         f"SUITE RESULT: python_code_failures={code} python_env_errors={env} "
         + (f"jvm_failures={jvm}" if jvm_ran else "jvm=NOT RUN")
         + (f" jvm_incomplete=1 ({'; '.join(incomplete)})" if incomplete else "")
+        + (f" python_missing={missing}" if missing else "")
     )
-    sys.exit(exit_code(code, env, jvm or 0, jvm_ran and not incomplete))
+    sys.exit(exit_code(code, env, jvm or 0, jvm_ran and not incomplete, missing))
 
 
 if __name__ == "__main__":

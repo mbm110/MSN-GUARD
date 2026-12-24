@@ -659,6 +659,14 @@ object ShardConfigs {
         context: Context,
         node: ShardNode,
         cancel: () -> Boolean = { false },
+        listenHost: String = "0.0.0.0",
+        port: Int = 10808,
+        logLevel: String = "warning",
+        browserDnsTcp: Boolean = false,
+        useCustomIp: Boolean = false,
+        dialViaPort: Int = 0,
+        reverseChain: Boolean = false,
+        reverseUdp: Boolean = false,
     ): String? {
         val ech = try {
             com.msnguard.vpn.shard.ShardOutboundBuilder.echOutbound(node.toShardProfile())
@@ -675,9 +683,16 @@ object ShardConfigs {
             // tunnel's own config — its in / in-http inbounds, the real proxy
             // protocol and settings, policy, dns, routing and fakedns — not
             // beside a stand-in shell.
+            // 3.5.51 piece-two fix item 4: the connect's own config — its listen
+            // host, port, log level and the flags the caller dials with — not a
+            // fixed stand-in shell.
             ShardCoreCheck.configProblem(
                 context,
-                tunnelConfig(context, node, "0.0.0.0", 10808, "warning"),
+                tunnelConfig(
+                    context, node, listenHost, port, logLevel,
+                    browserDnsTcp = browserDnsTcp, useCustomIp = useCustomIp,
+                    dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp,
+                ),
                 cancel,
             )
         } catch (e: Exception) {

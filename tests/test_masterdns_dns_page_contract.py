@@ -547,8 +547,11 @@ class DnsDial(unittest.TestCase):
         self.assertIn("if (masterDnsSwitchPending) {", UI)
         self.assertIn("masterDnsSwitchPending = false", UI)
         # Guarded so a finishing activity cannot start a service.
-        # 3.5.51 piece-two item 1: the queued start also requires its own generation.
-        self.assertIn("if (!isFinishing && !isDestroyed && masterDnsSwitchSeq == seq) toggleTunnel()", UI)
+        # 3.5.51 piece-two fix item 5: the queued start requires its own
+        # generation, checked inside the post at fire time; a rail change, the
+        # main dial and a manual stop advance the generation so an old swap
+        # never fires.
+        self.assertIn("if (isFinishing || isDestroyed || masterDnsSwitchSeq != seq) return@post", UI)
         self.assertIn("val seq = masterDnsSwitchSeq", UI)
 
     def test_no_new_engine_or_service_logic(self):
@@ -707,9 +710,9 @@ class DialNeverDialsMain(unittest.TestCase):
         # Case 3: MAIN up, rail on MAIN, tap ▶ — the re-assert makes stillDns
         # true, so the swap completes instead of being dropped as stale.
         start = UI.index("if (masterDnsSwitchPending) {")
-        body = UI[start:start + 1400]
+        body = UI[start:start + 2200]
         self.assertIn("val stillDns = selectedProtocol == Protocol.MASTERDNS", body)
-        self.assertIn("if (stillSelected && stillDns) {", body)
+        self.assertIn("if (stillSelected && stillDns) toggleTunnel() else renderMasterDnsBar()", body)
 
 
 class MainDialNeverDialsDns(unittest.TestCase):
@@ -724,7 +727,7 @@ class MainDialNeverDialsDns(unittest.TestCase):
         self.assertEqual(UI.count("onMainDialTapped()"), 2)
         # 3.5.51 piece-two item 1: the swap's queued start also carries its own
         # generation; the big dial itself keeps the shared path.
-        self.assertIn('if (!isFinishing && !isDestroyed && masterDnsSwitchSeq == seq) toggleTunnel()', UI)
+        self.assertIn('if (isFinishing || isDestroyed || masterDnsSwitchSeq != seq) return@post', UI)
 
     def test_stop_half_is_untouched(self):
         d = self.dial()
@@ -1147,14 +1150,15 @@ class SwapSafety(unittest.TestCase):
 
     def test_stale_firing_is_revalidated(self):
         start = UI.index("if (masterDnsSwitchPending) {")
-        body = UI[start:start + 1400]
+        body = UI[start:start + 2200]
         self.assertIn("val stillSelected", body)
         self.assertIn("val stillDns = selectedProtocol == Protocol.MASTERDNS", body)
-        self.assertIn("if (stillSelected && stillDns) {", body)
+        self.assertIn("if (stillSelected && stillDns) toggleTunnel() else renderMasterDnsBar()", body)
         # 3.5.51 piece-two item 1: the queued start only runs for its own generation.
+        # 3.5.51 piece-two fix item 5: the generation is captured when the swap
+        # is queued and re-checked inside the post at fire time.
         self.assertIn("val seq = masterDnsSwitchSeq", body)
-        self.assertIn("masterDnsSwitchSeq == seq", body)
-        self.assertIn("if (!isFinishing && !isDestroyed && masterDnsSwitchSeq == seq) toggleTunnel()", body)
+        self.assertIn("if (isFinishing || isDestroyed || masterDnsSwitchSeq != seq) return@post", body)
 
     def test_seq_moves_on_every_clear(self):
         dial = UI[UI.index("private fun onMasterDnsDialTapped("):UI.index("private fun stopForMasterDnsDial(")]

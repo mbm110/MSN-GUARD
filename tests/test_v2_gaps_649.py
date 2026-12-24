@@ -65,7 +65,8 @@ class FourStateVerdict(unittest.TestCase):
         # the tester still hands the core's verdict to probeBatch
         # 3.5.51 piece-two item 5: the tester judges the helper inside the node's own
         # tunnel config; the single path runs the core over the tunnel's whole config.
-        self.assertIn("ShardConfigs.echHelperProblem(context, node) { cancelFlag() }", TESTER)
+        self.assertIn("ShardConfigs.echHelperProblem(", TESTER)
+        self.assertIn("context, node, { cancelFlag() }, \"127.0.0.1\", basePort, \"warning\",", TESTER)
         self.assertIn("ShardCoreCheck.configProblem(", CONFIGS)
         self.assertIn('is Verdict.Unchecked -> "not checked: " + v.reason', CORE_CHECK)
         self.assertIn('if (why.startsWith("echOutbound")) why else "echOutbound: $why"', CONFIGS)

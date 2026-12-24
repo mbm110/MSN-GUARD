@@ -233,15 +233,21 @@ object WarpExitManager {
         // 3.5.48: the WARP fast path runs the same core check on the ECH helper
         // before it builds the config, so a bad helper is refused with the
         // core's reason instead of taking the whole config down.
-        val echWhy = ShardConfigs.echHelperProblem(context, node) { cancelled() }
+        // 3.5.51 piece-two fix item 4: the same config the connect loads below
+        // (dial-via, reverse chain and UDP included); the helper answer already
+        // carries its own "echOutbound:" prefix.
+        val echWhy = ShardConfigs.echHelperProblem(
+            context, node, { cancelled() }, listenHost, port, logLevel,
+            dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp,
+        )
         if (cancelled()) {
             lastError = "connect cancelled"
             ConnectionLog.record("$TAG connect cancelled during the helper check")
             return false
         }
         if (echWhy != null) {
-            lastError = "echOutbound: $echWhy"
-            ConnectionLog.record("$TAG echOutbound: $echWhy")
+            lastError = echWhy
+            ConnectionLog.record("$TAG $echWhy")
             return false
         }
         val config = try {

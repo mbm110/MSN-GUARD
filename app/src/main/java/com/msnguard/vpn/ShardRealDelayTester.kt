@@ -146,7 +146,9 @@ object ShardRealDelayTester {
             // 3.5.51 piece-two item 5: the helper is judged inside the node's own
             // tunnel config, the check the single paths run.
             tunnelCheck = { node ->
-                ShardConfigs.echHelperProblem(context, node) { cancelFlag() }
+                ShardConfigs.echHelperProblem(
+                    context, node, { cancelFlag() }, "127.0.0.1", basePort, "warning",
+                )
             },
         )
         val runners = ArrayList<Triple<Int, ShardNode, Int>>(items.size)

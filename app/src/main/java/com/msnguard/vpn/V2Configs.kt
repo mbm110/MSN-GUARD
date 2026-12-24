@@ -131,6 +131,23 @@ object V2Configs {
         return parsed
     }
 
+    /** 3.5.51 piece-two fix item 6: the note written when the user picks none. */
+    private const val NOTE_OBFS_NONE = "obfs=none: the mask was removed by the user; no mask is written"
+
+    /** 3.5.51 piece-two fix item 6: the obfs-password kept after the pick — choosing none
+     *  drops the password that came with the mask; a profile that carried no mask keeps
+     *  a lone obfs-password untouched (3.5.46 item 8 contract). */
+    private fun obfsPasswordAfterPick(
+        isHy2: Boolean,
+        obfsPick: String?,
+        draft: ShardProfile,
+        nb: (String) -> String?,
+    ): String? = if (!isHy2) draft.obfsPassword else when {
+        obfsPick == "none" -> null
+        obfsPick == null && !draft.obfs.isNullOrBlank() -> null
+        else -> nb("obfsPassword")
+    }
+
     /** 3.5.49 item 21: duplicate keys and keys without a value in a link's query. */
     private fun queryIssues(line: String): List<String> {
         val q = line.substringBefore('#').substringAfter('?', "")
@@ -1373,9 +1390,17 @@ object V2Configs {
             // 3.5.51 item 7: choosing none drops the mask that was carried —
             // and its password with it. A profile that carried no mask keeps a
             // lone obfs-password untouched (3.5.46 item 8 contract).
-            obfsPassword = if (isHy2) {
-                if (obfsPick == null && !draft.obfs.isNullOrBlank()) null else nb("obfsPassword")
-            } else draft.obfsPassword,
+            // 3.5.51 piece-two fix item 6: the drop is recorded on the profile
+            // (parseNotes), so it is named at the next connect and never read
+            // as an unknown mask.
+            parseNotes = run {
+                val kept = draft.parseNotes?.split("\n")?.filter { it.isNotBlank() } ?: emptyList()
+                when {
+                    isHy2 && obfsPick == "none" -> (kept + NOTE_OBFS_NONE).joinToString("\n")
+                    else -> kept.joinToString("\n").ifBlank { null }
+                }
+            },
+            obfsPassword = obfsPasswordAfterPick(isHy2, obfsPick, draft, nb)
             minPacketSize = if (isHy2) nb("minPacketSize") else draft.minPacketSize,
             maxPacketSize = if (isHy2) nb("maxPacketSize") else draft.maxPacketSize,
             portHopping = if (isHy2) nb("portHopping") else draft.portHopping,

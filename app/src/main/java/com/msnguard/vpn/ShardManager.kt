@@ -593,10 +593,15 @@ object ShardManager {
         // core check the delay-test batch runs. A helper the core refuses is
         // refused here with the core's own reason, instead of surfacing as a
         // listener that never came up.
-        val echWhy = ShardConfigs.echHelperProblem(context, node) { stopRequestedDuringStart }
+        // 3.5.51 piece-two fix item 4: the same config the connect loads below,
+        // and the helper answer already carries its own "echOutbound:" prefix.
+        val echWhy = ShardConfigs.echHelperProblem(
+            context, node, { stopRequestedDuringStart }, listenHost, port, logLevel,
+            browserDnsTcp = true, useCustomIp = false,
+        )
         if (echWhy != null) {
-            lastError = "echOutbound: $echWhy"
-            ConnectionLog.record("$TAG ${LogRedactor.nodeTag(node.key)} echOutbound: $echWhy")
+            lastError = echWhy
+            ConnectionLog.record("$TAG ${LogRedactor.nodeTag(node.key)} $echWhy")
             return false
         }
         val config = try {
@@ -733,13 +738,18 @@ object ShardManager {
         // and the probe batch ask — the core over the node's ECH helper — so a
         // helper the core refuses is refused here too, with the same reason,
         // instead of failing later inside the launched tunnel.
+        // 3.5.51 piece-two fix item 4: the same config the connect loads below,
+        // and the helper answer already carries its own "echOutbound:" prefix.
         val echWhy = try {
-            ShardConfigs.echHelperProblem(context, node) { stopRequestedDuringStart }
+            ShardConfigs.echHelperProblem(
+                context, node, { stopRequestedDuringStart }, listenHost, port, logLevel,
+                browserDnsTcp = true,
+            )
         } catch (e: Exception) {
             "not checked: " + (e.message ?: e.javaClass.simpleName)
         }
         if (echWhy != null) {
-            lastError = "echOutbound: $echWhy"
+            lastError = echWhy
             return false
         }
 
