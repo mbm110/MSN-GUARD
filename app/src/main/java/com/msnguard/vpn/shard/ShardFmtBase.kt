@@ -89,6 +89,16 @@ internal open class ShardFmtBase {
         config.xdriveService = qp["xdriveService"]?.takeIf { it.isNotBlank() }
         config.xdriveSecrets = qp["xdriveSecrets"]?.takeIf { it.isNotBlank() }
         config.xdriveExtra = qp["xdriveExtra"]?.takeIf { it.isNotBlank() }
+        // 3.5.52: mux — the reference keeps these six on the profile
+        // (PattNG ProfileItem.kt:24-29) and its links carry none; our store is
+        // the link, so they travel as their own query keys under the profile's
+        // own field names (the same rule the xdrive fields above follow).
+        config.muxEnabled = boolOf(qp["mux"])
+        config.muxMaxInnerConns = qp["muxMaxInnerConns"]?.toIntOrNull()
+        config.muxXudpMaxInnerConns = qp["muxXudpMaxInnerConns"]?.toIntOrNull()
+        config.muxXudpProxyUDP443 = qp["muxXudpProxyUDP443"]?.takeIf { it.isNotBlank() }
+        config.muxMaxReuseTimes = qp["muxMaxReuseTimes"]?.toIntOrNull()
+        config.muxXudpMaxReuseTimes = qp["muxXudpMaxReuseTimes"]?.toIntOrNull()
     }
 
     companion object {
@@ -98,6 +108,8 @@ internal open class ShardFmtBase {
             "fm", "dialMode", "tut", "targetStrategy", "ts", "security", "sni", "fp", "alpn", "cs",
             "cp", "esr", "ech", "echOutbound", "vcn", "pcs", "pbk", "sid", "spx", "pqv", "flow",
             "browserDialer", "xdriveService", "xdriveSecrets", "xdriveExtra",
+            "mux", "muxMaxInnerConns", "muxXudpMaxInnerConns", "muxXudpProxyUDP443",
+            "muxMaxReuseTimes", "muxXudpMaxReuseTimes",
             "insecure", "allowInsecure", "allow_insecure",
         )
     }

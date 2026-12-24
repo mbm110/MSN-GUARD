@@ -120,8 +120,10 @@ class CustomIpNotForPinned(unittest.TestCase):
     """item 20 — the custom CF IP is the pool's, never a pinned V2 config's."""
 
     def test_the_substitution_can_be_switched_off(self):
+        # 3.5.52: the mux flag is gone from SHARD's outbound — the builder's
+        # multiplexFor reads the profile's own mux, copied from the reference.
         self.assertIn(
-            "fun outbound(context: Context, node: ShardNode, tag: String, mux: Boolean = true, useCustomIp: Boolean = true): JSONObject {",
+            "fun outbound(context: Context, node: ShardNode, tag: String, useCustomIp: Boolean = true): JSONObject {",
             CONFIGS)
         self.assertIn('val customIp = if (useCustomIp) getCustomCfIp(context) else ""', CONFIGS)
 
@@ -130,7 +132,7 @@ class CustomIpNotForPinned(unittest.TestCase):
 
     def test_the_pinned_path_passes_false(self):
         self.assertIn("useCustomIp: Boolean = true,", CONFIGS)
-        self.assertIn("outbound(context, node, \"proxy\", mux = reverseUdp, useCustomIp = useCustomIp)", CONFIGS)
+        self.assertIn("outbound(context, node, \"proxy\", useCustomIp = useCustomIp)", CONFIGS)
         self.assertIn("browserDnsTcp = true, useCustomIp = false,", MANAGER)
         self.assertIn("fun startPinned(", MANAGER)
 

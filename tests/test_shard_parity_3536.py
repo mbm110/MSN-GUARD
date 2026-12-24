@@ -103,9 +103,13 @@ class Parameters(unittest.TestCase):
         self.assertIn('put("port", dialViaPort)', block)
 
     def test_multiplex_goes_into_settings(self):
-        self.assertIn('out.getJSONObject("settings").put("multiplex"', CONFIGS)
+        # 3.5.52: mux lives in settings (the outbound-level "mux" object is
+        # ignored by the core) and is written by the builder's own rule copied
+        # from the reference; SHARD no longer injects a forced one.
+        self.assertIn('multiplexFor(profile)?.let { settings.put("multiplex", it) }', BUILDER)
         self.assertIn("maxInnerConns", BUILDER)
         self.assertIn("xudpMaxInnerConns", BUILDER)
+        self.assertNotIn('out.getJSONObject("settings").put("multiplex"', CONFIGS)
 
     def test_tcp_user_timeout_rule_matches_the_core(self):
         rule = read("app/src/main/java/com/msnguard/vpn/shard/ShardTcpUserTimeout.kt")

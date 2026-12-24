@@ -1394,6 +1394,15 @@ internal object RussianStrings {
         "ML-DSA-65 verify" to "Проверка ML-DSA-65",
         "Server name refused: a name in the sni list is not a server name (a semicolon is not a list separator; use commas)" to "Имя сервера отклонено: одно из имён в списке sni не является именем сервера (точка с запятой не разделитель списка; используйте запятые)",
         "Text after the link was not read as part of it" to "Текст после ссылки не был прочитан как её часть",
+        // 3.5.52: mux labels — the reference's own Russian strings
+        // (PattNG values-ru/strings.xml:234-240; the summary stays English there too).
+        "Enable Mux" to "Использовать мультиплексирование",
+        "Lowers handshake latency, but may reduce throughput for streaming, downloads, or speed tests" to "Lowers handshake latency, but may reduce throughput for streaming, downloads, or speed tests",
+        "TCP max inner connections" to "Макс. внутренних TCP-соединений",
+        "TCP max reuse times" to "Макс. число повторных использований TCP",
+        "XUDP max inner connections" to "Макс. внутренних XUDP-соединений",
+        "XUDP max reuse times" to "Макс. число повторных использований XUDP",
+        "Handling of UDP/443 in mux tunnel" to "Обработка UDP/443 в мультиплексном туннеле",
     )
 
     fun t(english: String): String = table[english]?.ifBlank { english } ?: english

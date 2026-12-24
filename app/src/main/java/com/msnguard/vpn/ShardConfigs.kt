@@ -250,14 +250,6 @@ object ShardConfigs {
             .apply()
     }
 
-    /**
-     * Streams per multiplexed connection, and per XUDP connection.
-     *
-     * See [muxFor] for why mux is used at all and why UDP needs its own setting.
-     */
-    private const val MUX_CONCURRENCY = 8
-    private const val XUDP_CONCURRENCY = 16
-
     /** Tag of the DoH outbound added to every plain-SHARD tunnel. See [dohOutbound]. */
     private const val DOH_OUTBOUND_TAG = "doh-resolver"
 
@@ -340,7 +332,7 @@ object ShardConfigs {
      * @param node the SHARD node
      * @param tag the outbound tag routing rules will point at.
      */
-    fun outbound(context: Context, node: ShardNode, tag: String, mux: Boolean = true, useCustomIp: Boolean = true): JSONObject {
+    fun outbound(context: Context, node: ShardNode, tag: String, useCustomIp: Boolean = true): JSONObject {
         // 3.5.48: an imported V2 config is a pinned node whose address is what
         // the user wrote; the SHARD pool's custom Cloudflare IP must not replace
         // it (startPinned passes useCustomIp = false). Where the replacement is
@@ -360,13 +352,11 @@ object ShardConfigs {
             // byte-identical to before (see EchEndpointRoster doc).
             echConfigList = com.msnguard.vpn.EchEndpointRoster.substitutePair(context, echConfigList).takeIf { it.isNotBlank() }
         }
+        // 3.5.52: no mux is added here. The builder writes settings.multiplex
+        // only when the profile itself turned it on (ShardOutboundBuilder
+        // .multiplexFor, copied from PattNG CoreOutboundBuilder.kt:128-178);
+        // the old forced muxFor(node) is gone.
         val out = com.msnguard.vpn.shard.ShardOutboundBuilder.outbound(profile, tag)
-        // Multiplex lives in settings in the pinned core: the outbound-level
-        // "mux" object is ignored with a warning, so it is written where the
-        // core reads it (VLESS/VMess only — see [muxFor]).
-        if (mux) {
-            muxFor(node)?.let { out.getJSONObject("settings").put("multiplex", it) }
-        }
         // Preserve xhttp alpn h2 default when empty (builder already does tls, but old code added h2 for xhttp none)
         // ShardOutboundBuilder handles tls alpn via profile, but keeps xhttp none -> builder adds finalMask only;
         // old outbound added alpn h2 for xhttp+tls empty — mimic if needed:
@@ -378,74 +368,6 @@ object ShardConfigs {
             } catch (_: Exception) {}
         }
         return out
-    }
-
-    /**
-     * Connection multiplexing for [node], or null when it must not be used.
-     *
-     * ## Why xhttp does not need it, and gets it anyway
-     *
-     * XHTTP has its own multiplexer — `xmux`, configured through `extra` and
-     * applied by the fork inside the transport (transport/internet/splithttp,
-     * XmuxManager). Layering xray's SOCKS-side `mux` on top would be a second
-     * multiplexer for no benefit, so on xhttp this stays on for the same reason
-     * it does on ws — [ShardSocksFront] forwards UDP as XUDP, and the
-     * `xudpConcurrency`/`xudpProxyUDP443` pair below is what makes DNS answer on
-     * this transport. Neither is a transport choice; both ride the inbound.
-     *
-     * ## Why this is the single biggest speed win available here
-     *
-     * Without mux every TCP flow the phone opens becomes its own WebSocket over
-     * its own TLS handshake to the node, and each of those handshakes is
-     * deliberately slowed down by the `fm` fragmenter — the published profile
-     * splits the ClientHello into ~110 one-byte TCP segments with a 1 ms delay
-     * between them, so the handshake alone costs the better part of a second
-     * before any request is sent. That cost is paid per flow, and a single web
-     * page opens ten of them.
-     *
-     * Measured against the live pool with the real pinned binary (one node,
-     * 10 parallel 32 KB fetches, three rounds):
-     *
-     * ```
-     *   without mux   1096 / 1045 / 1014 ms      20 TCP connections to the node
-     *   with mux       914 /  181 /  180 ms       2 TCP connections to the node
-     * ```
-     *
-     * The first round is equal because the shared connection is still being
-     * built; everything after it reuses it. On a captured session the count of
-     * one-byte fragmented segments fell from 6797 to 672 for identical work,
-     * which is also why this helps battery: those segments are radio wake-ups.
-     *
-     * Interactive latency while a bulk download is running (the case the user
-     * described as "speed jumps around") improved in the same test from a
-     * median of 824 ms to 117 ms, because a new request no longer has to
-     * complete a fresh fragmented handshake behind the transfer.
-     *
-     * ## Why VLESS only
-     *
-     * Trojan nodes break outright. Verified three times over the whole live
-     * pool: with mux enabled the three reachable Trojan nodes (indices 4, 5 and
-     * 40 of the seed) failed every probe while all twenty VLESS nodes kept
-     * working, and xray logged nothing — the flows simply never complete. So
-     * mux is applied per protocol rather than globally.
-     *
-     * ## Why xudpConcurrency is not optional
-     *
-     * `mux.enabled` alone routes UDP through the mux too, and the fork's plain
-     * UDP-over-mux path did not deliver a single DNS answer in testing
-     * (12 queries, all timed out). Setting `xudpConcurrency` switches UDP to
-     * XUDP, which was verified to answer 10 of 12 — better than the no-mux
-     * baseline on the same node in the same minute. Since SHARD carries all DNS
-     * and QUIC over SOCKS UDP, shipping mux without this would trade speed for
-     * a tunnel that cannot resolve names.
-     */
-    private fun muxFor(node: ShardNode): JSONObject? {
-        if (node.protocol != "vless" && node.protocol != "vmess") return null
-        return com.msnguard.vpn.shard.ShardOutboundBuilder.multiplex(
-            maxInnerConns = MUX_CONCURRENCY,
-            xudpMaxInnerConns = XUDP_CONCURRENCY,
-            xudpProxyUDP443 = "skip",
-        )
     }
 
     /**
@@ -542,7 +464,7 @@ object ShardConfigs {
             // inside error management: a bad node must not stop the healthy
             // ones after it from being tried.
             val built: Pair<JSONObject, JSONObject?>? = try {
-                outbound(context, node, tag, mux = false) to
+                outbound(context, node, tag) to
                     com.msnguard.vpn.shard.ShardOutboundBuilder.echOutbound(node.toShardProfile())
             } catch (e: Exception) {
                 buildErrors[index] = e.message ?: e.javaClass.simpleName
@@ -816,7 +738,7 @@ object ShardConfigs {
         // Keep the Exit outbound un-muxed. WireGuard's UDP handshake needs the
         // plain VLESS transport here; mux can reuse the wrong TLS/SNI session and
         // produces the certificate mismatch seen only on WireGuard Exit.
-        val proxy = outbound(context, node, "proxy", mux = reverseUdp, useCustomIp = useCustomIp)
+        val proxy = outbound(context, node, "proxy", useCustomIp = useCustomIp)
         if (dialViaPort != null && !reverseChain) {
             val stream = proxy.optJSONObject("streamSettings") ?: JSONObject().also { proxy.put("streamSettings", it) }
             val sockopt = stream.optJSONObject("sockopt") ?: JSONObject().also { stream.put("sockopt", it) }
@@ -1425,7 +1347,8 @@ object ShardConfigs {
      * **`shard-dns` is DoH over TCP, not UDP to a resolver.** The first attempt sent
      * sanctioned names to `1.1.1.1:53` over UDP with a rule pointing that at the
      * node, and it failed: 12 queries, all timed out — UDP-over-mux is the known-weak
-     * path, which is the same reason `xudpConcurrency` exists in [muxFor]. DoH over
+     * path, which is the same reason `xudpMaxInnerConns` exists in
+     * ShardOutboundBuilder.multiplexFor. DoH over
      * TCP through the node resolves them in ~900 ms.
      *
      * **`full:challenges.cloudflare.com` in the localhost server is not optional.**

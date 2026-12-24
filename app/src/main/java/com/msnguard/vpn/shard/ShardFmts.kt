@@ -338,6 +338,15 @@ internal object VmessFmt {
             shortId = s("sid")
             spiderX = s("spx")
             mldsa65Verify = s("pqv")
+            // 3.5.52: mux — the reference keeps it on the profile only
+            // (PattNG ProfileItem.kt:24-29); our store is the link, so the
+            // same six fields travel under their own names.
+            muxEnabled = ShardUtils.boolOf(j.optString("mux"))
+            muxMaxInnerConns = s("muxMaxInnerConns")?.toIntOrNull()
+            muxXudpMaxInnerConns = s("muxXudpMaxInnerConns")?.toIntOrNull()
+            muxXudpProxyUDP443 = s("muxXudpProxyUDP443")
+            muxMaxReuseTimes = s("muxMaxReuseTimes")?.toIntOrNull()
+            muxXudpMaxReuseTimes = s("muxXudpMaxReuseTimes")?.toIntOrNull()
         }
     } catch (_: Exception) { null }
 
@@ -348,6 +357,8 @@ internal object VmessFmt {
         "echOutbound", "mode", "xhttpMode", "serviceName", "authority", "seed", "mtu", "tti",
         "extra", "xdriveService", "xdriveSecrets", "xdriveExtra", "browserDialer", "targetStrategy",
         "quicSecurity", "key", "packetEncoding", "pbk", "sid", "spx", "pqv",
+        "mux", "muxMaxInnerConns", "muxXudpMaxInnerConns", "muxXudpProxyUDP443",
+        "muxMaxReuseTimes", "muxXudpMaxReuseTimes",
     )
 }
 

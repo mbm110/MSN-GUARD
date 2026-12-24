@@ -20,6 +20,9 @@ internal object ShardOutboundBuilder {
     fun outbound(profile: ShardProfile, tag: String): JSONObject {
         validate(profile)
         val settings = flatSettings(profile)
+        // 3.5.52: mux is written only when the config turned it on, through the
+        // reference's own rule (multiplexFor); SHARD never forces it.
+        multiplexFor(profile)?.let { settings.put("multiplex", it) }
         val stream = JSONObject()
         val sni = populateTransportSettings(stream, profile)
         populateTlsSettings(stream, profile, sni)
@@ -584,13 +587,64 @@ internal object ShardOutboundBuilder {
         }
     }
 
+    // 3.5.52: the reference's mux defaults (PattNG AppConfig.kt:244-245).
+    // Both are "8" there; the numbers are copied, not invented.
+    const val DEFAULT_MUX_MAX_INNER_CONNS = 8
+    const val DEFAULT_MUX_XUDP_MAX_INNER_CONNS = 8
+
+    /**
+     * 3.5.52: the reference's own mux rule, copied line for line
+     * (PattNG CoreOutboundBuilder.kt:128-178).
+     *
+     * - Only VLESS and VMess carry mux; every other protocol and the XHTTP
+     *   transport stay off even when `muxEnabled` is true
+     *   (CoreOutboundBuilder.kt:133-139).
+     * - XTLS Vision (`flow` set on VLESS) owns the TCP stream, so only the
+     *   XUDP pool is multiplexed: maxInnerConns and maxReuseTimes are left
+     *   out (CoreOutboundBuilder.kt:153-168).
+     * - A value of 0 (or below) means "engine default" for the two inner
+     *   counts; the reference writes DEFAULT_MUX_* then.
+     * - `xudpProxyUDP443` is only written for reject/allow/skip; the core's
+     *   own default is "reject" (CoreOutboundBuilder.kt:164-165).
+     */
+    fun multiplexFor(p: ShardProfile): JSONObject? {
+        // Copied from PattNG CoreOutboundBuilder.kt:131-139: the switch is the
+        // profile's own, false unless it says true; a protocol other than
+        // VLESS/VMess turns it off, and so does the XHTTP transport.
+        var muxEnabled = p.muxEnabled == true
+        val isVless = p.configType == ShardType.VLESS
+        val isVmess = p.configType == ShardType.VMESS
+        if (!(isVless || isVmess)) {
+            muxEnabled = false
+        } else if (p.network?.trim()?.lowercase() == "xhttp") {
+            muxEnabled = false
+        }
+        if (!muxEnabled) return null
+        // Copied from PattNG CoreOutboundBuilder.kt:152-168: XTLS Vision owns
+        // the TCP stream, so only the XUDP pool can be multiplexed.
+        val xtlsFlow = isVless && !p.flow.isNullOrEmpty()
+        return JSONObject().apply {
+            if (!xtlsFlow) {
+                put("maxInnerConns", p.muxMaxInnerConns?.takeIf { it > 0 } ?: DEFAULT_MUX_MAX_INNER_CONNS)
+            }
+            put("xudpMaxInnerConns", p.muxXudpMaxInnerConns?.takeIf { it >= 0 } ?: DEFAULT_MUX_XUDP_MAX_INNER_CONNS)
+            p.muxXudpProxyUDP443
+                ?.takeIf { it == "reject" || it == "allow" || it == "skip" }
+                ?.let { put("xudpProxyUDP443", it) }
+            if (!xtlsFlow) {
+                p.muxMaxReuseTimes?.takeIf { it >= 0 }?.let { put("maxReuseTimes", it) }
+            }
+            p.muxXudpMaxReuseTimes?.takeIf { it >= 0 }?.let { put("xudpMaxReuseTimes", it) }
+        }
+    }
+
     /**
      * Per-outbound multiplex in the shape the pinned core reads
      * (`settings.multiplex`); the outbound-level `mux` object is ignored.
      *
      * @param maxInnerConns streams per inner connection (plain TCP flows)
      * @param xudpMaxInnerConns the same for XUDP flows (UDP needs its own pool,
-     *   or DNS over the node does not resolve — see ShardConfigs.muxFor)
+     *   or DNS over the node does not resolve — see [multiplexFor])
      * @param xudpProxyUDP443 "skip" sends UDP/443 down the plain path instead of
      *   dropping it; the core's default is "reject".
      */

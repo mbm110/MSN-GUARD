@@ -7223,7 +7223,7 @@ class MainActivity : Activity() {
             b.addView(field)
             addRow(host, b)
         }
-        fun switch(key: String, title: String, host: LinearLayout) {
+        fun switch(key: String, title: String, host: LinearLayout, rebuilds: Boolean = false) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -7231,7 +7231,13 @@ class MainActivity : Activity() {
             row.addView(label(title, 14f, INK, TypefaceStyle.REGULAR),
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             val sw = dnsSwitch(switches[key] == true)
-            sw.setOnCheckedChangeListener { _, checked -> switches[key] = checked }
+            sw.setOnCheckedChangeListener { _, checked ->
+                switches[key] = checked
+                // 3.5.52: a switch that shows or hides rows of its own (mux)
+                // rebuilds the form, the way the reference recomposes on the
+                // same state (BaseServerActivity.kt:188).
+                if (rebuilds) rebuild()
+            }
             row.addView(sw)
             addRow(host, row, 4)
         }
@@ -7428,6 +7434,26 @@ class MainActivity : Activity() {
             if (isVmess) {
                 text("password", Strings.t("ID"), form)
                 pick("method", Strings.t("security"), V2Configs.vmessSecurityOptions(), form)
+            }
+            // 3.5.52: mux — the reference's CommonMuxFields
+            // (PattNG BaseServerActivity.kt:178-224), called only from the
+            // VLESS and VMess editors (ServerVlessActivity.kt:37,
+            // ServerVmessActivity.kt:37). The switch is off unless the config
+            // said on, and the four boxes and the UDP/443 pick show only while
+            // it is on (BaseServerActivity.kt:188); empty boxes show the
+            // reference's placeholder 8 (AppConfig.kt:244-245).
+            if (isVless || isVmess) {
+                switch("muxEnabled", Strings.t("Enable Mux"), form, rebuilds = true)
+                if (switches["muxEnabled"] == true) {
+                    text("muxMaxInnerConns", Strings.t("TCP max inner connections"), form, numeric = true,
+                        placeholder = "8")
+                    text("muxMaxReuseTimes", Strings.t("TCP max reuse times"), form, numeric = true)
+                    text("muxXudpMaxInnerConns", Strings.t("XUDP max inner connections"), form, numeric = true,
+                        placeholder = "8")
+                    text("muxXudpMaxReuseTimes", Strings.t("XUDP max reuse times"), form, numeric = true)
+                    pick("muxXudpProxyUDP443", Strings.t("Handling of UDP/443 in mux tunnel"),
+                        listOf("reject", "allow", "skip"), form)
+                }
             }
             if (isTrojan) {
                 text("password", Strings.t("ID"), form)

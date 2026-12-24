@@ -297,6 +297,10 @@ object V2Configs {
         // 3.5.50 item 12: the SOCKS version and the Shadowsocks plugin change
         // what is dialled, so they are part of the identity too.
         p.socksVersion?.toString().orEmpty(), p.ssPlugin.orEmpty(),
+        // 3.5.52: mux changes what is dialled, so it is part of the identity.
+        p.muxEnabled?.toString().orEmpty(), p.muxMaxInnerConns?.toString().orEmpty(),
+        p.muxXudpMaxInnerConns?.toString().orEmpty(), p.muxXudpProxyUDP443.orEmpty(),
+        p.muxMaxReuseTimes?.toString().orEmpty(), p.muxXudpMaxReuseTimes?.toString().orEmpty(),
     ).joinToString("|")
 
     fun keyOfLink(link: String): String? = parseLine(link)?.let(::key)
@@ -827,6 +831,15 @@ object V2Configs {
         add("spx", p.spiderX)
         add("pqv", p.mldsa65Verify)
         add("flow", p.flow)
+        // 3.5.52: mux — the reference keeps it on the profile (PattNG
+        // ProfileItem.kt:24-29) and writes nothing into the link; our store is
+        // the link, so the six fields are written under their own names.
+        p.muxEnabled?.let { add("mux", if (it) "1" else "0") }
+        add("muxMaxInnerConns", p.muxMaxInnerConns?.toString())
+        add("muxXudpMaxInnerConns", p.muxXudpMaxInnerConns?.toString())
+        add("muxXudpProxyUDP443", p.muxXudpProxyUDP443)
+        add("muxMaxReuseTimes", p.muxMaxReuseTimes?.toString())
+        add("muxXudpMaxReuseTimes", p.muxXudpMaxReuseTimes?.toString())
         // Reference PattNG Hysteria2Fmt.kt:72-74:
         //   if (config.obfsPassword.isNotNullEmpty() && !config.obfs.equals("none", ignoreCase = true)) {
         //       dicQuery["obfs"] = if (isGecko) "gecko" else "salamander"
@@ -945,6 +958,13 @@ object V2Configs {
             put("sid", p.shortId.orEmpty())
             put("spx", p.spiderX.orEmpty())
             put("pqv", p.mldsa65Verify.orEmpty())
+            // 3.5.52: mux (see V2Configs.toLink's note).
+            put("mux", p.muxEnabled?.let { if (it) "1" else "0" }.orEmpty())
+            put("muxMaxInnerConns", p.muxMaxInnerConns?.toString().orEmpty())
+            put("muxXudpMaxInnerConns", p.muxXudpMaxInnerConns?.toString().orEmpty())
+            put("muxXudpProxyUDP443", p.muxXudpProxyUDP443.orEmpty())
+            put("muxMaxReuseTimes", p.muxMaxReuseTimes?.toString().orEmpty())
+            put("muxXudpMaxReuseTimes", p.muxXudpMaxReuseTimes?.toString().orEmpty())
         }
         return "vmess://" + ShardUtils.encode(j.toString())
     }
@@ -1219,6 +1239,14 @@ object V2Configs {
         seed("portHoppingInterval", draft.portHoppingInterval)
         seed("bandwidthDown", draft.bandwidthDown)
         seed("bandwidthUp", draft.bandwidthUp)
+        // 3.5.52: mux — the reference's editor state (PattNG ServerUiState.kt:55-60):
+        // the switch off unless the profile says on; the two inner counts empty
+        // (the boxes show the reference's placeholder 8); reuse times empty;
+        // the UDP/443 pick blank.
+        seed("muxMaxInnerConns", draft.muxMaxInnerConns?.toString())
+        seed("muxXudpMaxInnerConns", draft.muxXudpMaxInnerConns?.toString())
+        seed("muxMaxReuseTimes", draft.muxMaxReuseTimes?.toString())
+        seed("muxXudpMaxReuseTimes", draft.muxXudpMaxReuseTimes?.toString())
 
         picks["network"] = draft.network ?: "tcp"
         picks["method"] = draft.method.orEmpty()
@@ -1251,6 +1279,8 @@ object V2Configs {
         // is a pick, not a value a save puts back on its own (the first-save
         // comparison in the round-trip test would see the difference).
         picks["browserDialer"] = draft.browserDialerMode.orEmpty()
+        picks["muxXudpProxyUDP443"] = draft.muxXudpProxyUDP443.orEmpty()
+        switches["muxEnabled"] = draft.muxEnabled == true
         switches["allowInsecure"] = draft.insecure == true
         switches["enableSessionResumption"] = draft.enableSessionResumption == true
         return EditorState(texts, picks, switches)
@@ -1443,6 +1473,26 @@ object V2Configs {
             quicSecurity = draft.quicSecurity,
             quicKey = draft.quicKey,
             packetEncoding = draft.packetEncoding,
+            // 3.5.52: mux — only the VLESS and VMess editors show these controls
+            // (PattNG ServerVlessActivity.kt:37, ServerVmessActivity.kt:37), so
+            // only those two read them; any other type keeps what the link
+            // brought, the same rule as the other hidden fields above.
+            muxEnabled = if (isVless || isVmess) {
+                // 3.5.52: the switch off on a profile that never carried mux must
+                // not write false into the link — the imported null stays null so
+                // the first save keeps the identity (V2RoundTripTest's first-save
+                // rule). An explicit off on a profile that was on writes false.
+                when {
+                    switches["muxEnabled"] == true -> true
+                    draft.muxEnabled == true -> false
+                    else -> draft.muxEnabled
+                }
+            } else draft.muxEnabled,
+            muxMaxInnerConns = if (isVless || isVmess) t("muxMaxInnerConns").toIntOrNull() else draft.muxMaxInnerConns,
+            muxXudpMaxInnerConns = if (isVless || isVmess) t("muxXudpMaxInnerConns").toIntOrNull() else draft.muxXudpMaxInnerConns,
+            muxXudpProxyUDP443 = if (isVless || isVmess) picks["muxXudpProxyUDP443"]?.ifBlank { null } else draft.muxXudpProxyUDP443,
+            muxMaxReuseTimes = if (isVless || isVmess) t("muxMaxReuseTimes").toIntOrNull() else draft.muxMaxReuseTimes,
+            muxXudpMaxReuseTimes = if (isVless || isVmess) t("muxXudpMaxReuseTimes").toIntOrNull() else draft.muxXudpMaxReuseTimes,
         )
         // Hysteria2 keeps TLS (the reference's validateProtocolConfig sets it);
         // MASQUE is TLS with allowInsecure off and alpn h3 unless h2/h3 is set.

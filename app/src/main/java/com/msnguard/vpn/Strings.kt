@@ -1478,6 +1478,16 @@ object Strings {
         "kcp seed" to Triple("kcp seed", "KCP سید", "kcp seed"),
         "path" to Triple("path", "مسیر", "path"),
         "xdrive service" to Triple("xdrive service", "سرویس xdrive", "xdrive 服务"),
+        // 3.5.52: mux labels — the reference's own strings
+        // (PattNG values/strings.xml:237-243, 874; values-fa/strings.xml:234-240;
+        // values-zh-rCN/strings.xml:234-240).
+        "Enable Mux" to Triple("Enable Mux", "فعال کردن Mux", "启用 Mux 多路复用"),
+        "Lowers handshake latency, but may reduce throughput for streaming, downloads, or speed tests" to Triple("Lowers handshake latency, but may reduce throughput for streaming, downloads, or speed tests", "Lowers handshake latency, but may reduce throughput for streaming, downloads, or speed tests", "降低握手延迟，但可能影响视频、下载及测速吞吐"),
+        "TCP max inner connections" to Triple("TCP max inner connections", "حداکثر اتصالات داخلی TCP", "TCP 最大内部连接数"),
+        "TCP max reuse times" to Triple("TCP max reuse times", "حداکثر استفاده مجدد TCP", "TCP 最大复用次数"),
+        "XUDP max inner connections" to Triple("XUDP max inner connections", "حداکثر اتصالات داخلی XUDP", "XUDP 最大内部连接数"),
+        "XUDP max reuse times" to Triple("XUDP max reuse times", "حداکثر استفاده مجدد XUDP", "XUDP 最大复用次数"),
+        "Handling of UDP/443 in mux tunnel" to Triple("Handling of UDP/443 in mux tunnel", "مدیریت UDP/443 در تونل MUX", "UDP/443 流量处理方式"),
         "xdrive remote folder" to Triple("xdrive remote folder", "پوشه راه دور xdrive", "xdrive 远程文件夹"),
         "xdrive secrets, comma separated (Google Drive: ClientID,ClientSecret,RefreshToken; S3: AccessKey,SecretKey[,SessionToken])" to Triple("xdrive secrets, comma separated (Google Drive: ClientID,ClientSecret,RefreshToken; S3: AccessKey,SecretKey[,SessionToken])", "رمزهای xdrive، جدا شده با ویرگول (Google Drive: ClientID,ClientSecret,RefreshToken; S3: AccessKey,SecretKey[,SessionToken])", "xdrive 密钥，逗号分隔 (Google Drive: ClientID,ClientSecret,RefreshToken; S3: AccessKey,SecretKey[,SessionToken])"),
         "xdrive Extra raw JSON, format: { XDriveObject } (s3, template, xmux…)" to Triple("xdrive Extra raw JSON, format: { XDriveObject } (s3, template, xmux…)", "خام JSON xdrive Extra، قالب: { XDriveObject } (s3, template, xmux…)", "xdrive Extra 原始 JSON，格式： { XDriveObject } (s3, template, xmux…)"),

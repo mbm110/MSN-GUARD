@@ -12,6 +12,15 @@ data class ShardProfile(
     var method: String? = null,
     var flow: String? = null,
     var username: String? = null,
+    // 3.5.52: the reference's per-profile mux (PattNG ProfileItem.kt:24-29).
+    // Mux is OFF unless the config says so — CoreOutboundBuilder.kt:131 reads
+    // `muxEnabled == true` and the default is null/false.
+    var muxEnabled: Boolean? = null,
+    var muxMaxInnerConns: Int? = null,
+    var muxXudpMaxInnerConns: Int? = null,
+    var muxXudpProxyUDP443: String? = null,
+    var muxMaxReuseTimes: Int? = null,
+    var muxXudpMaxReuseTimes: Int? = null,
     var network: String? = null,
     var headerType: String? = null,
     var host: String? = null,
