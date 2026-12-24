@@ -43,10 +43,12 @@ class V2SaveRefusalTest {
         val body = svc.substringAfter("private fun startV2Tunnel")
         val refusalAt = body.indexOf("V2Configs.refusal(profile)")
         assertTrue("the refusal must guard the session start", refusalAt >= 0)
-        val after = body.substring(refusalAt)
-        assertTrue(
-            "a refused profile must not stay pinned as the running session",
-            after.contains("pinnedV2Id = null") || after.contains("pinnedV2Id = null;"),
+        val pinAt = body.indexOf("pinnedV2Id = V2Session.key(", refusalAt)
+        assertTrue("the pin must be written after the refusal gate", pinAt > refusalAt)
+        val gate = body.substring(refusalAt, pinAt)
+        assertFalse(
+            "3.5.51 piece one item 1: a refused profile keeps the start link's pin — it is not cleared",
+            gate.contains("pinnedV2Id = null"),
         )
     }
 }

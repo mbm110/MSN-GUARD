@@ -104,7 +104,8 @@ class Hysteria2Negation(unittest.TestCase):
         self.assertIn("obfsPassword = if (obfsOff) null else givenPwd", FMTS)
 
     def test_builder_uses_the_references_own_condition(self):
-        self.assertIn('if (pwd.isNotEmpty() && obfs != "none") {', BUILDER)
+        self.assertIn('if (pwd.isNotEmpty() && (obfs == "salamander" || obfs == "gecko")) {', BUILDER)
+        # 3.5.51 piece one item 3: a lone password (no mask named) never becomes salamander.
         self.assertIn('put("type", "salamander"); put("settings", settings)', BUILDER)
         # gecko selects the packetSize, it does not swap the mask type
         self.assertIn('if (obfs == "gecko") {', BUILDER)
