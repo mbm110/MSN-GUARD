@@ -498,9 +498,9 @@ object ShardConfigs {
          * [ShardCoreCheck.outboundProblem]; a null here keeps the shape check
          * only (JVM tests have no core binary to run).
          */
-        helperCheck: ((JSONObject) -> String?)? = null,
         /** 3.5.51 piece-two item 5: judges the node inside the tunnel's own config. */
         tunnelCheck: ((ShardNode) -> String?)? = null,
+        helperCheck: ((JSONObject) -> String?)? = null,
     ): ProbeBatch {
         val inbounds = JSONArray()
         val outbounds = JSONArray().put(

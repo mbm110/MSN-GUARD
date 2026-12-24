@@ -63,8 +63,12 @@ class FourStateVerdict(unittest.TestCase):
         self.assertIn('fun outboundProblem(', CORE_CHECK)
         self.assertIn('cancel: () -> Boolean = { false },', CORE_CHECK)
         # the tester still hands the core's verdict to probeBatch
-        self.assertIn("ShardCoreCheck.outboundProblem(context, ech)", TESTER)
-        self.assertIn('buildErrors[index] = "echOutbound: $why"', CONFIGS)
+        # 3.5.51 piece-two item 5: the tester judges the helper inside the node's own
+        # tunnel config; the single path runs the core over the tunnel's whole config.
+        self.assertIn("ShardConfigs.echHelperProblem(context, node) { cancelFlag() }", TESTER)
+        self.assertIn("ShardCoreCheck.configProblem(", CONFIGS)
+        self.assertIn('is Verdict.Unchecked -> "not checked: " + v.reason', CORE_CHECK)
+        self.assertIn('if (why.startsWith("echOutbound")) why else "echOutbound: $why"', CONFIGS)
         # the JVM path that injects no checker keeps its default
         self.assertIn("helperCheck: ((JSONObject) -> String?)? = null,", CONFIGS)
 

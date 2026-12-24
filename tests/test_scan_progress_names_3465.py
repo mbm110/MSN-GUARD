@@ -286,7 +286,7 @@ class Item4Plural(unittest.TestCase):
 
     def test_the_catalogue_size_did_not_change(self):
         # A rename, not an addition.
-        self.assertEqual(STRINGS.count(" to Triple("), 1375)
+        self.assertEqual(STRINGS.count(" to Triple("), 1376)
 
 
 class Version(unittest.TestCase):

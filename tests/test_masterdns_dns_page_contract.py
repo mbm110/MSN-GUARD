@@ -547,7 +547,9 @@ class DnsDial(unittest.TestCase):
         self.assertIn("if (masterDnsSwitchPending) {", UI)
         self.assertIn("masterDnsSwitchPending = false", UI)
         # Guarded so a finishing activity cannot start a service.
-        self.assertIn("if (!isFinishing && !isDestroyed) toggleTunnel()", UI)
+        # 3.5.51 piece-two item 1: the queued start also requires its own generation.
+        self.assertIn("if (!isFinishing && !isDestroyed && masterDnsSwitchSeq == seq) toggleTunnel()", UI)
+        self.assertIn("val seq = masterDnsSwitchSeq", UI)
 
     def test_no_new_engine_or_service_logic(self):
         d = self.dial()
@@ -720,8 +722,9 @@ class MainDialNeverDialsDns(unittest.TestCase):
     def test_the_big_dial_is_wired_to_the_guarded_handler(self):
         self.assertIn("setOnClickListener { onMainDialTapped() }", UI)
         self.assertEqual(UI.count("onMainDialTapped()"), 2)
-        # The DNS bar's else branch and the swap keep the shared path untouched.
-        self.assertIn('if (!isFinishing && !isDestroyed) toggleTunnel()', UI)
+        # 3.5.51 piece-two item 1: the swap's queued start also carries its own
+        # generation; the big dial itself keeps the shared path.
+        self.assertIn('if (!isFinishing && !isDestroyed && masterDnsSwitchSeq == seq) toggleTunnel()', UI)
 
     def test_stop_half_is_untouched(self):
         d = self.dial()
@@ -1148,7 +1151,10 @@ class SwapSafety(unittest.TestCase):
         self.assertIn("val stillSelected", body)
         self.assertIn("val stillDns = selectedProtocol == Protocol.MASTERDNS", body)
         self.assertIn("if (stillSelected && stillDns) {", body)
-        self.assertIn("if (!isFinishing && !isDestroyed) toggleTunnel()", body)
+        # 3.5.51 piece-two item 1: the queued start only runs for its own generation.
+        self.assertIn("val seq = masterDnsSwitchSeq", body)
+        self.assertIn("masterDnsSwitchSeq == seq", body)
+        self.assertIn("if (!isFinishing && !isDestroyed && masterDnsSwitchSeq == seq) toggleTunnel()", body)
 
     def test_seq_moves_on_every_clear(self):
         dial = UI[UI.index("private fun onMasterDnsDialTapped("):UI.index("private fun stopForMasterDnsDial(")]

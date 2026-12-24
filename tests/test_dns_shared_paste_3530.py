@@ -21,5 +21,7 @@ class SharedPaste(unittest.TestCase):
         self.assertNotIn('AetherLinkSettings.write',paste)
         self.assertNotIn('AetherLinkStore.save',paste)
     def test_invalid_clipboard_explains_both_formats(self):
-        self.assertIn('Clipboard has no link this app reads: DNS (masterdns, stormdns, cottendns, soar, slipnet, pmd, PingNG-MasterDNS)',body('pasteMasterDnsLink'))
+        # 3.5.51 piece-two item 3: the lead-in plus the single scheme list, not a hand-typed list.
+        self.assertIn('Clipboard has no link this app reads',body('pasteMasterDnsLink'))
+        self.assertIn('DnsClipboardImport.allSchemesText()',body('pasteMasterDnsLink'))
 if __name__=='__main__': unittest.main()
