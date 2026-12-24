@@ -80,7 +80,11 @@ class V351Piece2FixTest {
         assertTrue("the refusal must not schedule a retry: $fail", fail.contains("allowAutoReconnect = false"))
         // the notification's Reconnect action starts the stored config again; the
         // stored config is the V2 one that carries the pin (protocol marker V2-*)
-        val reconnect = body.substring(body.indexOf("ACTION_RECONNECT ->"), body.indexOf("ACTION_NOTIFICATION_HEALTH"))
+        // the notification's Reconnect branch: from its label to the next
+        // action label of the same `when`
+        val from = body.indexOf("ACTION_RECONNECT ->")
+        val next = Regex("\\n {12}[A-Z_]+ -> ").find(body, from + 30)?.range?.first ?: body.length
+        val reconnect = body.substring(from, next)
         assertTrue("the notification reconnect must start the stored config", reconnect.contains("startTunnel(config)"))
         assertFalse("the notification reconnect must not erase the pin", reconnect.contains("pinnedV2Id = null"))
         // and the connect path reads the pin before anything else

@@ -141,11 +141,11 @@ object V2Configs {
         isHy2: Boolean,
         obfsPick: String?,
         draft: ShardProfile,
-        nb: (String) -> String?,
+        field: (String) -> String?,
     ): String? = if (!isHy2) draft.obfsPassword else when {
         obfsPick == "none" -> null
         obfsPick == null && !draft.obfs.isNullOrBlank() -> null
-        else -> nb("obfsPassword")
+        else -> field("obfsPassword")
     }
 
     /** 3.5.49 item 21: duplicate keys and keys without a value in a link's query. */

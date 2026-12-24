@@ -664,7 +664,7 @@ object ShardConfigs {
         logLevel: String = "warning",
         browserDnsTcp: Boolean = false,
         useCustomIp: Boolean = false,
-        dialViaPort: Int = 0,
+        dialViaPort: Int? = null,
         reverseChain: Boolean = false,
         reverseUdp: Boolean = false,
     ): String? {
