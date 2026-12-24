@@ -218,7 +218,10 @@ class V351Piece2FixTest {
         val batchFn = cfg.substring(cfg.indexOf("fun probeBatch("))
         assertTrue(
             "the batch must keep the tunnel check's answer verbatim",
-            batchFn.contains("if (tunnelCheck != null || why.startsWith(\"echOutbound\")) why else \"echOutbound: \${'$'}why\""),
+            batchFn.contains(
+                "if (tunnelCheck != null || why.startsWith(" + '"' + "echOutbound" + '"' + ")) why else " +
+                    '"' + "echOutbound: " + '$' + "why" + '"',
+            ),
         )
         assertTrue("the batch must hand the node's real port to the check", batchFn.contains("tunnelCheck.invoke(node, basePort + index)"))
     }
