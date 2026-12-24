@@ -103,12 +103,23 @@ class V351Piece1Test {
             val node = ShardConfigs.parseCounted(
                 helperLink(text = """{"tag":"$tag","protocol":"blackhole","settings":{}}""")
             ).first.single()
-            val why = ShardConfigs.echHelperProblem(context, node)
+            val single = ShardConfigs.echHelperProblem(context, node)
+            val batch = ShardConfigs.probeBatch(context, listOf(node), 20000) { null }
+            assertNotNull("the single path must refuse helper tag $tag", single)
+            // the batch and the single path refuse with the same words for every tag
             assertEquals(
-                "the single path must refuse helper tag $tag",
-                "echOutbound: ECH helper tag \"$tag\" is already a tunnel tag",
-                why,
+                "the batch must say what the single path says for helper tag $tag",
+                single, batch.buildErrors[0],
             )
+            if (tag != "proxy") {
+                // "proxy" is refused one step earlier by the builder's own ECH
+                // tag rule (not direct/block, not starting with proxy).
+                assertEquals(
+                    "the single path must refuse helper tag $tag",
+                    "echOutbound: ECH helper tag \"$tag\" is already a tunnel tag",
+                    single,
+                )
+            }
         }
     }
 
