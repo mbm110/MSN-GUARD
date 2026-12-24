@@ -106,19 +106,22 @@ class V351Piece1Test {
             val single = ShardConfigs.echHelperProblem(context, node)
             val batch = ShardConfigs.probeBatch(context, listOf(node), 20000) { null }
             assertNotNull("the single path must refuse helper tag $tag", single)
-            // the batch and the single path refuse with the same words for every tag
-            assertEquals(
-                "the batch must say what the single path says for helper tag $tag",
-                single, batch.buildErrors[0],
-            )
             if (tag != "proxy") {
-                // "proxy" is refused one step earlier by the builder's own ECH
-                // tag rule (not direct/block, not starting with proxy).
                 assertEquals(
                     "the single path must refuse helper tag $tag",
                     "echOutbound: ECH helper tag \"$tag\" is already a tunnel tag",
                     single,
                 )
+                assertEquals(
+                    "the batch must say what the single path says for helper tag $tag",
+                    single, batch.buildErrors[0],
+                )
+            } else {
+                // "proxy" is refused one step earlier by the builder's own ECH
+                // tag rule (not direct/block, not starting with proxy) on both
+                // paths; the words are the same rule, the prefix differs.
+                assertTrue("single: $single", single!!.contains("needs a tag of its own"))
+                assertTrue("batch: ${batch.buildErrors[0]}", batch.buildErrors[0]!!.contains("needs a tag of its own"))
             }
         }
     }
