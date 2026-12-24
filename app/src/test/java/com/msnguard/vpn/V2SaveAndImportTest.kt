@@ -61,10 +61,12 @@ class V2SaveAndImportTest {
     // ---- item 9: the obfuscation negation is honoured in the outbound ----
 
     @Test fun hysteria2ObfsNoneWritesNoUdpMaskInTheOutbound() {
+        // 3.5.51 piece two, fix 2 (the user's decision): the negation and its
+        // password are kept in the link — nothing is masked, nothing is sent
         val p = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443?security=tls&obfs=none&obfs-password=s3cret#hy2-none")
         assertNotNull(p)
-        assertNull("obfs=none must store no obfuscation kind", p!!.obfs)
-        assertNull("obfs=none must not keep the old obfs password", p.obfsPassword)
+        assertEquals("obfs=none keeps the negation as written", "none", p!!.obfs)
+        assertEquals("obfs=none keeps the password beside the negation", "s3cret", p.obfsPassword)
         assertTrue(
             "the ignored obfs password must be named: " + ShardOutboundBuilder.notes(p),
             ShardOutboundBuilder.notes(p).any { it.contains("obfs-password") },
@@ -84,7 +86,8 @@ class V2SaveAndImportTest {
         val st = V2Configs.editorState(draft)
         val saved = V2Configs.fromEditor(draft, draft.configType, st.texts, st.picks, st.switches)
         val link = V2Configs.toLink(saved)
-        assertFalse("an explicit none is not written back as an obfs: $link", link.contains("obfs=none"))
+        assertTrue("the link keeps the negation: $link", link.contains("obfs=none"))
+        assertTrue("the link keeps the password beside the negation: $link", link.contains("obfs-password=s3cret"))
         val reopened = V2Configs.parseLine(link)!!
         val out = ShardOutboundBuilder.outbound(reopened, "proxy")
         val fm = out.getJSONObject("streamSettings").optJSONObject("finalmask")
