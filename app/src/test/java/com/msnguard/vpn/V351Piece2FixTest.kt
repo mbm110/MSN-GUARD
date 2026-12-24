@@ -64,7 +64,7 @@ class V351Piece2FixTest {
         // that link and see the same refusal — nothing else is dialled.
         val pin = V2Session.key("card-1", refusedLink)
         assertEquals(refusedLink, V2Session.reconnectLink(pin, null))
-        assertEquals(why, V2Configs.refusal(V2Configs.parseLine(V2Session.reconnectLink(pin, null))!!))
+        assertEquals(why, V2Configs.refusal(V2Configs.parseLine(V2Session.reconnectLink(pin, null)!!)!!))
     }
 
     @Test fun aRefusedStartSchedulesNoAutoReconnectAndTheNotificationReconnectReadsThePin() {
@@ -116,7 +116,7 @@ class V351Piece2FixTest {
         // echHelperProblem already answers with "echOutbound: …" (or the core's
         // own words); wrapping it again must not produce a double prefix
         for (src in listOf(mgr, warp)) {
-            assertFalse("no path may prefix the helper answer again", Regex("lastError = \"echOutbound: \\$echWhy\"").containsMatchIn(src))
+            assertFalse("no path may prefix the helper answer again", src.contains("lastError = \"echOutbound: \$echWhy\""))
         }
         // and every production caller hands the connect's own listen host, port
         // and log level to the check, not a stand-in
