@@ -1400,7 +1400,7 @@ object V2Configs {
                     else -> kept.joinToString("\n").ifBlank { null }
                 }
             },
-            obfsPassword = obfsPasswordAfterPick(isHy2, obfsPick, draft, nb)
+            obfsPassword = obfsPasswordAfterPick(isHy2, obfsPick, draft, ::nb)
             minPacketSize = if (isHy2) nb("minPacketSize") else draft.minPacketSize,
             maxPacketSize = if (isHy2) nb("maxPacketSize") else draft.maxPacketSize,
             portHopping = if (isHy2) nb("portHopping") else draft.portHopping,
