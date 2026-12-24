@@ -122,7 +122,7 @@ class UntouchedFieldsSurviveSave(unittest.TestCase):
         self.assertIn("else draft.remoteDNS,", V2)
         self.assertIn("else draft.mtu,", V2)
         self.assertIn("else draft.obfs,", V2)
-        self.assertIn("obfsPassword = obfsPasswordAfterPick(isHy2, obfsPick, draft) { nb(it) }", V2)
+        self.assertIn("obfsPassword = obfsPasswordAfterPick(isHy2, obfsPick, draft) { nb(it) },", V2)
         self.assertIn("else draft.minPacketSize,", V2)
         self.assertIn("else draft.maxPacketSize,", V2)
         self.assertIn("else draft.portHopping,", V2)

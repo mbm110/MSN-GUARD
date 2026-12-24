@@ -1402,7 +1402,7 @@ object V2Configs {
             // (parseNotes), so it is named at the next connect and never read
             // as an unknown mask.
             parseNotes = notesAfterObfsPick(isHy2, obfsPick, draft),
-            obfsPassword = obfsPasswordAfterPick(isHy2, obfsPick, draft) { nb(it) }
+            obfsPassword = obfsPasswordAfterPick(isHy2, obfsPick, draft) { nb(it) },
             minPacketSize = if (isHy2) nb("minPacketSize") else draft.minPacketSize,
             maxPacketSize = if (isHy2) nb("maxPacketSize") else draft.maxPacketSize,
             portHopping = if (isHy2) nb("portHopping") else draft.portHopping,
