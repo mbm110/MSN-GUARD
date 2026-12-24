@@ -2967,6 +2967,13 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                 stopTunnel()
             }
             ACTION_DISCONNECT -> {
+                // 3.5.51 piece-two fix 2, item 1: a stop that is not the DNS
+                // bar's own swap stop — the tile, the notification, another
+                // caller — ends the queued DNS swap, with the page open or closed.
+                val swapStop = intent.getLongExtra(DnsSwitchGuard.EXTRA_SWAP_STOP, -1L)
+                if (swapStop < 0L || swapStop != DnsSwitchGuard.armedGeneration()) {
+                    DnsSwitchGuard.retire()
+                }
                 // The one place that means "the user wants this off". Auto-reconnect
                 // reads this latch and stays out of the way.
                 userInitiatedStop.set(true)

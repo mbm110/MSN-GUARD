@@ -180,6 +180,80 @@ class Item4Runner(unittest.TestCase):
         self.assertEqual(1, self.runner.exit_code(0, 0, 0, True, missing=1))
         self.assertEqual(1, self.runner.exit_code(0, 0, 0, True, missing=0, not_run=1))
 
+    def test_the_main_wiring_fails_on_a_missing_class_and_on_discovered_but_not_run(self):
+        self.assertEqual(1, self.runner.exit_code(0, 0, 0, True, missing=1))
+        self.assertEqual(1, self.runner.exit_code(0, 0, 0, True, missing=0, not_run=1))
+
+    # ---- round 3: the environment classification, on both runner paths ----
+
+    def _classify(self, last_line):
+        return self.runner.classify("t", "Traceback\n  File \"x.py\", line 1\n" + last_line)
+
+    def test_a_network_rate_limit_is_an_environment_error_on_the_main_path(self):
+        code, env = self._classify("urllib.error.HTTPError: HTTP Error 429: Too Many Requests")
+        self.assertEqual(0, len(code)); self.assertEqual(1, len(env))
+        for line in ("urllib.error.URLError: <urlopen error [Errno 110] Connection timed out>",
+                     "urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>",
+                     "urllib.error.HTTPError: HTTP Error 503: Service Unavailable",
+                     "requests.exceptions.ConnectionError: HTTPSConnectionPool(host='x', port=443): Max retries exceeded",
+                     "socket.timeout: timed out"):
+            code, env = self._classify(line)
+            self.assertEqual(0, len(code), line); self.assertEqual(1, len(env), line)
+
+    def test_a_network_rate_limit_is_an_environment_error_on_the_module_path(self):
+        # the module-level path uses the same classifier, not a whole-traceback match:
+        # a module whose test raises the rate limit is an environment error
+        import tempfile, textwrap
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "test_mod_rate.py"), "w", encoding="utf-8") as f:
+                f.write(textwrap.dedent("""
+                    import urllib.error
+                    def test_fetch():
+                        raise urllib.error.HTTPError("https://x", 429, "Too Many Requests", {}, None)
+                """))
+            ran, code, env = self.runner.run_module_level_tests(d)
+        self.assertEqual(1, ran)
+        self.assertEqual(0, len(code), code)
+        self.assertEqual(1, len(env), env)
+
+    def test_the_module_path_reads_only_the_last_line_like_the_main_path(self):
+        # a code failure that merely mentions JAVA_HOME in its message stays a code failure
+        import tempfile, textwrap
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "test_mod_code.py"), "w", encoding="utf-8") as f:
+                f.write(textwrap.dedent("""
+                    def test_quote():
+                        raise AssertionError("'x' not found in '# JAVA_HOME'")
+                """))
+            ran, code, env = self.runner.run_module_level_tests(d)
+        self.assertEqual(1, ran)
+        self.assertEqual(1, len(code), code)
+        self.assertEqual(0, len(env), env)
+
+    def test_a_single_skipped_test_is_red(self):
+        # one skipped test among passing ones is not a green suite
+        xml = {"A": '<testsuite name="A" tests="3" failures="0" errors="0" skipped="1">'
+                    '<testcase classname="A" name="t1"/><testcase classname="A" name="t2"/>'
+                    '<testcase classname="A" name="t3"><skipped/></testcase></testsuite>'}
+        self.assertNotEqual(0, self._report(xml))
+        # and on the python path a skipped test is reported and fails the run
+        self.assertEqual(1, self.runner.skips_are_failures(skipped=1))
+        self.assertEqual(0, self.runner.skips_are_failures(skipped=0))
+
+    def test_a_missing_test_method_is_red_even_when_its_class_reports(self):
+        # the class reports two of its three methods: the third one is gone
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "TEST-A.xml"), "w", encoding="utf-8") as f:
+                f.write('<testsuite name="A" tests="2" failures="0" errors="0" skipped="0">'
+                        '<testcase classname="A" name="t1"/><testcase classname="A" name="t2"/></testsuite>')
+            inc = []
+            rc = self.runner.report_jvm(
+                d, started_at=0, incomplete=inc, expected=["A"],
+                expected_methods=["A.t1", "A.t2", "A.t3"],
+            )
+            self.assertNotEqual(0, rc)
+            self.assertTrue(any("test method(s)" in x for x in inc), inc)
+
 
 class Item5CheckContext(unittest.TestCase):
     """The helper check gets the connect's own config on every path.

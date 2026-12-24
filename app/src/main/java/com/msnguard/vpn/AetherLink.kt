@@ -138,6 +138,14 @@ object AetherLink {
         VALUE_DROPPED,
         /** A key is kept in extras: the link carries it, this app has no setting. */
         NOT_APPLIED,
+        /**
+         * The `sni` value is refused as a whole: a name in its list is not a
+         * server name (it carries a separator such as `;`, an address, or is
+         * empty). The list is cut on commas only; a semicolon is not a separator.
+         */
+        SNI_REFUSED,
+        /** Text followed the link; it was not read as part of it and is kept in the log. */
+        TEXT_AFTER_LINK,
     }
 
     /** What parsing produced: settings, the notes worth showing, or a refusal. */
@@ -296,8 +304,15 @@ object AetherLink {
 
     /** Reads a link. Never throws: a link this file cannot read is a [Outcome.No]. */
     fun parse(text: String?): Outcome {
-        val raw = (linkIn(text) ?: text?.trim()).orEmpty()
+        val whole = text?.trim().orEmpty()
+        val raw = (linkIn(whole) ?: whole).trim()
         if (!raw.startsWith(SCHEME)) return Outcome.No(Reason.NOT_A_LINK)
+        // 3.5.51 piece two, fix 2: text that followed the link was cut away to
+        // read the link; it is never dropped in silence — it is said in a note.
+        val after = whole.substring(whole.indexOf(raw) + raw.length).trim()
+        val trailingText = after.isNotEmpty() &&
+            // not another link of a list, with whatever separator sits before it
+            !after.startsWith(SCHEME) && !after.trimStart(',', ';', '،', ' ', '\n', '\t').startsWith(SCHEME)
         val uri = try {
             URI(fixIllegal(raw))
         } catch (_: Exception) {
@@ -305,6 +320,7 @@ object AetherLink {
         }
         val query = queryOf(uri)
         val notes = mutableListOf<Note>()
+        if (trailingText) notes += Note.TEXT_AFTER_LINK
 
         // A link that turns the tunnel off entirely is not this app's to apply.
         when (query["psiphon"]) {
@@ -348,7 +364,12 @@ object AetherLink {
         val sni = if (query.containsKey("masque_sni_mode") || query.containsKey("masque_sni")) {
             sniFromMode(query["masque_sni_mode"], query["masque_sni"], notes)
         } else {
-            sniOf(query["sni"])
+            // 3.5.51 piece two, fix 2: a refused list is said in words, never
+            // dropped in silence — the whole value is refused, not one name of it.
+            val raw = query["sni"]
+            val value = sniOf(raw)
+            if (value == null && !raw.isNullOrBlank()) notes += Note.SNI_REFUSED
+            value
         }
         val dns = canonicalList(query["dns"], ",")
         val exitLoc = query["exit_loc"]?.replace(Regex("\\s+"), "")?.uppercase()?.ifEmpty { null }

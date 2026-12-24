@@ -29,8 +29,39 @@ import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "tests")
-ENV_HINTS = ("javac", "No such file or directory: 'javac'", "JAVA_HOME")
+# What makes a failure an environment error and not a code failure: a tool the
+# machine lacks, or the network refusing a download (a rate limit, a timeout,
+# a name that does not resolve). Read on the LAST line of the traceback only.
+ENV_HINTS = (
+    "No such file or directory: 'javac'",
+    "No such file or directory: 'java'",
+    "JAVA_HOME is not set",
+    "HTTP Error 429",
+    "Too Many Requests",
+    "HTTP Error 5",
+    "urlopen error",
+    "Temporary failure in name resolution",
+    "Connection timed out",
+    "Connection refused",
+    "Max retries exceeded",
+    "socket.timeout",
+    "timed out",
+)
 START_MARKER = os.environ.get("SUITE_START_FILE", "/tmp/suite-start")
+
+
+def is_env_error(last_line):
+    """True when the exception's own last line names a missing tool or a
+    network refusal. A code failure that merely quotes such a word in its
+    message ("'x' not found in '# JAVA_HOME'") is read by its exception type
+    first and is never an environment error."""
+    head = last_line.split(":", 1)[0]
+    if re.match(r"^(AssertionError|assertion|AssertionFailed)", head):
+        return False
+    return any(hint in last_line for hint in ENV_HINTS) or (
+        head.startswith(("urllib.error.", "requests.exceptions.", "socket.timeout", "ConnectionResetError",
+                         "TimeoutError", "ConnectionError"))
+    )
 
 
 def classify(case, tb, kind="FAIL"):
@@ -40,20 +71,32 @@ def classify(case, tb, kind="FAIL"):
     runner's own included (fix 2, item 4)."""
     text = tb.strip().splitlines()[-1] if tb.strip() else ""
     entry = f"{case} [{kind}] {text}"
-    # The tool must be what the exception itself names — a missing javac in the
-    # "No such file or directory: 'javac'" the OS raised — not a word that
-    # merely appears in a message a test printed (a test that quotes this
-    # runner's own text says JAVA_HOME too).
-    missing_tool = re.search(r"No such file or directory: '(?:javac|java)'", text)
-    if missing_tool:
+    if is_env_error(text):
         return [], [entry]
     return [entry], []
 
 
-def exit_code(code_failures, env_errors, jvm_failures, jvm_ran, missing=0, not_run=0):
+ENV_SKIP_REASONS = (
+    "CI-only", "ci-only", "not installed", "requires a device", "needs a device",
+    "not available on this machine", "no toolchain", "skipped on this host",
+)
+
+
+def is_environment_skip(reason):
+    """True when a skip names the machine condition it waits for. Such a skip
+    is reported and does not fail the run; any other skip does."""
+    return any(word in (reason or "") for word in ENV_SKIP_REASONS)
+
+
+def skips_are_failures(skipped):
+    """A test that was skipped did not run; the suite is not green while any is."""
+    return skipped
+
+
+def exit_code(code_failures, env_errors, jvm_failures, jvm_ran, missing=0, not_run=0, skipped=0):
     """1 when anything failed, when the JVM suite did not run, or when tests
     were discovered but not run (a crashed or half-executed suite), 0 otherwise."""
-    if code_failures or env_errors or jvm_failures or missing or not_run:
+    if code_failures or env_errors or jvm_failures or missing or not_run or skipped:
         return 1
     return 0 if jvm_ran else 1
 
@@ -160,11 +203,10 @@ def run_module_level_tests(directory):
             fn()
         except Exception:
             tb = traceback.format_exc()
-            text = tb.strip().splitlines()[-1] if tb.strip() else ""
-            if any(hint in tb for hint in ENV_HINTS):
-                env.append(f"{label} [ERROR] {text}")
-            else:
-                code.append(f"{label} [FAIL] {text}")
+            # the same classifier as the main path, on the last line only
+            c, e = classify(label, tb, "ERROR")
+            code += c
+            env += e
     return ran, code, env
 
 
@@ -186,6 +228,17 @@ def run_python_suite():
     if note:
         print(note)
     code_failures, env_errors = [], []
+    # A skipped test did not pass. A skip is accepted only when it names the
+    # machine condition it waits for (an environment skip: no toolchain, no
+    # device, CI-only); a skip with no such reason is a failure.
+    hard_skips = [
+        (case, reason) for case, reason in result.skipped
+        if not is_environment_skip(reason)
+    ]
+    if hard_skips:
+        print("PYTHON SUITE: SKIPPED — " + ", ".join(
+            f"{case} ({reason[:80]})" for case, reason in hard_skips[:6]))
+        code_failures.append(f"{len(hard_skips)} skipped test(s) (a skipped test did not pass)")
     for case, tb in list(result.failures) + list(result.errors):
         text = tb.strip().splitlines()[-1] if tb.strip() else ""
         kind = "ERROR" if (case, tb) in result.errors else "FAIL"
@@ -233,7 +286,7 @@ def expected_test_methods(root=ROOT):
     return sorted(set(out))
 
 
-def report_jvm(directory, started_at, incomplete=None, expected=None):
+def report_jvm(directory, started_at, incomplete=None, expected=None, expected_methods=None):
     """Failure count of this run's JVM XML, or None when this run has none.
 
     None means NOT RUN: no XML, or every XML is older than [started_at].
@@ -244,7 +297,7 @@ def report_jvm(directory, started_at, incomplete=None, expected=None):
     green; [incomplete] (a list, when the caller passes one) gets a reason.
     """
     expected = expected if expected is not None else expected_jvm_tests(ROOT)
-    expected_methods = expected_test_methods()
+    expected_methods = expected_methods if expected_methods is not None else expected_test_methods()
     files = sorted(glob.glob(os.path.join(directory, "*.xml")))
     if not files:
         print(f"JVM SUITE: NOT RUN — no test results in {directory} ({len(expected)} test class(es) in the tree)")
@@ -259,6 +312,7 @@ def report_jvm(directory, started_at, incomplete=None, expected=None):
         return None
     total = failures = errors = skipped = 0
     zero = []
+    skipped_one = []
     for f in fresh:
         r = ET.parse(f).getroot()
         t = int(r.get("tests", 0))
@@ -274,6 +328,8 @@ def report_jvm(directory, started_at, incomplete=None, expected=None):
         # first test) or with every test skipped is not a pass for that class
         if t == 0 or (t > 0 and sk == t):
             zero.append(r.get("name"))
+        if sk > 0:
+            skipped_one.append(f"{r.get('name')} ({sk})")
     reported = {os.path.basename(f)[5:-4] for f in fresh}
     missing = sorted(set(expected) - reported)
     if stale:
@@ -283,6 +339,11 @@ def report_jvm(directory, started_at, incomplete=None, expected=None):
         )
         if incomplete is not None:
             incomplete.append(f"{stale} stale result file(s)")
+    if skipped_one:
+        # a test that did not run did not pass: one skipped test is red
+        print("JVM SUITE: SKIPPED — " + ", ".join(skipped_one[:6]))
+        if incomplete is not None:
+            incomplete.append(f"{sum(int(x.split('(')[1][:-1]) for x in skipped_one)} skipped JVM test(s)")
     if zero:
         print(
             f"JVM SUITE: INCOMPLETE — {len(zero)} result file(s) of this run hold no "
@@ -313,7 +374,7 @@ def report_jvm(directory, started_at, incomplete=None, expected=None):
         )
         if incomplete is not None:
             incomplete.append(f"{len(missing)} test class(es) without a result")
-    if stale or missing or zero or missing_methods:
+    if stale or missing or zero or missing_methods or skipped_one:
         return max(failures + errors, 1)
     print(f"JVM SUITE: tests={total} failures={failures} errors={errors} skipped={skipped}")
     return failures + errors

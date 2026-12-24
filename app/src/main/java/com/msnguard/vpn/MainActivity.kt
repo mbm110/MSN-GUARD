@@ -631,20 +631,16 @@ class MainActivity : Activity() {
                         // 3.5.51 piece-two fix 2, item 1: only the DISCONNECTED
                         // the swap's own stop caused fires the second half; one that
                         // came from the tile, the notification's stop or the user
-                        // retires the swap instead.
-                        val ownStop = dnsSwapStopInFlight == dnsSwitchGuard.armedGeneration()
-                        dnsSwapStopInFlight = -1L
-                        if (!ownStop) {
-                            masterDnsSwitchPending = false
-                            dnsSwitchGuard.retire()
-                        }
+                        // retires the swap instead — with the page open or closed,
+                        // because the guard is the service's as well.
+                        if (!dnsSwitchGuard.onDisconnected()) masterDnsSwitchPending = false
                         // each armed swap has its own generation; the two facts
                         // are re-checked INSIDE the post, against the state at
                         // fire time. A retired swap (user stop, rail change, main
                         // dial) never fires.
                         val seq = dnsSwitchGuard.armedGeneration()
                         window.decorView.post {
-                            if (isFinishing || isDestroyed || !dnsSwitchGuard.fire(seq)) return@post
+                            if (isFinishing || isDestroyed || !dnsSwitchGuard.takeIfStillArmed(seq)) return@post
                             masterDnsSwitchPending = false
                             val stillSelected = !(preferences()
                                 .getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: "").isBlank()
@@ -3373,11 +3369,8 @@ class MainActivity : Activity() {
     @Volatile private var masterDnsSwitchPending: Boolean = false
 
     /** Generation of the pending swap; a stale timeout must not clear a newer one. */
-    /** 3.5.51 piece-two fix 2, item 1: the queued DNS swap's generation guard. */
-    private val dnsSwitchGuard = DnsSwitchGuard()
-
-    /** The swap whose own stop is on its way; -1 when none. */
-    @Volatile private var dnsSwapStopInFlight: Long = -1L
+    /** 3.5.51 piece-two fix 2, item 1: the queued DNS swap's generation guard (process-wide). */
+    private val dnsSwitchGuard: DnsSwitchGuard get() = DnsSwitchGuard
 
     /** Marker for the one-time "nothing is selected" migration of the DNS page. */
     private val MASTERDNS_SELECTION_V2 = "masterdns_selection_v2"
@@ -7972,6 +7965,20 @@ class MainActivity : Activity() {
                     },
                 12f, palette.muted,
             ).apply { setPadding(0, dp(10), 0, 0) })
+        }
+        // 3.5.51 piece two, fix 2: what the reader refused or cut away is said
+        // here in words — never dropped in silence.
+        parsed.notes.forEach { note ->
+            val said = when (note) {
+                AetherLink.Note.SNI_REFUSED ->
+                    Strings.t("Server name refused: a name in the sni list is not a server name (a semicolon is not a list separator; use commas)")
+                AetherLink.Note.TEXT_AFTER_LINK ->
+                    Strings.t("Text after the link was not read as part of it")
+                else -> null
+            }
+            if (said != null) {
+                body.addView(label(said, 12f, palette.muted).apply { setPadding(0, dp(10), 0, 0) })
+            }
         }
 
         val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
@@ -17330,11 +17337,15 @@ class MainActivity : Activity() {
         v2ConfigSwitchGeneration++
         pendingV2Session = null
         pendingV2Origin = false
-        // The swap's own stop is remembered, so the DISCONNECTED it causes is
-        // told apart from a stop that came from the tile, the notification or
-        // the user — any of those retires the swap instead.
-        dnsSwapStopInFlight = dnsSwitchGuard.armedGeneration()
-        startService(Intent(this, MsnGuardVpnService::class.java).setAction(MsnGuardVpnService.ACTION_DISCONNECT))
+        // The swap's own stop is marked, so the DISCONNECTED it causes is told
+        // apart from a stop that came from the tile, the notification or the
+        // user — any of those retires the swap instead. The mark travels with
+        // the intent too: the service reads it and does not retire the swap itself.
+        val ownStop = dnsSwitchGuard.ownStop()
+        startService(
+            Intent(this, MsnGuardVpnService::class.java).setAction(MsnGuardVpnService.ACTION_DISCONNECT)
+                .putExtra(DnsSwitchGuard.EXTRA_SWAP_STOP, ownStop)
+        )
         showDisconnected(Strings.t("Disconnecting"))
     }
 

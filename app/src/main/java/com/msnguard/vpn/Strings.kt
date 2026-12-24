@@ -1563,6 +1563,16 @@ object Strings {
         "Alter ID" to Triple("Alter ID", "آلتر آیدی", "Alter ID"),
         "XHTTP extra" to Triple("XHTTP extra", "اضافهٔ XHTTP", "XHTTP 附加"),
         "ML-DSA-65 verify" to Triple("ML-DSA-65 verify", "تأیید ML-DSA-65", "ML-DSA-65 验证"),
+        "Server name refused: a name in the sni list is not a server name (a semicolon is not a list separator; use commas)" to Triple(
+            "Server name refused: a name in the sni list is not a server name (a semicolon is not a list separator; use commas)",
+            "نام سرور رد شد: یکی از نام‌های فهرست sni نام سرور نیست (نقطه‌ویرگول جداکننده‌ی فهرست نیست؛ با ویرگول جدا کنید)",
+            "服务器名称被拒绝：sni 列表中的一个名称不是服务器名称（分号不是列表分隔符；请使用逗号）",
+        ),
+        "Text after the link was not read as part of it" to Triple(
+            "Text after the link was not read as part of it",
+            "متن بعد از لینک جزء لینک خوانده نشد",
+            "链接后的文本未被读取为链接的一部分",
+        ),
     )
 
     /** Translate [key] into the active language, falling back to English. */

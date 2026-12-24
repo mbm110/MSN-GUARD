@@ -690,30 +690,19 @@ object ShardConfigs {
         // 3.5.51 piece one item 2: the single paths refuse a tunnel-tag helper
         // with the same words the batch uses.
         ShardCoreCheck.helperTagConflict(ech, ShardCoreCheck.TUNNEL_TAGS)?.let { return "echOutbound: $it" }
-        return try {
-            // 3.5.51 piece-two item 5: the core judges the helper inside the
-            // tunnel's own config — its in / in-http inbounds, the real proxy
-            // protocol and settings, policy, dns, routing and fakedns — not
-            // beside a stand-in shell.
-            // 3.5.51 piece-two fix item 4: the connect's own config — its listen
-            // host, port, log level and the flags the caller dials with — not a
-            // fixed stand-in shell.
-            // Fix item 4: the field is named once here (a definite refusal and an
-            // unfinished check alike), so the batch, the queue, the pinned and
-            // the WARP paths carry the same reason and never a double prefix.
-            // A helper the core loads is null — accepted, not a refusal.
-            ShardCoreCheck.configProblem(
-                context,
-                tunnelConfig(
-                    context, node, listenHost, port, logLevel,
-                    browserDnsTcp = browserDnsTcp, useCustomIp = useCustomIp,
-                    dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp,
-                ),
-                cancel,
-            )?.let { "echOutbound: $it" }
-        } catch (e: Exception) {
-            "echOutbound: not checked: " + (e.message ?: e.javaClass.simpleName)
-        }
+        // 3.5.51 piece two, fix 2, round 3: ONE build. This is the same check
+        // every connect runs (ShardManager.checkAndBuild): the config is built
+        // once from the connect's own arguments, the core is asked about that
+        // same text, and that text is what a connect launches. A helper the
+        // core loads is null — accepted, not a refusal.
+        val launched = ShardManager.checkAndBuild(
+            context, node, listenHost, port, logLevel,
+            browserDnsTcp = browserDnsTcp, useCustomIp = useCustomIp,
+            dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp,
+            cancel = cancel,
+        )
+        val why = if (launched == null) ShardManager.lastError else null
+        return why?.let { "echOutbound: $it" }
     }
 
     /**
