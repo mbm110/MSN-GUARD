@@ -241,7 +241,7 @@ class ObfsAndRebuild(unittest.TestCase):
         has(self, V2, 'obfs = if (isHy2) obfsPick else draft.obfs,')
         # 3.5.51 item 7: none drops the mask password that was carried with a
         # mask; a lone obfs-password (no mask carried) stays untouched.
-        has(self, V2, 'obfsPassword = obfsPasswordAfterPick(isHy2, obfsPick, draft, nb)')
+        has(self, V2, 'obfsPassword = obfsPasswordAfterPick(isHy2, obfsPick, draft) { nb(it) }')
         has(self, V2, 'obfsPick == "none" -> null')
         has(self, V2, 'obfsPick == null && !draft.obfs.isNullOrBlank() -> null')
 
