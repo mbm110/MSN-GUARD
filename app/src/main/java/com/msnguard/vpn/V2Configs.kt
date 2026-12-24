@@ -1227,7 +1227,12 @@ object V2Configs {
         // from a packet size or "salamander" from a password wrote a kind the
         // draft never had on a save that touched nothing (toLink then put the
         // guessed name back into the link). No inference: blank reads as none.
-        picks["obfs"] = draft.obfs?.trim()?.takeIf { it.isNotEmpty() } ?: "none"
+        // The pick shows what the builder will build (the reference's own rule,
+        // ServerHysteria2Activity.kt:69): a password with no mask named is a
+        // salamander mask, so the editor says "salamander" — never "none" over a
+        // profile that connects with a mask.
+        picks["obfs"] = draft.obfs?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (!draft.obfsPassword.isNullOrBlank()) "salamander" else "none"
         picks["security"] = if (isMasque) "tls" else draft.security.orEmpty()
         picks["alpn"] = draft.alpn.orEmpty()
         picks["fingerPrint"] = draft.fingerPrint.orEmpty()

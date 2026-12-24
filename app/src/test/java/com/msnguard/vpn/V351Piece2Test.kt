@@ -225,11 +225,12 @@ class V351Piece2Test {
             e.message
         }
         assertEquals("the connect refusal must carry the same words", why.second + "; connect refused", thrown)
-        // a profile that reaches notes() (known mask without a password, or a lone
-        // password) never hears that a salamander mask was written
+        // fix 2 round 3 (the user's decision): a lone password DOES build the
+        // salamander mask, and the note says so honestly — it never claims a
+        // mask for the unknown name above
         val lone = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443?obfs-password=s3cr3t#hy2-lone")!!
         val loneNotes = ShardOutboundBuilder.notes(lone)
-        assertTrue("a lone password must be named: $loneNotes", loneNotes.any { it.contains("obfs-password") && it.contains("no mask is written") })
-        assertFalse("no note may claim a salamander mask was written", loneNotes.any { it.contains("wrote salamander") })
+        assertTrue("a lone password is named: $loneNotes",
+            loneNotes.any { it == "obfs-password with no obfs mask: the salamander mask is built from the password" })
     }
 }

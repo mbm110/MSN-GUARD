@@ -167,15 +167,20 @@ class QueryKeys(unittest.TestCase):
 class ObfsNoInference(unittest.TestCase):
     """item 3 — the obfs kind is only what the link carried."""
 
-    def test_editor_state_does_not_guess_the_obfs_kind(self):
+    def test_editor_state_shows_what_the_builder_builds(self):
+        # 3.5.51 piece two, fix 2 round 3 (the user's decision, the reference's
+        # rule, ServerHysteria2Activity.kt:69): a password with no mask named is
+        # a salamander mask, so the editor shows "salamander" over it; a profile
+        # with neither shows "none". No guess from a packet size.
         state = V2[V2.index("fun editorState("):]
         state = state[:state.index("fun tcpUserTimeoutApplies(")] if "fun tcpUserTimeoutApplies(" in state else state
         self.assertNotIn('picks["obfs"] = when', state)
-        self.assertIn('picks["obfs"] = draft.obfs?.trim()?.takeIf { it.isNotEmpty() } ?: "none"', state)
+        self.assertIn('picks["obfs"] = draft.obfs?.trim()?.takeIf { it.isNotEmpty() }', state)
+        self.assertIn('?: if (!draft.obfsPassword.isNullOrBlank()) "salamander" else "none"', state)
 
     def test_jvm_test_pins_the_three_cases(self):
-        self.assertIn("fun obfsKindIsOnlyWhatTheLinkCarried", JVM)
-        self.assertIn('assertEquals("a save must not invent an obfs kind", null, reopened.obfs)', JVM)
+        self.assertIn("fun anUntouchedSaveKeepsTheTunnelTheLinkCarried", JVM)
+        self.assertIn('assertEquals("a save names the mask the password builds", "salamander", saved.obfs)', JVM)
         self.assertIn('assertEquals("a save must not invent gecko", null, assertRoundTrip(sizes).obfs)', JVM)
 
 

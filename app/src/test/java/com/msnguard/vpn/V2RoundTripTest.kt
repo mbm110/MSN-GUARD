@@ -464,15 +464,20 @@ class V2RoundTripTest {
 
     // ---- 3.5.46 item 3: the obfs kind is only what the link carried ----
 
-    @Test fun obfsKindIsOnlyWhatTheLinkCarried() {
-        // obfs-password alone used to invent salamander, a packet size alone
-        // used to invent gecko: an untouched save wrote that kind into the link.
+    @Test fun anUntouchedSaveKeepsTheTunnelTheLinkCarried() {
+        // fix 2 round 3 (the user's decision, the reference's condition): a
+        // password with no mask named IS a salamander mask — the builder builds
+        // it and toLink names it, as the reference does (Hysteria2Fmt.kt:72-74).
+        // So an untouched save of such a link writes obfs=salamander; the tunnel
+        // itself does not change (the same mask, the same password).
         val pwOnly = "hysteria2://pw@192.0.2.1:443?obfs-password=s3cr3t#hy2-pw"
         val draft = profileOf(pwOnly)
         assertEquals("the link names no obfs", null, draft.obfs)
-        assertEquals("none", V2Configs.editorState(draft).picks["obfs"])
-        val reopened = assertRoundTrip(pwOnly)
-        assertEquals("a save must not invent an obfs kind", null, reopened.obfs)
+        assertEquals("salamander", V2Configs.editorState(draft).picks["obfs"])
+        val saved = save(draft, V2Configs.editorState(draft))
+        assertEquals("a save names the mask the password builds", "salamander", saved.obfs)
+        val reopened = profileOf(V2Configs.toLink(saved))
+        assertEquals("salamander", reopened.obfs)
         assertEquals("s3cr3t", reopened.obfsPassword)
 
         val sizes = "hysteria2://pw@192.0.2.1:443?minPacketSize=512&maxPacketSize=1200#hy2-sz"

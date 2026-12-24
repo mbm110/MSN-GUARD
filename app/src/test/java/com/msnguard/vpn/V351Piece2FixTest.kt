@@ -131,52 +131,35 @@ class V351Piece2FixTest {
     // ---- item 4: the check context is the real connect's config; one reason ----
 
     @Test fun theHelperCheckJudgesTheConfigTheConnectWillLoad() {
-        val node = ShardConfigs.parseCounted(
-            "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none&type=ws&security=tls" +
-                "&sni=example.com&ech=aGVsbG8%3D#with-ech"
-        ).first.single()
-        // the single check must build the tunnel config with the connect's own
-        // listen host, port and log level — a stand-in 0.0.0.0:10808 shell is
-        // not what the core loads at connect
+        // fix 2 round 3: the helper check is a shell over the ONE build — the
+        // same ShardManager.checkAndBuild every connect runs. It no longer
+        // builds a config of its own, so the checked config IS the launched one
+        // by construction, on every path.
         val text = File("src/main/java/com/msnguard/vpn/ShardConfigs.kt").readText()
         val fn = text.substring(text.indexOf("fun echHelperProblem("), text.indexOf("fun appendEchOutbound("))
-        assertFalse("the check must not build a fixed stand-in config", fn.contains("\"0.0.0.0\", 10808"))
-        assertTrue("the check must take the connect's own listen host, port and log level",
-            Regex("listenHost: String[^)]*port: Int[^)]*logLevel: String").containsMatchIn(fn))
-        // the config handed to the core is built from exactly the connect's own
-        // arguments (whitespace-insensitive: the call is written over lines)
-        val call = Regex("tunnelConfig\\(\\s*context, node, listenHost, port, logLevel,").find(fn)
-        assertNotNull("the check must build the same config the connect loads", call)
+        assertFalse("the check must not build a config of its own", fn.contains("tunnelConfig("))
+        assertTrue("the check must go through the one build", fn.contains("ShardManager.checkAndBuild("))
+        // and it must hand over the connect's own flags to that build
         for (flag in listOf("browserDnsTcp = browserDnsTcp", "useCustomIp = useCustomIp",
             "dialViaPort = dialViaPort", "reverseChain = reverseChain", "reverseUdp = reverseUdp")) {
-            assertTrue("the connect's dial flag must reach the checked config: $flag", fn.contains(flag))
+            assertTrue("the connect's dial flag must reach the one build: $flag", fn.contains(flag))
         }
     }
 
     @Test fun theRefusalIsNotPrefixedTwiceOnThePinnedQueueAndWarpPaths() {
         val mgr = File("src/main/java/com/msnguard/vpn/ShardManager.kt").readText()
         val warp = File("src/main/java/com/msnguard/vpn/WarpExitManager.kt").readText()
-        // echHelperProblem already answers with "echOutbound: …" (or the core's
-        // own words); wrapping it again must not produce a double prefix
+        // fix 2 round 3: no connect path wraps a helper answer again — the
+        // paths do not call the helper check at all; they run the one build,
+        // whose answer is the core's own words
         for (src in listOf(mgr, warp)) {
-            assertFalse("no path may prefix the helper answer again", src.contains("lastError = \"echOutbound: \$echWhy\""))
-            assertFalse("no path may prefix the answer in the log either", src.contains("\$TAG echOutbound: \$echWhy"))
-        }
-        // and every production caller hands the connect's own listen host, port
-        // and log level to the check, not a stand-in
-        for (src in listOf(mgr, warp)) {
-            assertTrue(
-                "the check must receive the connect's own config",
-                Regex("echHelperProblem\\(\\s*context, node, \\{[^}]*\\}, listenHost, port, logLevel").containsMatchIn(src),
-            )
+            assertFalse("no path may run the helper-only check beside the one build", src.contains("ShardConfigs.echHelperProblem("))
+            assertFalse("no path may prefix the answer", src.contains("lastError = \"echOutbound: "))
+            assertTrue("the path runs the one build", src.contains("checkAndBuild("))
         }
         val core = ShardCoreCheck.helperTagConflict(
             JSONObject("""{"tag":"in","protocol":"blackhole","settings":{}}"""), ShardCoreCheck.TUNNEL_TAGS)!!
         assertEquals("ECH helper tag \"in\" is already a tunnel tag", core)
-        // the builder's own reason is the whole answer: no path adds a second
-        // "echOutbound:" in front of it
-        val single = "echOutbound: " + core
-        assertEquals("the single answer is already the whole reason", 1, Regex("echOutbound:").findAll(single).count())
     }
 
     @Test fun theBatchAndTheSinglePathsGiveTheSameReasonAndTheBatchHandsTheRealPort() {
@@ -232,39 +215,35 @@ class V351Piece2FixTest {
         assertTrue("startSmartSplit must exist", splitStart >= 0)
         val splitEnd = Regex("\\n    (?:private |internal )?fun ").find(mgr, splitStart + 10)?.range?.first ?: mgr.length
         val split = mgr.substring(splitStart, splitEnd)
-        // the Smart Split path asks the core about the candidate's own config —
-        // the one it writes and launches below — not the node-only config
-        assertTrue("Smart Split must ask the core about its own candidate config", split.contains("ShardCoreCheck.configProblem(context, splitConfig)"))
-        // a definite refusal drops the candidate; an unfinished check does not
-        assertTrue("Smart Split must refuse only a definite refusal", split.contains("!splitWhy.startsWith(\"not checked:\")"))
+        // fix 2 round 3: the candidate's own config is built ONCE by the one
+        // build, the core is asked about that same text, and a refusal — definite
+        // or unfinished — drops the candidate with the reason in lastError
+        assertTrue("Smart Split must go through the one build", split.contains("val splitConfig = checkAndBuild("))
+        assertTrue("the reason must land in lastError", split.contains("lastError = \"Smart Split"))
+        assertFalse("an unfinished check is a refusal too", split.contains("!splitWhy.startsWith(\"not checked:\")"))
         // and the config it checks is the one it launches
-        val checkAt = split.indexOf("ShardCoreCheck.configProblem(context, splitConfig)")
+        val checkAt = split.indexOf("val splitConfig = checkAndBuild(")
         val launchAt = split.indexOf("val splitFile = ShardConfigs.writeConfig(context, \"tunnel.json\", splitConfig)")
-        assertTrue("the check must come before the launch of the same config", checkAt in 0 until launchAt)
+        assertTrue("the one build must come before the launch of the config it built", checkAt in 0 until launchAt)
     }
 
     // ---- item 6: the note for none is exact ----
 
     @Test fun theNonePickHasItsOwnExactNote() {
+        // the user's decision (3.5.51 piece two, fix 2): the negation and its
+        // password are kept; the note says the fate of the password
         val draft = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443?obfs=salamander&obfs-password=s3cr3t#hy2-e")!!
         val st = V2Configs.editorState(draft)
         val saved = V2Configs.fromEditor(
             draft, draft.configType, HashMap(st.texts), HashMap(st.picks).apply { put("obfs", "none") }, st.switches,
         )
-        assertNull("none must store no mask", saved.obfs)
-        assertNull("none must drop the password that came with the mask", saved.obfsPassword)
-        // 3.5.51 piece-two fix item 6: the drop is recorded on the profile at the
-        // save, so it is named at the next connect and never read as an unknown
-        // mask.
-        assertTrue(
-            "the saved profile must carry the none note: ${saved.parseNotes}",
-            saved.parseNotes?.lines()?.any { it == "obfs=none: the mask was removed by the user; no mask is written" } == true,
-        )
+        assertEquals("none must be stored as the negation", "none", saved.obfs)
+        assertFalse("the password is kept", saved.obfsPassword.isNullOrBlank())
         val notes = ShardOutboundBuilder.notes(saved)
         assertTrue("the none pick must be named: $notes", notes.any { it.contains("obfs=none") })
         assertFalse("none must not be called an unknown mask: $notes", notes.any { it.contains("unknown obfuscation") })
         val note = notes.first { it.contains("obfs=none") }
-        assertTrue("the note must say the mask was removed, not kept: $note", note.contains("removed"))
-        assertTrue("the note must say no mask is written: $note", note.contains("no mask is written"))
+        assertTrue("the note must say no mask is built: $note", note.contains("no mask is built"))
+        assertTrue("the note must say the password is kept and not sent: $note", note.contains("obfs-password stays in the link and is not sent"))
     }
 }

@@ -111,7 +111,7 @@ class V351Fix2RealPathTest {
         val dir = org.junit.rules.TemporaryFolder().apply { create() }.newFolder("accept")
         standInCore(dir, """echo "Configuration OK."
             exit 0""")
-        val launched = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning")
+        val launched = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning", cancel = { false })
         assertNotNull("an accepted config is launched: ${ShardManager.lastError}", launched)
         // the launched text is the config the connect's own arguments build
         assertEquals(
@@ -126,7 +126,7 @@ class V351Fix2RealPathTest {
         val dir = org.junit.rules.TemporaryFolder().apply { create() }.newFolder("refuse")
         standInCore(dir, """echo "Failed to start: failed to load config files: [\$4]: failed to decode config: bad helper"
             exit 23""")
-        val launched = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning")
+        val launched = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning", cancel = { false })
         assertNull("a config the core refuses is never launched", launched)
         // the core's own words, with no second prefix on top
         assertEquals("the core refuses it: failed to decode config: bad helper", ShardManager.lastError)
@@ -139,7 +139,7 @@ class V351Fix2RealPathTest {
         File(dir, "geosite.dat").writeText("geosite")
         File(dir, "geoip.dat").writeText("geoip")
         ShardCoreCheck.testPaths = ShardCoreCheck.Paths(File(dir, "missing-core"), dir, dir.absolutePath, dir.absolutePath)
-        val launched = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning")
+        val launched = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning", cancel = { false })
         assertNull("an unchecked config is never launched", launched)
         assertTrue("the reason is in lastError: ${ShardManager.lastError}",
             ShardManager.lastError?.startsWith("not checked:") == true)

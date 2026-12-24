@@ -53,20 +53,22 @@ class V351Piece2Fix2Test {
         val tile = File("src/main/java/com/msnguard/vpn/MsnGuardTileService.kt").readText()
         val service = File("src/main/java/com/msnguard/vpn/MsnGuardVpnService.kt").readText()
 
-        // (a) the DISCONNECTED receiver must NOT retire the generation: the
-        //     swap's own stop arrives through here and its second half must run
+        // (a) the DISCONNECTED receiver asks the guard: the swap's own stop keeps
+        //     the waiter, any other stop retires it — inside the guard
         val receiveAt = main.indexOf("if (masterDnsSwitchPending) {")
         assertTrue("the receiver branch must exist", receiveAt >= 0)
         val branch = main.substring(receiveAt, receiveAt + 1400)
-        assertFalse("the receiver must not retire the generation", branch.contains("masterDnsSwitchSeq++"))
-        assertTrue("the receiver must fire the armed swap by its generation", branch.contains("masterDnsSwitchSeq == seq"))
+        assertTrue("the receiver asks the guard", branch.contains("dnsSwitchGuard.onDisconnected()"))
+        assertFalse("the receiver must not retire by its own hand", branch.contains("masterDnsSwitchSeq++"))
 
         // (b) a tile tap must never start the DNS transport (it opens the app)
         val tileStart = tile.substring(tile.indexOf("// Connect."), tile.length)
         assertTrue("a tile tap must not start the DNS transport", tileStart.contains("CoreConfig.isDnsTransport(config)"))
 
-        // (c) the notification's stop action is handled by the service
-        assertTrue("the service must handle the notification stop", service.contains("ACTION_NOTIFICATION_STOP"))
+        // (c) the service retires the swap on any stop that is not the swap's own —
+        //     the tile's and the notification's stop arrive here, page open or closed
+        val stop = service.substring(service.indexOf("ACTION_DISCONNECT -> {"), service.indexOf("ACTION_DISCONNECT -> {") + 900)
+        assertTrue("the service must retire a foreign stop", stop.contains("DnsSwitchGuard.retire()"))
     }
 
     // ---- item 2: the aether link cut ----
@@ -124,15 +126,11 @@ class V351Piece2Fix2Test {
         val at = mgr.indexOf("private fun connectOne(")
         assertTrue("connectOne must exist", at >= 0)
         val one = mgr.substring(at, at + 4000)
-        val checkAt = one.indexOf("ShardConfigs.echHelperProblem(")
-        val configAt = one.indexOf("ShardConfigs.tunnelConfig(")
-        assertTrue("the check comes first", checkAt >= 0 && configAt > checkAt)
-        val checkCall = one.substring(checkAt, one.indexOf(")", checkAt))
-        val configCall = one.substring(configAt, one.indexOf(")", configAt))
-        // the launched config is built with the caller's own IP rule; the check
-        // must be told the same rule, in the same words
-        assertEquals("the checked config and the launched config must carry the same IP rule",
-            configCall.contains("useCustomIp"), checkCall.contains("useCustomIp"))
+        // fix 2 round 3: the queue path builds its config once, through the one
+        // build, with the queue's own IP rule (the default: the SHARD pool's
+        // custom IP); the checked config and the launched config are one text
+        assertTrue("the queue path runs the one build", one.contains("checkAndBuild(context, node, listenHost, port, logLevel, browserDnsTcp = true)"))
+        assertFalse("the queue path does not build a second config", one.contains("ShardConfigs.tunnelConfig("))
     }
 
     // ---- item 6: the none note ----

@@ -87,7 +87,7 @@ class V351Fix2SameConfigTest {
         val plainNode = node("192.0.2.2", withHelper = false)
 
         // the queue path's own arguments
-        val queue = ShardManager.checkAndBuild(context, helperNode, "127.0.0.1", 21080, "warning", browserDnsTcp = true)
+        val queue = ShardManager.checkAndBuild(context, helperNode, "127.0.0.1", 21080, "warning", browserDnsTcp = true, cancel = { false })
         assertNotNull(queue)
         assertEquals(
             ShardConfigs.tunnelConfig(context, helperNode, "127.0.0.1", 21080, "warning", browserDnsTcp = true),
@@ -95,7 +95,7 @@ class V351Fix2SameConfigTest {
         )
         // the pinned path: the address is the user's (no custom IP)
         val pinned = ShardManager.checkAndBuild(
-            context, helperNode, "127.0.0.1", 21081, "warning", browserDnsTcp = true, useCustomIp = false,
+            context, helperNode, "127.0.0.1", 21081, "warning", browserDnsTcp = true, useCustomIp = false, cancel = { false },
         )
         assertNotNull(pinned)
         assertEquals(
@@ -105,7 +105,7 @@ class V351Fix2SameConfigTest {
         // the WARP path: its own dial flags
         val warp = ShardManager.checkAndBuild(
             context, plainNode, "127.0.0.1", 21082, "warning",
-            dialViaPort = 21083, reverseChain = true, reverseUdp = true,
+            dialViaPort = 21083, reverseChain = true, reverseUdp = true, cancel = { false },
         )
         assertNotNull(warp)
         assertEquals(
@@ -116,7 +116,7 @@ class V351Fix2SameConfigTest {
             warp,
         )
         // a node with no helper is checked the same way on the single paths
-        assertNotNull(ShardManager.checkAndBuild(context, plainNode, "127.0.0.1", 21084, "warning"))
+        assertNotNull(ShardManager.checkAndBuild(context, plainNode, "127.0.0.1", 21084, "warning", cancel = { false }))
     }
 
     @Test fun aRefusedConfigIsNeverLaunchedOnAnySinglePath() {
@@ -126,9 +126,9 @@ class V351Fix2SameConfigTest {
             "echo \"Failed to start: failed to load config files: [\$4]: failed to decode config: bad helper\"\nexit 23",
         )
         val n = node("192.0.2.1", withHelper = true)
-        assertNull(ShardManager.checkAndBuild(context, n, "127.0.0.1", 21080, "warning", browserDnsTcp = true))
+        assertNull(ShardManager.checkAndBuild(context, n, "127.0.0.1", 21080, "warning", browserDnsTcp = true, cancel = { false }))
         assertEquals("the core refuses it: failed to decode config: bad helper", ShardManager.lastError)
-        assertNull(ShardManager.checkAndBuild(context, n, "127.0.0.1", 21081, "warning", browserDnsTcp = true, useCustomIp = false))
+        assertNull(ShardManager.checkAndBuild(context, n, "127.0.0.1", 21081, "warning", browserDnsTcp = true, useCustomIp = false, cancel = { false }))
     }
 
     // ---- the batches: what is true today, said exactly ----
@@ -148,7 +148,7 @@ class V351Fix2SameConfigTest {
     // that part is open, and the report says so.
 
     private fun tunnelCheckOf(): (ShardNode, Int) -> String? = { node, port ->
-        val config = ShardManager.checkAndBuild(context, node, "127.0.0.1", port, "warning")
+        val config = ShardManager.checkAndBuild(context, node, "127.0.0.1", port, "warning", cancel = { false })
         if (config == null) ShardManager.lastError else null
     }
 

@@ -134,7 +134,10 @@ class TunnelGateCheckTest {
         assertFalse("a refused helper must not connect", ok)
         assertTrue(
             "lastError was '${ShardManager.lastError}'",
-            ShardManager.lastError.startsWith("echOutbound:"),
+            // fix 2 round 3: the connect paths check the whole config through the
+            // ONE build (ShardManager.checkAndBuild) and answer with the core's
+            // own words — the field name is no longer put in front of them
+            ShardManager.lastError.startsWith("the core refuses it:"),
         )
     }
 

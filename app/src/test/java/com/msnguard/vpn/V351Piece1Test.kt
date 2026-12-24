@@ -158,27 +158,38 @@ class V351Piece1Test {
         return (0 until (udp?.length() ?: 0)).map { udp!!.getJSONObject(it).optString("type") }
     }
 
-    @Test fun aLoneObfsPasswordWritesNoSalamanderMask() {
+    @Test fun aLoneObfsPasswordBuildsTheSalamanderMaskAndSaysSo() {
+        // the user's decision (3.5.51 piece two, fix 2), the reference's own
+        // condition: a password with no mask named builds salamander
         val p = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443?obfs-password=s3cr3t#hy2-pwonly")!!
         assertNull("the link names no mask", p.obfs)
         assertEquals("s3cr3t", p.obfsPassword)
         val types = maskTypes(ShardOutboundBuilder.outbound(p, "proxy"))
-        assertFalse("a lone obfs-password must not become a salamander mask: $types", types.contains("salamander"))
+        assertTrue("a lone obfs-password builds the salamander mask: $types", types.contains("salamander"))
         assertTrue(
-            "the kept password without a mask must be named: " + ShardOutboundBuilder.notes(p),
-            ShardOutboundBuilder.notes(p).any { it.contains("obfs-password") },
+            "the built mask is said honestly: " + ShardOutboundBuilder.notes(p),
+            ShardOutboundBuilder.notes(p).any { it == "obfs-password with no obfs mask: the salamander mask is built from the password" },
         )
     }
 
-    @Test fun theEditorNonePickLeavesNoSalamanderMaskInTheBuiltOutbound() {
+    @Test fun theEditorNonePickBuildsNoMaskAndKeepsThePassword() {
+        // the user's decision: an explicit none with a password builds no mask,
+        // the password stays in the link and is not sent, and the note says so
         val draft = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443?obfs=salamander&obfs-password=s3cr3t#hy2-e")!!
         val st = V2Configs.editorState(draft)
         val texts = HashMap(st.texts).apply { put("obfsPassword", "typed-secret") }
         val picks = HashMap(st.picks).apply { put("obfs", "none") }
         val saved = V2Configs.fromEditor(draft, draft.configType, texts, picks, st.switches)
-        assertNull("none must store no mask", saved.obfs)
+        assertEquals("none must be stored as the explicit negation", "none", saved.obfs)
+        assertEquals("the password is kept", "typed-secret", saved.obfsPassword)
         val reopened = V2Configs.parseLine(V2Configs.toLink(saved))!!
+        assertEquals("the link keeps the negation", "none", reopened.obfs)
+        assertEquals("the link keeps the password", "typed-secret", reopened.obfsPassword)
         val types = maskTypes(ShardOutboundBuilder.outbound(reopened, "proxy"))
-        assertFalse("a saved none must never build a salamander mask: $types", types.contains("salamander"))
+        assertFalse("an explicit none never builds a salamander mask: $types", types.contains("salamander"))
+        assertTrue(
+            "the note says what became of the password: " + ShardOutboundBuilder.notes(reopened),
+            ShardOutboundBuilder.notes(reopened).any { it == "obfs=none: no mask is built; obfs-password stays in the link and is not sent" },
+        )
     }
 }
