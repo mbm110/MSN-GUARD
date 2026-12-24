@@ -153,7 +153,9 @@ class ShardBrowserRoutingTest {
                 val outbounds = explicit.getJSONArray("outbounds").objects()
                 assertEquals("proxy", outbounds.first().getString("tag"))
                 assertEquals(!reverseChain, outbounds.any { it.getString("tag") == "warp-upstream" })
-                assertEquals(reverseUdp, outbounds.first().getJSONObject("settings").has("multiplex"))
+                // 3.5.52: mux is the config's own (PattNG CoreOutboundBuilder.kt:131),
+                // never the reverse-chain flag; this node carries no mux.
+                assertFalse(outbounds.first().getJSONObject("settings").has("multiplex"))
                 if (reverseChain) {
                     assertFalse(explicit.has("fakedns"))
                     assertEquals("mixed", explicit.getJSONArray("inbounds").getJSONObject(0).getString("protocol"))

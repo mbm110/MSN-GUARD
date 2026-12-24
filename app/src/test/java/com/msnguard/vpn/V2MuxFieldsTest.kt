@@ -25,8 +25,13 @@ import java.util.Base64
  */
 class V2MuxFieldsTest {
 
-    private val vless = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
-        "?type=tcp&security=tls&sni=example.com#mux-vless"
+    /** The base VLESS link; [query] is appended BEFORE the fragment, where a
+     *  real link carries it — `...#name&mux=1` would sit inside the fragment
+     *  and no parser would see it. */
+    private fun vless(query: String = ""): String =
+        "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443" +
+            "?type=tcp&security=tls&sni=example.com" +
+            (if (query.isEmpty()) "" else "&" + query) + "#mux-vless"
 
     private fun b64(v: String): String =
         Base64.getEncoder().encodeToString(v.toByteArray(Charsets.UTF_8))
@@ -57,7 +62,7 @@ class V2MuxFieldsTest {
     // ---- 1. default off --------------------------------------------------------
 
     @Test fun vlessWithoutMuxKeysIsOffAndWritesNoMultiplex() {
-        val p = V2Configs.parseLine(vless)!!
+        val p = V2Configs.parseLine(vless())!!
         assertFalse("mux must default OFF", p.muxEnabled == true)
         assertNull("no multiplex object without an enabled mux", multiplexOf(p))
     }
@@ -65,8 +70,10 @@ class V2MuxFieldsTest {
     // ---- 2. the link's own mux keys reach the model ----------------------------
 
     @Test fun vlessMuxKeysParseIntoTheModel() {
-        val link = vless + "&mux=1&muxMaxInnerConns=4&muxXudpMaxInnerConns=6&muxMaxReuseTimes=50" +
-            "&muxXudpMaxReuseTimes=20&muxXudpProxyUDP443=skip"
+        val link = vless(
+            "mux=1&muxMaxInnerConns=4&muxXudpMaxInnerConns=6&muxMaxReuseTimes=50" +
+                "&muxXudpMaxReuseTimes=20&muxXudpProxyUDP443=skip",
+        )
         val p = V2Configs.parseLine(link)!!
         assertTrue("mux must be on from the link", p.muxEnabled == true)
         assertEquals(4, p.muxMaxInnerConns ?: 0)
@@ -79,7 +86,7 @@ class V2MuxFieldsTest {
     // ---- 3. the link's mux survives a save -------------------------------------
 
     @Test fun vlessMuxSurvivesSaveAndReopen() {
-        val link = vless + "&mux=1&muxMaxInnerConns=4&muxXudpMaxInnerConns=6&muxXudpProxyUDP443=skip"
+        val link = vless("mux=1&muxMaxInnerConns=4&muxXudpMaxInnerConns=6&muxXudpProxyUDP443=skip")
         val back = roundTrip(link)
         assertTrue("mux on must survive a save", back.muxEnabled == true)
         assertEquals(4, back.muxMaxInnerConns ?: 0)
@@ -90,7 +97,7 @@ class V2MuxFieldsTest {
     // ---- 4. the editor's switch writes mux into the link -----------------------
 
     @Test fun editorSwitchOnWritesMuxIntoTheSavedLink() {
-        val draft = V2Configs.parseLine(vless)!!
+        val draft = V2Configs.parseLine(vless())!!
         val state = V2Configs.editorState(draft)
         state.switches["muxEnabled"] = true
         state.texts["muxMaxInnerConns"] = "5"
@@ -105,7 +112,7 @@ class V2MuxFieldsTest {
     // ---- 4b. the first save of a config without mux keeps its identity -------
 
     @Test fun firstSaveKeepsTheIdentityForAConfigWithoutMux() {
-        val draft = V2Configs.parseLine(vless)!!
+        val draft = V2Configs.parseLine(vless())!!
         val state = V2Configs.editorState(draft)
         val saved = V2Configs.fromEditor(draft, draft.configType, state.texts, state.picks, state.switches)
         assertEquals(
@@ -116,7 +123,7 @@ class V2MuxFieldsTest {
     }
 
     @Test fun switchingAnEnabledMuxOffWritesFalse() {
-        val draft = V2Configs.parseLine(vless + "&mux=1")!!
+        val draft = V2Configs.parseLine(vless("mux=1"))!!
         val state = V2Configs.editorState(draft)
         state.switches["muxEnabled"] = false
         val saved = V2Configs.fromEditor(draft, draft.configType, state.texts, state.picks, state.switches)
@@ -127,7 +134,7 @@ class V2MuxFieldsTest {
     // ---- 5. the reference defaults (8 / 8) when a box is left empty ------------
 
     @Test fun referenceDefaultsAreEightAndEight() {
-        val draft = V2Configs.parseLine(vless)!!
+        val draft = V2Configs.parseLine(vless())!!
         val state = V2Configs.editorState(draft)
         state.switches["muxEnabled"] = true
         val edited = V2Configs.fromEditor(draft, draft.configType, state.texts, state.picks, state.switches)
@@ -140,7 +147,7 @@ class V2MuxFieldsTest {
     // ---- 6. enabled mux writes the profile's own values ------------------------
 
     @Test fun enabledMuxWritesTheProfilesOwnValuesToTheCore() {
-        val link = vless + "&mux=1&muxMaxInnerConns=4&muxXudpMaxInnerConns=6&muxXudpProxyUDP443=skip"
+        val link = vless("mux=1&muxMaxInnerConns=4&muxXudpMaxInnerConns=6&muxXudpProxyUDP443=skip")
         val mux = multiplexOf(V2Configs.parseLine(link)!!)
         assertNotNull(mux)
         assertEquals(4, mux!!.getInt("maxInnerConns"))
@@ -189,7 +196,7 @@ class V2MuxFieldsTest {
     // ---- 9. XTLS Vision keeps only the XUDP pool ------------------------------
 
     @Test fun visionFlowLeavesMaxInnerConnsOut() {
-        val link = vless + "&flow=xtls-rprx-vision&mux=1&muxMaxInnerConns=4"
+        val link = vless("flow=xtls-rprx-vision&mux=1&muxMaxInnerConns=4")
         val mux = multiplexOf(V2Configs.parseLine(link)!!)
         assertNotNull(mux)
         assertFalse("Vision owns the TCP stream", mux!!.has("maxInnerConns"))
