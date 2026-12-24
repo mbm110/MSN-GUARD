@@ -180,9 +180,13 @@ class V351Piece2FixTest {
     }
 
     @Test fun theBatchAndTheSinglePathsGiveTheSameReasonAndTheBatchHandsTheRealPort() {
+        // a node whose helper is a real helper body (echOutbound), not only an
+        // ECH config list — without a helper body there is nothing to check
+        val helper = """{"tag":"ech-h1","protocol":"blackhole","settings":{}}"""
         val node = ShardConfigs.parseCounted(
             "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none&type=ws&security=tls" +
-                "&host=example.com&path=%2Fws&sni=example.com&ech=aGVsbG8%3D#with-ech"
+                "&host=example.com&path=%2Fws&sni=example.com&ech=aGVsbG8%3D" +
+                "&echOutbound=${java.net.URLEncoder.encode(helper, "UTF-8").replace("+", "%20")}#with-ech"
         ).first.single()
         // the single path's answer for this node (no core binary in JVM: the tag
         // rule runs, then the core check is reported as not checked)
