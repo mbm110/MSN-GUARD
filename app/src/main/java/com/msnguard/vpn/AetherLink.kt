@@ -221,12 +221,16 @@ object AetherLink {
                     '&' -> lastWasSeparator = true
                     '#' -> { inFragment = true; inQuery = false }
                     ']' , '>' -> { end = i; break }
+                    else -> if (c.isWhitespace()) { end = i; break }
                     ',' , ';' -> {
-                        // a separator that follows a value or a list item is a
-                        // list inside the value ("sni=a,b", "dns=1.1.1.1,8.8.8.8")
-                        // and stays; one that starts an empty value, or one that
-                        // is followed by another link of this app, ends the link
-                        if (lastWasSeparator || tail.startsWith(SCHEME, i + 1)) {
+                        // a separator inside the query is a list the value
+                        // carries ("sni=a,b", "dns=1.1.1.1,8.8.8.8") and stays.
+                        // It ends the link when what follows is a new key with a
+                        // value ("x=1;y=2" — two links glued together) or another
+                        // link of this app; an empty item (",,") ends it too.
+                        if (lastWasSeparator || tail.startsWith(SCHEME, i + 1) ||
+                            Regex("[^&#=;,]*=").containsMatchIn(tail.substring(i + 1).substringBefore('&').substringBefore('#'))
+                        ) {
                             end = i; break
                         }
                     }
