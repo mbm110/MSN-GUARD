@@ -81,6 +81,13 @@ class MsnGuardTileService : TileService() {
         if (permissionIntent == null) {
             // Already have permission
             val config = configJson()
+            // 3.5.51 piece-two item 1: the DNS transport has its own switch on
+            // the DNS bar; a tile tap opens the app instead of starting it.
+            if (CoreConfig.isDnsTransport(config)) {
+                Log.w(LOG_TAG, "DNS transport selected; opening the app")
+                openApp()
+                return true
+            }
             // FOXY gate — same as MainActivity.connect: without a stored FxA
             // session the service's refresh fails and failAndStop REMOVES the
             // notification, so a tile-initiated dial used to bounce from Active

@@ -1878,6 +1878,18 @@ object CoreConfig {
     fun proxyOnly(context: Context): Boolean = tunnelMode(context) == TUNNEL_MODE_PROXY
 
     /**
+     * 3.5.51 piece-two item 1: the DNS transport is started from the DNS bar on
+     * the main screen with its own switch and its own config; a quick-settings
+     * tile tap must never start it, even while DEFAULT_PROTOCOL still stores
+     * "masterdns". Reads the same config JSON the tile would hand the service.
+     */
+    fun isDnsTransport(json: String): Boolean = try {
+        JSONObject(json).optString("protocol") == "masterdns"
+    } catch (_: Exception) {
+        json.contains("\"protocol\":\"masterdns\"")
+    }
+
+    /**
      * The port the local SOCKS5 listener binds in proxy mode.
      *
      * Falls back to [DEFAULT_PROXY_PORT] for anything unusable, so a corrupt or

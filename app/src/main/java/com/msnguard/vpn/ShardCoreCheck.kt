@@ -109,6 +109,9 @@ object ShardCoreCheck {
      */
     val TUNNEL_TAGS = listOf(
         "in", "in-http", "blackhole", "dns-out", "proxy", "direct-plain", "warp-upstream",
+        // 3.5.51 piece-two item 5: the fragmented-direct outbound's tag
+        // (ShardConfigs.tunnelConfig) is a tunnel tag too.
+        "direct-frag",
     )
 
     fun helperTagConflict(outbound: JSONObject, tunnelTags: Collection<String>): String? {
@@ -122,7 +125,9 @@ object ShardCoreCheck {
      * 3.5.51 piece one item 2: the outbound tags the built tunnel config
      * (ShardConfigs.tunnelConfig) always carries beside the node.
      */
-    val TUNNEL_OUTBOUND_TAGS = listOf("proxy", "dns-out", "blackhole", "direct-plain", "warp-upstream")
+    val TUNNEL_OUTBOUND_TAGS = listOf(
+        "proxy", "dns-out", "blackhole", "direct-plain", "warp-upstream", "direct-frag",
+    )
 
     /** The tunnel context the core check loads the helper inside. */
     fun tunnelContextOutbounds(): JSONArray = JSONArray().apply {
@@ -357,14 +362,74 @@ object ShardCoreCheck {
         )
     }
 
+    /** 3.5.51 piece-two item 5: runs the shipped core against a whole config text. */
+    internal fun runConfig(
+        context: Context,
+        configText: String,
+        cancel: () -> Boolean = { false },
+    ): Verdict {
+        testPaths?.let { p ->
+            val d = p.dir
+            if (d != null &&
+                (!File(d, "geosite.dat").exists() || !File(d, "geoip.dat").exists())
+            ) {
+                return Verdict.Unchecked("geo assets are not ready")
+            }
+            return runConfigAt(
+                bin = p.bin,
+                dir = p.dir,
+                home = p.home,
+                configText = configText,
+                timeoutMs = CHECK_TIMEOUT_MS,
+                assetsDir = p.assetsDir,
+                cancel = cancel,
+            )
+        }
+        val bin = try {
+            File(context.applicationInfo.nativeLibraryDir, "libxray.so")
+        } catch (_: Exception) {
+            null
+        }
+        val dir = try {
+            File(context.filesDir, "shard").apply { mkdirs() }
+        } catch (_: Exception) {
+            null
+        }
+        val home = try {
+            context.filesDir.absolutePath
+        } catch (_: Exception) {
+            dir?.parent.orEmpty()
+        }
+        if (dir != null && !ShardManager.ensureGeoAssets(context, dir)) {
+            return Verdict.Unchecked("geo assets are not ready")
+        }
+        return runConfigAt(
+            bin = bin,
+            dir = dir,
+            home = home,
+            configText = configText,
+            timeoutMs = CHECK_TIMEOUT_MS,
+            assetsDir = dir?.absolutePath.orEmpty(),
+            cancel = cancel,
+        )
+    }
+
     /**
-     * The process part with its paths given explicitly, so a JVM test can drive
-     * the real ProcessBuilder and real temp files without an Android Context.
-     *
-     * Every non-definite outcome (no binary, unwritable dir or file, start
-     * failure, deadline, cancellation, exception, truncated output) is
-     * [Verdict.Unchecked] and none of them is cached.
+     * 3.5.51 piece-two item 5: the core's verdict over a whole config the tunnel
+     * will load. Null when the core loads it; otherwise the core's own words or
+     * "not checked: …" when the check could not finish.
      */
+    fun configProblem(
+        context: Context,
+        configText: String,
+        cancel: () -> Boolean = { false },
+    ): String? =
+        when (val v = checkCached("config:" + configText) { runConfig(context, configText, cancel) }) {
+            is Verdict.Accepted -> null
+            is Verdict.Refused -> v.reason
+            is Verdict.Unchecked -> "not checked: " + v.reason
+        }
+
     /**
      * 3.5.50 item 5: read a pipe into text under a hard character budget, both
      * overall and per line. readLine() grows its own builder until it meets a
@@ -405,6 +470,14 @@ object ShardCoreCheck {
         return out.toString() to truncated
     }
 
+    /**
+     * The process part with its paths given explicitly, so a JVM test can drive
+     * the real ProcessBuilder and real temp files without an Android Context.
+     *
+     * Every non-definite outcome (no binary, unwritable dir or file, start
+     * failure, deadline, cancellation, exception, truncated output) is
+     * [Verdict.Unchecked] and none of them is cached.
+     */
     internal fun runProcessAt(
         bin: File?,
         dir: File?,
@@ -414,6 +487,31 @@ object ShardCoreCheck {
         assetsDir: String = dir?.absolutePath.orEmpty(),
         cancel: () -> Boolean = { false },
         contextOutbounds: JSONArray? = tunnelContextOutbounds(),
+    ): Verdict {
+        // 3.5.51 piece one item 2: the helper never stands alone — the core loads
+        // it inside the tunnel's own outbound tags, so what the batch accepts is
+        // what the tunnel accepts.
+        val outs = JSONArray()
+        contextOutbounds?.let { c -> for (i in 0 until c.length()) outs.put(c.get(i)) }
+        outs.put(JSONObject(outboundText))
+        val cfg = JSONObject()
+            .put("log", JSONObject().put("loglevel", "warning"))
+            .put("outbounds", outs)
+        return runConfigAt(bin, dir, home, cfg.toString(), timeoutMs, assetsDir, cancel)
+    }
+
+    /**
+     * 3.5.51 piece-two item 5: the process part over a whole config text — the
+     * tunnel's own config when the check judges a tunnel profile.
+     */
+    internal fun runConfigAt(
+        bin: File?,
+        dir: File?,
+        home: String,
+        configText: String,
+        timeoutMs: Long,
+        assetsDir: String = dir?.absolutePath.orEmpty(),
+        cancel: () -> Boolean = { false },
     ): Verdict {
         if (bin == null || !bin.exists()) return Verdict.Unchecked("core binary not found")
         if (dir == null) return Verdict.Unchecked("temp dir not writable")
@@ -430,16 +528,7 @@ object ShardCoreCheck {
         return try {
             val file = newTempFile(dir)
             try {
-                // 3.5.51 piece one item 2: the helper never stands alone — the
-                // core loads it inside the tunnel's own outbound tags, so what
-                // the batch accepts is what the tunnel accepts.
-                val outs = JSONArray()
-                contextOutbounds?.let { c -> for (i in 0 until c.length()) outs.put(c.get(i)) }
-                outs.put(JSONObject(outboundText))
-                val cfg = JSONObject()
-                    .put("log", JSONObject().put("loglevel", "warning"))
-                    .put("outbounds", outs)
-                file.writeText(cfg.toString())
+                file.writeText(configText)
                 val p = ProcessBuilder(bin.absolutePath, "run", "-test", "-c", file.absolutePath)
                     .directory(dir)
                     .redirectErrorStream(true)

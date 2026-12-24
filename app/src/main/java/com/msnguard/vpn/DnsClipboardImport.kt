@@ -37,4 +37,15 @@ object DnsClipboardImport {
         if (v2Text != null) out.add(Target.V2(v2Text))
         return out
     }
+
+    /**
+     * 3.5.51 piece-two item 3: every scheme this clipboard path reads, taken
+     * from the parsers' own lists so the "not recognised" message can never
+     * drift from what is actually read.
+     */
+    fun allSchemes(): List<String> =
+        (MasterDnsConfigs.clipboardSchemes() + V2Configs.recognisedSchemes() + AetherLink.SCHEME)
+            .distinctBy { it.lowercase() }
+
+    fun allSchemesText(): String = allSchemes().joinToString(", ")
 }

@@ -59,8 +59,13 @@ class V351Item3Test {
         }
         val msg = main.lines().firstOrNull { it.contains("Clipboard has no link this app reads") }
             ?: throw AssertionError("the not-recognised message is gone")
-        for (s in listOf("pmd", "PingNG-MasterDNS", "aether", "vless", "hysteria2", "masque")) {
-            assertTrue("the message must name $s: $msg", msg.contains(s))
+        // 3.5.51 piece-two item 3: the names come from one list (all parsers'
+        // schemes), not hand-typed on this line; the list itself must carry them.
+        assertTrue("the message must use the single scheme list: $msg",
+            msg.contains("DnsClipboardImport.allSchemesText()"))
+        val text = DnsClipboardImport.allSchemesText().lowercase()
+        for (s in listOf("pmd://", "pingng-masterdns://", "aether://", "vless://", "hysteria2://", "masque://")) {
+            assertTrue("the list must name $s: $text", text.contains(s))
         }
     }
 }

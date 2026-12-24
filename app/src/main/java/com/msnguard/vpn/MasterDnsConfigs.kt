@@ -809,6 +809,9 @@ object MasterDnsConfigs {
      * import of that file found two of them, because this scanner only knows
      * what it is told to look for.
      */
+    /** 3.5.51 piece-two item 3: the clipboard scanner's schemes, readable by the message. */
+    fun clipboardSchemes(): List<String> = importSchemes
+
     private val importSchemes = listOf(
         SCHEME_STORM,
         SCHEME_STORM_WHITEDNS,

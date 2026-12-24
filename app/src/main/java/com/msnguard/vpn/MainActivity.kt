@@ -627,6 +627,10 @@ class MainActivity : Activity() {
                     if (masterDnsSwitchPending) {
                         masterDnsSwitchPending = false
                         masterDnsSwitchSeq++
+                        // 3.5.51 piece-two item 1: capture this swap's generation so a
+                        // newer swap or DNS-bar action invalidates the queued start
+                        // before it runs — a stale generation must never dial.
+                        val seq = masterDnsSwitchSeq
                         // This fires on whatever DISCONNECTED arrives next, which
                         // may be much later than the swap and after the user has
                         // changed things. Re-check the two facts the swap relied
@@ -636,7 +640,7 @@ class MainActivity : Activity() {
                         val stillDns = selectedProtocol == Protocol.MASTERDNS
                         if (stillSelected && stillDns) {
                             window.decorView.post {
-                                if (!isFinishing && !isDestroyed) toggleTunnel()
+                                if (!isFinishing && !isDestroyed && masterDnsSwitchSeq == seq) toggleTunnel()
                             }
                         } else {
                             renderMasterDnsBar()
@@ -6714,7 +6718,7 @@ class MainActivity : Activity() {
         // so a mixed clipboard no longer imports one and drops the rest.
         val targets = DnsClipboardImport.detectAll(text)
         if (targets.isEmpty()) {
-            toastShort(Strings.t("Clipboard has no link this app reads: DNS (masterdns, stormdns, cottendns, soar, slipnet, pmd, PingNG-MasterDNS), Warp settings (aether), or a V2 link (vless, trojan, ss, socks, hysteria2, vmess, wireguard, masque)"))
+            toastShort(Strings.t("Clipboard has no link this app reads") + ": " + DnsClipboardImport.allSchemesText())
             return
         }
         for (target in targets) {

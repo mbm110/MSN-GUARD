@@ -549,9 +549,10 @@ object WarpIdentityFetcher {
                 xray,
                 probeBase,
                 cancel = { cancelled(token) },
-                helperCheck = { ech ->
-                    ShardCoreCheck.helperTagConflict(ech, ShardCoreCheck.TUNNEL_TAGS)
-                        ?: ShardCoreCheck.outboundProblem(context, ech)
+                // 3.5.51 piece-two item 5: the helper is judged inside the node's
+                // own tunnel config, the check the single paths run.
+                tunnelCheck = { node ->
+                    ShardConfigs.echHelperProblem(context, node) { cancelled(token) }
                 },
             )
             if (cancelled(token)) return null

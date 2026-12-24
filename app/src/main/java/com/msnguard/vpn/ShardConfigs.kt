@@ -499,6 +499,8 @@ object ShardConfigs {
          * only (JVM tests have no core binary to run).
          */
         helperCheck: ((JSONObject) -> String?)? = null,
+        /** 3.5.51 piece-two item 5: judges the node inside the tunnel's own config. */
+        tunnelCheck: ((ShardNode) -> String?)? = null,
     ): ProbeBatch {
         val inbounds = JSONArray()
         val outbounds = JSONArray().put(
@@ -549,26 +551,41 @@ object ShardConfigs {
             // leaves alone with the core's own reason in its buildErrors entry.
             // 3.5.48: an exception thrown by the checker or the helper append
             // also drops only this node, never the batch.
-            if (ech != null && helperCheck != null) {
-                val key = ech.toString()
-                // 3.5.50 item 5: a check that throws is remembered for the round
-                // as well — otherwise every node sharing that helper calls the
-                // checker again and pays the same failure per node.
-                if (!helperMemo.containsKey(key)) {
-                    // 3.5.51 item 2: a helper tag that is one of the tunnel's own
-                    // tags is refused here with the same clear reason the tunnel
-                    // gives, so the batch and the tunnel agree. Only this node
-                    // leaves the batch.
-                    val tagClash = ShardCoreCheck.helperTagConflict(ech, ShardCoreCheck.TUNNEL_TAGS)
-                    helperMemo[key] = if (tagClash != null) tagClash else try {
-                        helperCheck.invoke(ech)
+            if (ech != null && (helperCheck != null || tunnelCheck != null)) {
+                // 3.5.51 piece-two item 5: production passes tunnelCheck, which
+                // judges the helper inside this node's own tunnel config and
+                // answers with the whole refusal; helperCheck stays the JVM seam.
+                val why: String? = if (tunnelCheck != null) {
+                    try {
+                        tunnelCheck.invoke(node)
                     } catch (e: Exception) {
                         "not checked: " + (e.message ?: e.javaClass.simpleName)
                     }
+                } else {
+                    val key = ech.toString()
+                    // 3.5.50 item 5: a check that throws is remembered for the round
+                    // as well — otherwise every node sharing that helper calls the
+                    // checker again and pays the same failure per node.
+                    if (!helperMemo.containsKey(key)) {
+                        // 3.5.51 item 2: a helper tag that is one of the tunnel's own
+                        // tags is refused here with the same clear reason the tunnel
+                        // gives, so the batch and the tunnel agree. Only this node
+                        // leaves the batch.
+                        val tagClash = ShardCoreCheck.helperTagConflict(ech, ShardCoreCheck.TUNNEL_TAGS)
+                        helperMemo[key] = if (tagClash != null) tagClash else try {
+                            helperCheck!!.invoke(ech)
+                        } catch (e: Exception) {
+                            "not checked: " + (e.message ?: e.javaClass.simpleName)
+                        }
+                    }
+                    helperMemo[key]
                 }
-                val why = helperMemo[key]
                 if (why != null) {
-                    buildErrors[index] = "echOutbound: $why"
+                    // 3.5.51 piece-two item 5: an answer that already names
+                    // echOutbound is kept verbatim, so the batch, the single path
+                    // and the tunnel refuse with the same words.
+                    buildErrors[index] =
+                        if (why.startsWith("echOutbound")) why else "echOutbound: $why"
                     continue
                 }
             }
@@ -646,13 +663,23 @@ object ShardConfigs {
         val ech = try {
             com.msnguard.vpn.shard.ShardOutboundBuilder.echOutbound(node.toShardProfile())
         } catch (e: Exception) {
-            return "not checked: " + (e.message ?: e.javaClass.simpleName)
+            // 3.5.51 piece-two item 5: the builder's refusal reaches the screen
+            // with its own words on every path (the batch keeps e.message as is).
+            return e.message ?: e.javaClass.simpleName
         } ?: return null
         // 3.5.51 piece one item 2: the single paths refuse a tunnel-tag helper
         // with the same words the batch uses.
         ShardCoreCheck.helperTagConflict(ech, ShardCoreCheck.TUNNEL_TAGS)?.let { return "echOutbound: $it" }
         return try {
-            ShardCoreCheck.outboundProblem(context, ech, cancel)
+            // 3.5.51 piece-two item 5: the core judges the helper inside the
+            // tunnel's own config — its in / in-http inbounds, the real proxy
+            // protocol and settings, policy, dns, routing and fakedns — not
+            // beside a stand-in shell.
+            ShardCoreCheck.configProblem(
+                context,
+                tunnelConfig(context, node, "0.0.0.0", 10808, "warning"),
+                cancel,
+            )
         } catch (e: Exception) {
             "not checked: " + (e.message ?: e.javaClass.simpleName)
         }

@@ -191,10 +191,9 @@ class TileAndServiceSourceContract(unittest.TestCase):
         self.assertIn("error(why)", body, "the refusal reason must reach the screen")
 
     def test_the_next_connect_overwrites_the_kept_pin_from_the_intent(self):
-        connect = block(self.service, "MsnGuardVpnService.ACTION_CONNECT ->", 3000)
-        if "ACTION_CONNECT ->" not in self.service:
-            connect = block(self.service, "ACTION_CONNECT", 3000)
-        self.assertIn("pinnedV2Id = savedV2Session?.takeIf { it.isNotBlank() }", self.service)
+        connect = block(self.service, "ACTION_CONNECT ->", 3000)
+        self.assertIn("savedV2Session = intent.getStringExtra(EXTRA_SAVED_V2_SESSION)", connect)
+        self.assertIn("pinnedV2Id = savedV2Session?.takeIf { it.isNotBlank() }", connect)
         self.assertLess(
             self.service.find("pinnedV2Id = savedV2Session?.takeIf { it.isNotBlank() }"),
             self.service.find("startV2Tunnel()"),
@@ -230,8 +229,10 @@ class CheckContextWiringTest(unittest.TestCase):
 
     def test_config_problem_exists_and_runs_the_core_on_the_given_text(self):
         self.assertIn("fun configProblem(", self.core_check)
-        body = block(self.core_check, "fun configProblem(", 1200)
-        self.assertIn("runConfigAt(", body)
+        body = block(self.core_check, "fun configProblem(", 600)
+        self.assertIn("runConfig(context, configText, cancel)", body)
+        run = block(self.core_check, "internal fun runConfig(", 1400)
+        self.assertIn("runConfigAt(", run)
 
 
 if __name__ == "__main__":

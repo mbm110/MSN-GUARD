@@ -138,17 +138,17 @@ object ShardRealDelayTester {
         // drops only its own node, with the core's reason.
         // 3.5.48: one shared helper is checked once per round (an Unchecked
         // answer included), and a user cancel is seen before and during checks.
-        val helperMemo = HashMap<String, String?>()
         val batch = ShardConfigs.probeBatch(
             context = context,
             nodes = items.map { it.second },
             basePort = basePort,
             cancel = { cancelFlag() },
-        ) { ech ->
-            val key = ech.toString()
-            if (helperMemo.containsKey(key)) helperMemo[key]
-            else ShardCoreCheck.outboundProblem(context, ech) { cancelFlag() }.also { helperMemo[key] = it }
-        }
+            // 3.5.51 piece-two item 5: the helper is judged inside the node's own
+            // tunnel config, the check the single paths run.
+            tunnelCheck = { node ->
+                ShardConfigs.echHelperProblem(context, node) { cancelFlag() }
+            },
+        )
         val runners = ArrayList<Triple<Int, ShardNode, Int>>(items.size)
         items.forEachIndexed { pos, (index, node) ->
             val err = batch.buildErrors[pos]

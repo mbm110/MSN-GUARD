@@ -184,10 +184,26 @@ object AetherLink {
         val body = text ?: return null
         val at = body.indexOf(SCHEME)
         if (at < 0) return null
-        val tail = body.substring(at)
-        val end = tail.indexOfFirst { it == '\n' || it == '\r' }
-        val link = if (end < 0) tail else tail.substring(0, end)
-        return link.trim().takeIf { it.length > SCHEME.length }
+        return cutAtLinkEnd(body.substring(at)).trim().takeIf { it.length > SCHEME.length }
+    }
+
+    /**
+     * 3.5.51 piece-two item 3: a link glued to a comma, a semicolon or a closing
+     * bracket ends at that character instead of swallowing the rest of the line.
+     */
+    private fun cutAtLinkEnd(tail: String): String {
+        var end = tail.indexOfFirst {
+            it.isWhitespace() || it == '"' || it == '\'' || it == ')' || it == ']' ||
+                it == '>' || it == ',' || it == ';' || it == '،'
+        }
+        if (end < 0) end = tail.length
+        var link = tail.substring(0, end)
+        while (link.isNotEmpty() &&
+            (link.last() == ',' || link.last() == ';' || link.last() == '.' || link.last() == '،')
+        ) {
+            link = link.dropLast(1)
+        }
+        return link
     }
 
     /**
@@ -201,9 +217,7 @@ object AetherLink {
         while (true) {
             val at = body.indexOf(SCHEME, from)
             if (at < 0) break
-            val tail = body.substring(at)
-            val end = tail.indexOfFirst { it.isWhitespace() || it == '"' || it == '\'' || it == ')' || it == ']' || it == '>' }
-            val link = if (end < 0) tail else tail.substring(0, end)
+            val link = cutAtLinkEnd(body.substring(at))
             if (link.length > SCHEME.length) out.add(link)
             from = at + SCHEME.length
         }

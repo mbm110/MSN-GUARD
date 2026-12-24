@@ -160,7 +160,7 @@ internal object ShardOutboundBuilder {
                 obfs.isNotEmpty() && p.obfsPassword.isNullOrEmpty() ->
                     out.add("obfs=${p.obfs}: the salamander/gecko mask needs obfs-password; no mask is written")
                 obfs.isNotEmpty() && obfs != "salamander" && obfs != "gecko" ->
-                    out.add("obfs=${p.obfs}: the core's hysteria2 masks are salamander and gecko; wrote salamander (as the reference does)")
+                    out.add("obfs=${p.obfs}: the core's hysteria2 masks are salamander and gecko; no mask is written, the mask stays in the link")
             }
             if (obfs == "gecko") {
                 val min = p.minPacketSize?.toIntOrNull() ?: 512

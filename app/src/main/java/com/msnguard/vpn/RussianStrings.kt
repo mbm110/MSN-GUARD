@@ -949,6 +949,7 @@ internal object RussianStrings {
         // 3.4.82 (work 2): the two live pool cards on the DNS page.
         "Active Resolvers" to "Активные резолверы",
         "Valid Resolvers" to "Проверенные резолверы",
+        "Clipboard has no link this app reads" to "В буфере обмена нет ссылки, которую читает это приложение",
         "Clipboard has no link this app reads: DNS (masterdns, stormdns, cottendns, soar, slipnet, pmd, PingNG-MasterDNS), Warp settings (aether), or a V2 link (vless, trojan, ss, socks, hysteria2, vmess, wireguard, masque)" to "В буфере обмена нет ссылки, которую читает это приложение: DNS (masterdns, stormdns, cottendns, soar, slipnet, pmd, PingNG-MasterDNS), настройки Warp (aether) или ссылка V2 (vless, trojan, ss, socks, hysteria2, vmess, wireguard, masque)",
         "No share link found" to "Ссылка не найдена",
         "Device ID" to "ID устройства",
