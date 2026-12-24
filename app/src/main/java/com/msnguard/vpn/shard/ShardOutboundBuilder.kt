@@ -154,6 +154,7 @@ internal object ShardOutboundBuilder {
         }
         if (p.configType == ShardType.HYSTERIA2) {
             val obfs = p.obfs?.trim()?.lowercase().orEmpty()
+            val pwd = p.obfsPassword.orEmpty()
             when {
                 // a password with no mask named: the reference builds salamander
                 obfs.isEmpty() && pwd.isNotEmpty() ->
@@ -452,9 +453,9 @@ internal object ShardOutboundBuilder {
         val obfs = p.obfs?.trim()?.lowercase().orEmpty()
         val udp = JSONArray()
         val pwd = p.obfsPassword.orEmpty()
-        // 3.5.51 piece one item 3: the mask kind must be named; a lone
-        // obfs-password (no mask carried, or the negation picked) never turns
-        // into a salamander mask.
+        // 3.5.51 piece two, fix 2: a lone obfs-password builds the salamander
+        // mask (the reference's own condition); only an explicit none builds
+        // no mask.
         // Reference PattNG CoreOutboundBuilder.kt:862:
         //   if (profileItem.obfsPassword.isNotNullEmpty() && !profileItem.obfs.equals("none", ignoreCase = true))
         if (pwd.isNotEmpty() && !obfs.equals("none", ignoreCase = true)) {

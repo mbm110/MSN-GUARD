@@ -60,7 +60,7 @@ object ShardManager {
         listenHost: String,
         port: Int,
         logLevel: String,
-        smartSplit: ShardConfigs.SmartSplit.FragmentProfile? = null,
+        smartSplit: SmartSplit.FragmentProfile? = null,
         dialViaPort: Int? = null,
         reverseChain: Boolean = false,
         reverseUdp: Boolean = false,
@@ -864,7 +864,8 @@ object ShardManager {
             val splitConfig = checkAndBuild(
                 context, winner, listenHost, port, logLevel,
                 smartSplit = profile, browserDnsTcp = true, useCustomIp = false,
-            ) ?: run {
+            )
+            if (splitConfig == null) {
                 lastError = "Smart Split ${profile.attempt}: $lastError"
                 ConnectionLog.record("$TAG Smart Split: ${profile.attempt}: $lastError")
                 continue

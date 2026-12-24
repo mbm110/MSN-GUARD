@@ -146,11 +146,11 @@ class Item4Runner(unittest.TestCase):
         with open(os.path.join(ROOT, "app", "src", "test", "java", "com", "msnguard", "vpn",
                                "V351Fix2RealPathTest.kt"), encoding="utf-8") as f:
             src = f.read()
-        self.assertIn("fun theConnectBuildsOneConfigAndChecksThatSameOne", src)
-        self.assertIn("fun aRefusedHelperIsRefusedWithTheCoreWordsBeforeAnyLaunch", src)
+        self.assertIn("fun theConnectBuildsOneConfigAndTheCoreJudgesThatSameOne", src)
+        self.assertIn("fun aRefusedConfigIsRefusedWithTheCoreWordsAndNeverLaunched", src)
         methods = self.runner.expected_test_methods()
-        self.assertIn("com.msnguard.vpn.V351Fix2RealPathTest.theConnectBuildsOneConfigAndChecksThatSameOne", methods)
-        self.assertIn("com.msnguard.vpn.V351Fix2RealPathTest.aRefusedHelperIsRefusedWithTheCoreWordsBeforeAnyLaunch", methods)
+        self.assertIn("com.msnguard.vpn.V351Fix2RealPathTest.theConnectBuildsOneConfigAndTheCoreJudgesThatSameOne", methods)
+        self.assertIn("com.msnguard.vpn.V351Fix2RealPathTest.aRefusedConfigIsRefusedWithTheCoreWordsAndNeverLaunched", methods)
 
     def test_a_fresh_xml_with_zero_tests_is_not_green(self):
         # every class reports, one of them with zero tests (a crashed class)
