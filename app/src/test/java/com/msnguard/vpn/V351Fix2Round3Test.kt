@@ -2,6 +2,7 @@ package com.msnguard.vpn
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -102,6 +103,6 @@ class V351Fix2Round3Test {
         // a second, different refusal of the same session keeps it too
         assertEquals(pin, V2Session.pinAfterRefusal(pin, "echOutbound: the core refuses it: failed to decode config: bad helper"))
         // a start with no pin yet gets none (nothing to keep)
-        assertEquals(null, V2Session.pinAfterRefusal(null, why))
+        assertNull("a start with no pin gets none (nothing to keep)", V2Session.pinAfterRefusal(null, why))
     }
 }

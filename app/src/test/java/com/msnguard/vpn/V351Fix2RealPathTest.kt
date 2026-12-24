@@ -24,7 +24,7 @@ class V351Fix2RealPathTest {
     @Test fun aRefusedStartKeepsThePinSoTheNotificationReconnectReadsTheSameLink() {
         val pin = V2Session.key("card-1", refusedLink)
         // the start path: the pinned link is read, the profile is refused
-        val link = V2Session.reconnectLink(pin, null)
+        val link = V2Session.reconnectLink(pin, null)!!
         assertEquals(refusedLink, link)
         val profile = V2Configs.parseLine(link)!!
         val why = V2Configs.refusal(profile)
@@ -104,7 +104,6 @@ class V351Fix2RealPathTest {
     @org.junit.After fun tearDown() {
         ShardCoreCheck.testPaths = null
         ShardCoreCheck.clearCache()
-        ShardManager.lastError = ""
     }
 
     @Test fun theConnectBuildsOneConfigAndTheCoreJudgesThatSameOne() {

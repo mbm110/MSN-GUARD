@@ -20,29 +20,30 @@ class V351Piece2Fix2Test {
     // ---- item 1: the DNS swap's second half survives its own stop ----
 
     @Test fun aQueuedSwapStillFiresAfterTheStopItRequested() {
-        val guard = DnsSwitchGuard()
-        val swap = guard.queue()
+        DnsSwitchGuard.retire()
+        val swap = DnsSwitchGuard.queue()
         // the swap's own stop lands as a broadcast: the waiter must still be armed
-        assertTrue("the swap's own stop must not cancel its second half", guard.stillArmed(swap))
-        assertTrue("the second half of the swap must run", guard.fire(swap))
-        assertFalse("the waiter must not fire twice", guard.fire(swap))
+        assertTrue("the swap's own stop must not cancel its second half", DnsSwitchGuard.ownStop() == swap)
+        assertTrue("the swap's own stop must not cancel its second half", DnsSwitchGuard.onDisconnected())
+        assertTrue("the second half of the swap must run", DnsSwitchGuard.takeIfStillArmed(swap))
+        assertFalse("the waiter must not fire twice", DnsSwitchGuard.takeIfStillArmed(swap))
     }
 
     @Test fun aUserStopRetiresTheWaiterSoTheQueuedSwapNeverDials() {
-        val guard = DnsSwitchGuard()
-        val swap = guard.queue()
-        guard.retire()
-        assertFalse("a retired swap must not run", guard.fire(swap))
-        assertEquals("no waiter may be left", 0, guard.armed())
+        DnsSwitchGuard.retire()
+        val swap = DnsSwitchGuard.queue()
+        DnsSwitchGuard.retire()
+        assertFalse("a retired swap must not run", DnsSwitchGuard.takeIfStillArmed(swap))
+        assertEquals("no waiter may be left", 0L, DnsSwitchGuard.armedGeneration())
     }
 
     @Test fun aNewerSwapIsANewGeneration() {
-        val guard = DnsSwitchGuard()
-        val older = guard.queue()
-        guard.retire()
-        val newer = guard.queue()
-        assertTrue("the older swap must not run", !guard.fire(older))
-        assertTrue("the newer swap runs", guard.fire(newer))
+        DnsSwitchGuard.retire()
+        val older = DnsSwitchGuard.queue()
+        DnsSwitchGuard.retire()
+        val newer = DnsSwitchGuard.queue()
+        assertTrue("the older swap must not run", !DnsSwitchGuard.takeIfStillArmed(older))
+        assertTrue("the newer swap runs", DnsSwitchGuard.takeIfStillArmed(newer))
     }
 
     // The four paths the prompt names must reach retire(); each one is a text
