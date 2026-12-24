@@ -185,17 +185,27 @@ class V351Piece2Test {
         val single = ShardConfigs.echHelperProblem(context, node)
         assertNotNull("the single path must refuse helper tag proxy", single)
         assertTrue("single: $single", single!!.contains("needs a tag of its own"))
-        val batch = ShardConfigs.probeBatch(context, listOf(node), 20000) { _ ->
+        // the production batch (tunnelCheck — the same single-path check), and
+        // the legacy helper seam too: both carry the single path's words verbatim
+        val batch = ShardConfigs.probeBatch(
+            context, listOf(node), 20000,
+            tunnelCheck = { n, _ -> ShardConfigs.echHelperProblem(context, n) },
+        )
+        assertEquals("the batch must say what the single path says", single, batch.buildErrors[0])
+        val legacy = ShardConfigs.probeBatch(context, listOf(node), 20000) { _ ->
             ShardConfigs.echHelperProblem(context, node)
         }
-        assertEquals("the batch must say what the single path says", single, batch.buildErrors[0])
+        assertEquals("the legacy seam must not double the prefix either", single, legacy.buildErrors[0])
         val thrown = try {
             ShardConfigs.tunnelConfig(context, node, "0.0.0.0", 10808, "warning")
             null
         } catch (e: Exception) {
             e.message
         }
-        assertEquals("the tunnel must say what the batch says", single, thrown)
+        // the builder's refusal names the field itself, so the tunnel, the
+        // single path and the batch give the same words with no second prefix
+        assertEquals("the tunnel must say what the single path says", single, thrown)
+        assertEquals("no second prefix", 1, Regex("echOutbound:").findAll(single!!).count())
     }
 
     // ---- item 6: unknown obfs mask note ----

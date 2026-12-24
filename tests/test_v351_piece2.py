@@ -236,7 +236,12 @@ class CheckContextWiringTest(unittest.TestCase):
         self.assertEqual(1, single.count("?.let { \"echOutbound: $it\" }"),
                          "a helper the core loads must stay null (accepted), a refusal names the field once")
         self.assertIn('"echOutbound: not checked: " + (e.message', single)
-        self.assertIn('return "echOutbound: " + (e.message', single)
+        # the builder's ECH refusals already start with the field name
+        builder = read(SRC, "shard", "ShardOutboundBuilder.kt")
+        for const in ("ECH_INVALID_JSON", "ECH_NEEDS_CONFIG_LIST", "ECH_INVALID_TAG"):
+            self.assertRegex(builder, r'const val ' + const + r'\s*=\s*"echOutbound: ',
+                             f"{const} must already carry the field name")
+        self.assertIn('return e.message ?: e.javaClass.simpleName', single)
         # and no caller puts a second prefix in front of it
         for src, name in ((read(SRC, "ShardManager.kt"), "ShardManager"), (read(SRC, "WarpExitManager.kt"), "WarpExitManager")):
             self.assertNotIn('"echOutbound: $echWhy"', src, f"{name} doubles the prefix")

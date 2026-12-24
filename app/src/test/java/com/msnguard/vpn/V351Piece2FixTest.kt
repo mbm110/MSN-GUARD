@@ -49,7 +49,10 @@ class V351Piece2FixTest {
 
     // ---- item 1: the aether link cut keeps SNI / DNS lists and IPv6 gateways ----
 
-    private val v6 = "aether://[2001:db8::1]:443?protocol=wireguard&scan=auto&ip=auto&sni=a.example.com,b.example.com" +
+    // an IPv6 gateway, an SNI list and a DNS list, all inside one query —
+    // SNI is a masque-method setting (build() writes it for masque only), so the
+    // link that carries an SNI list is a masque link
+    private val v6 = "aether://[2001:db8::1]:443?protocol=masque&scan=auto&ip=auto&sni=a.example.com,b.example.com" +
         "&dns=1.1.1.1,8.8.8.8#v6"
 
     @Test fun anIpv6GatewayAndCommaListsSurviveTheClipboardCut() {

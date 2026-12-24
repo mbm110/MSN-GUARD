@@ -682,10 +682,10 @@ object ShardConfigs {
             com.msnguard.vpn.shard.ShardOutboundBuilder.echOutbound(node.toShardProfile())
         } catch (e: Exception) {
             // 3.5.51 piece-two item 5: the builder's refusal reaches the screen
-            // with its own words. Fix item 4: this single path names the field
-            // once, here, so every path gives the same reason with no caller
-            // adding a second "echOutbound:".
-            return "echOutbound: " + (e.message ?: e.javaClass.simpleName)
+            // with its own words. The builder's ECH refusals already start with
+            // "echOutbound:" (ShardOutboundBuilder.ECH_*), so they are kept
+            // verbatim — no path may put the field name in front of them again.
+            return e.message ?: e.javaClass.simpleName
         } ?: return null
         // 3.5.51 piece one item 2: the single paths refuse a tunnel-tag helper
         // with the same words the batch uses.

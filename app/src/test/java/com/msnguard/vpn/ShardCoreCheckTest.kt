@@ -584,7 +584,9 @@ class ShardCoreCheckTest {
         useStandInCore(bin, dir)
         val nodes = ShardConfigs.parseCounted(helperLink()).first
         val why = ShardConfigs.echHelperProblem(context, nodes[0])
-        assertEquals("the core refuses it: failed to decode config: bad helper", why)
+        // fix item 4: the single path names the field once, so the queue, pinned
+        // and WARP paths carry this same answer verbatim
+        assertEquals("echOutbound: the core refuses it: failed to decode config: bad helper", why)
         assertTrue("no temp file may remain", dir.listFiles()!!.none { it.name.startsWith("ech-") })
     }
 }
