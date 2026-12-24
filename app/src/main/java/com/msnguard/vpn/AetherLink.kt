@@ -221,7 +221,6 @@ object AetherLink {
                     '&' -> lastWasSeparator = true
                     '#' -> { inFragment = true; inQuery = false }
                     ']' , '>' -> { end = i; break }
-                    else -> if (c.isWhitespace()) { end = i; break }
                     ',' , ';' -> {
                         // a separator inside the query is a list the value
                         // carries ("sni=a,b", "dns=1.1.1.1,8.8.8.8") and stays.
@@ -234,7 +233,9 @@ object AetherLink {
                             end = i; break
                         }
                     }
-                    else -> lastWasSeparator = false
+                    // anything else is part of a value — except whitespace,
+                    // which ends the link inside the query too
+                    else -> if (c.isWhitespace()) { end = i; break } else lastWasSeparator = false
                 }
                 else -> when (c) {
                     '[' -> depth++
