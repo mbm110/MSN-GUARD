@@ -1,5 +1,6 @@
 package com.msnguard.vpn
 
+import com.msnguard.vpn.shard.ShardOutboundBuilder
 import com.msnguard.vpn.shard.ShardProfile
 import com.msnguard.vpn.shard.ShardType
 import org.junit.Assert.assertEquals

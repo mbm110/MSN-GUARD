@@ -614,11 +614,24 @@ object WarpIdentityFetcher {
             }
             val winner = winnerRef.get() ?: return null
             ConnectionLog.record("Warp Identity: fast winner " + LogRedactor.nodeTag(winner.key))
-            // Bring winner up as live tunnel on SOCKS_PORT
+            // Bring winner up as live tunnel on SOCKS_PORT.
+            // 3.5.51 piece-two fix 2 round 3 (audit gap, WarpIdentityFetcher.kt:620
+            // before this change): the winner used to get a config of its own from
+            // ShardConfigs.tunnelConfig and was never checked. It now runs the text
+            // that ShardManager.checkAndBuild checked (the same one build every
+            // connect runs). A refusal is explicit: nothing launches and the core's
+            // own words are logged.
             run {
                 if (cancelled(token)) return@run
-                val cfg = ShardConfigs.tunnelConfig(context, winner, "127.0.0.1", ShardManager.SOCKS_PORT, "warning")
-                val f = ShardConfigs.writeConfig(context, "tunnel.json", cfg)
+                val checked = ShardManager.checkAndBuild(
+                    context, winner, "127.0.0.1", ShardManager.SOCKS_PORT, "warning",
+                    cancel = { cancelled(token) },
+                )
+                if (checked == null) {
+                    ConnectionLog.record("Warp Identity: fast winner refused — " + ShardManager.lastError)
+                    return null
+                }
+                val f = ShardConfigs.writeConfig(context, "tunnel.json", checked)
                 val bin = java.io.File(context.applicationInfo.nativeLibraryDir, "libxray.so")
                 if (!bin.exists()) return null
                 var started: Process? = null
