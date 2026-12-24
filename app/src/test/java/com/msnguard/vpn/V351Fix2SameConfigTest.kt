@@ -62,9 +62,9 @@ class V351Fix2SameConfigTest {
         val d = dir.absolutePath
         standIn(
             dir,
-            "n=$(cat $d/count 2>/dev/null || echo 0)\n" +
-                "cp \"$4\" $d/seen-configs-$n\n" +
-                "echo $((n + 1)) > $d/count\n" +
+            "n=\$(cat $d/count 2>/dev/null || echo 0)\n" +
+                "cp \"\$4\" $d/seen-configs-\$n\n" +
+                "echo \$((\$n + 1)) > $d/count\n" +
                 "echo \"Configuration OK.\"\n" +
                 "exit 0",
         )
@@ -123,7 +123,7 @@ class V351Fix2SameConfigTest {
         val dir = org.junit.rules.TemporaryFolder().apply { create() }.newFolder("refuse")
         standIn(
             dir,
-            "echo \"Failed to start: failed to load config files: [$4]: failed to decode config: bad helper\"\nexit 23",
+            "echo \"Failed to start: failed to load config files: [\$4]: failed to decode config: bad helper\"\nexit 23",
         )
         val n = node("192.0.2.1", withHelper = true)
         assertNull(ShardManager.checkAndBuild(context, n, "127.0.0.1", 21080, "warning", browserDnsTcp = true))
@@ -202,8 +202,8 @@ class V351Fix2SameConfigTest {
         // refuses the tunnel config that carries the second node's address
         standIn(
             dir,
-            "if grep -q 192.0.2.2 \"$4\"; then\n" +
-                "  echo \"Failed to start: failed to load config files: [$4]: failed to decode config: refused by test\"\n" +
+            "if grep -q 192.0.2.2 \"\$4\"; then\n" +
+                "  echo \"Failed to start: failed to load config files: [\$4]: failed to decode config: refused by test\"\n" +
                 "  exit 23\n" +
                 "fi\n" +
                 "echo \"Configuration OK.\"\nexit 0",
