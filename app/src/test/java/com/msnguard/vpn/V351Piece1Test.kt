@@ -3,6 +3,7 @@ package com.msnguard.vpn
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import com.msnguard.vpn.shard.ShardOutboundBuilder
 import java.io.File
 import java.lang.reflect.Proxy
 import java.net.URLEncoder
