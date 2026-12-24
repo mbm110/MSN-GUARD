@@ -93,7 +93,7 @@ class V2LinkEncodingTest {
     // the shape the builder really writes (see V351Piece1Test.maskTypes)
     private fun maskTypesOf(p: ShardProfile): List<String> {
         val out = ShardOutboundBuilder.outbound(p, "proxy")
-        val fm = org.json.JSONObject(out).getJSONObject("streamSettings").optJSONObject("finalmask")
+        val fm = out.getJSONObject("streamSettings").optJSONObject("finalmask")
         val udp = fm?.optJSONArray("udp")
         return (0 until (udp?.length() ?: 0)).map { udp!!.getJSONObject(it).optString("type") }
     }
