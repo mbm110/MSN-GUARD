@@ -72,10 +72,28 @@ class V2LinkEncodingTest {
         assertEquals("pw-only", reopened!!.password)
     }
 
-    @Test fun hysteria2ExplicitObfsNoneIsNotWrittenAsAnObfs() {
-        val p = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443?security=tls&obfs=none#hy2-none")
+    @Test fun hysteria2ExplicitObfsNoneAndItsPasswordSurviveTheRoundTrip() {
+        // 3.5.51 piece two, fix 2 (the user's decision): the negation and its
+        // password are kept in the link, so the link reads back the way it was
+        // saved and the next connect can say what became of them
+        val p = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443?security=tls&obfs=none&obfs-password=s3cr3t#hy2-none")
         assertNotNull(p)
-        val link = V2Configs.toLink(p!!)
-        assertFalse("an explicit none must not be written as an obfs: $link", link.contains("obfs=none"))
+        assertEquals("none", p!!.obfs)
+        assertEquals("s3cr3t", p.obfsPassword)
+        val link = V2Configs.toLink(p)
+        assertTrue("the negation is written back: $link", link.contains("obfs=none"))
+        assertTrue("the password is written back: $link", link.contains("obfs-password=s3cr3t"))
+        val reopened = V2Configs.parseLine(link)!!
+        assertEquals("none", reopened.obfs)
+        assertEquals("s3cr3t", reopened.obfsPassword)
+        assertFalse("an explicit none never builds a mask", maskTypesOf(reopened).contains("salamander"))
+    }
+
+    // the shape the builder really writes (see V351Piece1Test.maskTypes)
+    private fun maskTypesOf(p: ShardProfile): List<String> {
+        val out = ShardOutboundBuilder.outbound(p, "proxy")
+        val fm = org.json.JSONObject(out).getJSONObject("streamSettings").optJSONObject("finalmask")
+        val udp = fm?.optJSONArray("udp")
+        return (0 until (udp?.length() ?: 0)).map { udp!!.getJSONObject(it).optString("type") }
     }
 }

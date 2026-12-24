@@ -153,7 +153,7 @@ class TunnelGateCheckTest {
         )
         assertTrue(
             "lastError was '${ShardManager.lastError}'",
-            ShardManager.lastError.startsWith("echOutbound: the core refuses it"),
+            ShardManager.lastError.startsWith("the core refuses it:"),
         )
     }
 
@@ -169,7 +169,7 @@ class TunnelGateCheckTest {
         )
         assertTrue(
             "lastError was '${WarpExitManager.lastError}'",
-            WarpExitManager.lastError.startsWith("echOutbound: the core refuses it"),
+            WarpExitManager.lastError.startsWith("the core refuses it:"),
         )
     }
 

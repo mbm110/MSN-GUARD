@@ -132,7 +132,7 @@ object V2Configs {
     }
 
     /** 3.5.51 piece-two fix item 6: the note written when the user picks none. */
-    private const val NOTE_OBFS_NONE = "obfs=none: the mask was removed by the user; no mask is written"
+    private const val NOTE_OBFS_NONE = "obfs=none: no mask is built; obfs-password stays in the link and is not sent"
 
     /** 3.5.51 piece-two fix item 6: the profile's notes after the obfs pick — the
      *  notes the draft carried, plus the none note when the mask was removed. */

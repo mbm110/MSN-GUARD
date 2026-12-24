@@ -96,12 +96,14 @@ class UserinfoEncoding(unittest.TestCase):
 class Hysteria2Negation(unittest.TestCase):
     """item 14 — the reference's negation and mask condition, verbatim."""
 
-    def test_parser_drops_an_explicit_none(self):
-        # 3.5.50 item 9: obfs=none is an explicit negation and clears the
-        # password too, so no salamander mask is written beside it.
+    def test_parser_keeps_an_explicit_none_and_its_password(self):
+        # 3.5.51 piece two, fix 2 (the user's decision): an explicit negation is
+        # kept as written, with its password, so the link reads back the way it
+        # was saved (the reference drops both; this app keeps them on purpose)
         self.assertIn('val rawObfs = qp["obfs"]?.trim()?.nullIfBlank()', FMTS)
-        self.assertIn('val obfsOff = rawObfs != null && rawObfs.equals("none", ignoreCase = true)', FMTS)
-        self.assertIn("obfsPassword = if (obfsOff) null else givenPwd", FMTS)
+        self.assertIn('obfs = rawObfs\n', FMTS)
+        self.assertIn('obfsPassword = qp["obfs-password"]?.trim()?.nullIfBlank()', FMTS)
+        self.assertNotIn('obfsOff', FMTS)
 
     def test_builder_uses_the_references_own_condition(self):
         self.assertIn('if (pwd.isNotEmpty() && !obfs.equals("none", ignoreCase = true)) {', BUILDER)
@@ -111,7 +113,7 @@ class Hysteria2Negation(unittest.TestCase):
         self.assertIn('if (obfs == "gecko") {', BUILDER)
 
     def test_a_saved_none_is_not_an_obfs_key(self):
-        self.assertIn("fun hysteria2ExplicitObfsNoneIsNotWrittenAsAnObfs", JVM)
+        self.assertIn("fun hysteria2ExplicitObfsNoneAndItsPasswordSurviveTheRoundTrip", JVM)
 
 
 class CustomIpNotForPinned(unittest.TestCase):

@@ -186,19 +186,14 @@ internal object Hysteria2Fmt : ShardFmtBase() {
             network = ShardNetwork.HYSTERIA
             security = qp["security"] ?: "tls"
             if (qp.isNotEmpty()) {
-                // 3.5.50 item 9: obfs=none is an explicit negation, not an empty
-                // value. It must clear the obfs password too — otherwise the
-                // builder reads a password beside an empty kind and writes a
-                // salamander mask the link said no to.
                 val rawObfs = qp["obfs"]?.trim()?.nullIfBlank()
-                val obfsOff = rawObfs != null && rawObfs.equals("none", ignoreCase = true)
-                val givenPwd = qp["obfs-password"]?.trim()?.nullIfBlank()
-                obfs = rawObfs?.takeIf { !obfsOff }
-                obfsPassword = if (obfsOff) null else givenPwd
-                if (obfsOff && givenPwd != null) {
-                    parseNotes = ((parseNotes?.lines()?.filter { it.isNotBlank() } ?: emptyList()) +
-                        "obfs=none: no obfuscation — obfs-password is ignored").joinToString("\n")
-                }
+                // 3.5.51 piece two, fix 2 (the user's decision): an explicit
+                // negation is kept as written, with its password — so the link
+                // reads back the way it was saved, and the next connect says what
+                // became of them. (The reference drops both here,
+                // Hysteria2Fmt.kt:37; this app keeps them on purpose.)
+                obfs = rawObfs
+                obfsPassword = qp["obfs-password"]?.trim()?.nullIfBlank()
                 minPacketSize = qp["minPacketSize"]?.trim()?.nullIfBlank()
                 maxPacketSize = qp["maxPacketSize"]?.trim()?.nullIfBlank()
                 if (obfs.equals("gecko", ignoreCase = true)) {
