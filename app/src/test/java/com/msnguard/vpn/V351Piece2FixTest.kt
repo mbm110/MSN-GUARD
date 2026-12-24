@@ -22,9 +22,23 @@ import org.junit.rules.TemporaryFolder
 class V351Piece2FixTest {
     @get:Rule val files = TemporaryFolder()
 
-    // the same stand-in the piece-one test uses: a Context that only answers
-    // getFilesDir(), which is all tunnelConfig asks of it on the JVM
+    // the same stand-in the piece-one test uses: a Context that answers
+    // getSharedPreferences (every lookup falls back to its default) and
+    // getFilesDir — all tunnelConfig and the batch builder ask of it on the JVM
+    private val preferences = java.lang.reflect.Proxy.newProxyInstance(
+        android.content.SharedPreferences::class.java.classLoader,
+        arrayOf(android.content.SharedPreferences::class.java),
+    ) { _, method, args ->
+        when (method.name) {
+            "getString", "getStringSet", "getInt", "getLong", "getFloat", "getBoolean" -> args!![1]
+            "contains" -> false
+            "getAll" -> emptyMap<String, Any>()
+            else -> error("Unexpected preferences operation: ${method.name}")
+        }
+    } as android.content.SharedPreferences
+
     private val context: Context = object : ContextWrapper(null) {
+        override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences = preferences
         override fun getFilesDir(): File = files.root
     }
 
@@ -48,8 +62,15 @@ class V351Piece2FixTest {
         assertEquals("[2001:db8::1]:443", s.gateway)
         assertEquals("a.example.com,b.example.com", s.sni)
         assertEquals("1.1.1.1,8.8.8.8", s.dns)
-        assertEquals("aether://[2001:db8::1]:443?protocol=wireguard&scan=auto&ip=auto&sni=a.example.com,b.example.com" +
-            "&dns=1.1.1.1,8.8.8.8#v6", AetherLink.build(s))
+        // the link this app writes back is its normalised form (short keys, the
+        // canonical values) — what must survive the round trip are the gateway,
+        // the SNI list and the DNS list
+        val rebuilt = AetherLink.parse(AetherLink.build(s))
+        assertTrue("the rebuilt link must read back: $rebuilt", rebuilt is AetherLink.Outcome.Ok)
+        val back = (rebuilt as AetherLink.Outcome.Ok).settings
+        assertEquals("[2001:db8::1]:443", back.gateway)
+        assertEquals("a.example.com,b.example.com", back.sni)
+        assertEquals("1.1.1.1,8.8.8.8", back.dns)
     }
 
     @Test fun aSemicolonSeparatedListStillCutsPerLink() {
@@ -119,8 +140,14 @@ class V351Piece2FixTest {
         assertFalse("the check must not build a fixed stand-in config", fn.contains("\"0.0.0.0\", 10808"))
         assertTrue("the check must take the connect's own listen host, port and log level",
             Regex("listenHost: String[^)]*port: Int[^)]*logLevel: String").containsMatchIn(fn))
-        assertTrue("the check must build the same config the connect loads",
-            fn.contains("tunnelConfig(context, node, listenHost, port, logLevel"))
+        // the config handed to the core is built from exactly the connect's own
+        // arguments (whitespace-insensitive: the call is written over lines)
+        val call = Regex("tunnelConfig\\(\\s*context, node, listenHost, port, logLevel,").find(fn)
+        assertNotNull("the check must build the same config the connect loads", call)
+        for (flag in listOf("browserDnsTcp = browserDnsTcp", "useCustomIp = useCustomIp",
+            "dialViaPort = dialViaPort", "reverseChain = reverseChain", "reverseUdp = reverseUdp")) {
+            assertTrue("the connect's dial flag must reach the checked config: $flag", fn.contains(flag))
+        }
     }
 
     @Test fun theRefusalIsNotPrefixedTwiceOnThePinnedQueueAndWarpPaths() {
@@ -154,43 +181,47 @@ class V351Piece2FixTest {
             "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?encryption=none&type=ws&security=tls" +
                 "&host=example.com&path=%2Fws&sni=example.com&ech=aGVsbG8%3D#with-ech"
         ).first.single()
-        // the single path's answer, produced the way the pinned path produces it
-        // (no core binary in JVM: the tag rule runs, the core check is "not checked")
+        // the single path's answer for this node (no core binary in JVM: the tag
+        // rule runs, then the core check is reported as not checked)
         val singleWhy = ShardConfigs.echHelperProblem(context, node, cancel = { false })
-        // the production batch, built with the production tunnelCheck (the same
+        assertNotNull("without a core binary the check is reported, never silent", singleWhy)
+        // the production batch, built with the production tunnel check (the same
         // echHelperProblem), remembers which port each node's check was given
         val givenPorts = ArrayList<Int>()
         val batch = ShardConfigs.probeBatch(
             context = context, nodes = listOf(node, node), basePort = 40000,
+            cancel = { false },
             tunnelCheck = { n, port ->
                 givenPorts.add(port)
                 ShardConfigs.echHelperProblem(context, n, cancel = { false })
             },
         )
-        // 1. the batch asked about the port each node's inbound really listens on
+        // 1. both nodes were built and each one's check was handed the port its
+        //    own inbound listens on (basePort + index) — not the first node's port
         assertEquals("each node's check must get its own inbound port", listOf(40000, 40001), givenPorts)
         // 2. the batch keeps the tunnel check's answer verbatim — the same words
-        //    the single paths give, with no second "echOutbound:" in front
-        val batchWhy = batch.buildErrors[0]
-        if (singleWhy == null) {
-            assertNull("a helper the single path accepts must stay in the batch", batchWhy)
-        } else {
-            assertEquals("the batch must carry the single path's reason verbatim", singleWhy, batchWhy)
-            assertEquals("no second prefix", 1, Regex("echOutbound:").findAll(batchWhy!!).count())
-        }
-        // 3. the text pins: the batch does not wrap the tunnel check's answer
+        //    the single path gives, with no second "echOutbound:" in front
+        assertEquals("the batch must carry the single path's reason verbatim", singleWhy, batch.buildErrors[0])
+        assertEquals("the second node carries the same reason", singleWhy, batch.buildErrors[1])
+        assertEquals("no second prefix", 1, Regex("echOutbound:").findAll(batch.buildErrors[0]!!).count())
+        // 3. a refused helper leaves its node out of the batch config
+        assertEquals("a refused node gets no port", -1, batch.ports[0])
+        // 4. the text pins: the batch does not wrap the tunnel check's answer
         val cfg = File("src/main/java/com/msnguard/vpn/ShardConfigs.kt").readText()
         val batchFn = cfg.substring(cfg.indexOf("fun probeBatch("))
         assertTrue(
             "the batch must keep the tunnel check's answer verbatim",
-            batchFn.contains("if (tunnelCheck != null || why.startsWith(\"echOutbound\")) why else \"echOutbound: \$why\""),
+            batchFn.contains("if (tunnelCheck != null || why.startsWith(\"echOutbound\")) why else \"echOutbound: $why\""),
         )
         assertTrue("the batch must hand the node's real port to the check", batchFn.contains("tunnelCheck.invoke(node, basePort + index)"))
     }
 
     @Test fun theSmartSplitPathAsksTheCoreAboutItsOwnCandidateConfig() {
         val mgr = File("src/main/java/com/msnguard/vpn/ShardManager.kt").readText()
-        val split = mgr.substring(mgr.indexOf("private fun startSmartSplit("), mgr.indexOf("private fun startPinned("))
+        val splitStart = mgr.indexOf("private fun startSmartSplit(")
+        assertTrue("startSmartSplit must exist", splitStart >= 0)
+        val splitEnd = Regex("\\n    (?:private |internal )?fun ").find(mgr, splitStart + 10)?.range?.first ?: mgr.length
+        val split = mgr.substring(splitStart, splitEnd)
         // the Smart Split path asks the core about the candidate's own config —
         // the one it writes and launches below — not the node-only config
         assertTrue("Smart Split must ask the core about its own candidate config", split.contains("ShardCoreCheck.configProblem(context, splitConfig)"))

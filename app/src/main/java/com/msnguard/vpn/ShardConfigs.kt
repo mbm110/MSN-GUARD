@@ -595,7 +595,7 @@ object ShardConfigs {
                     // seam answers with the core's bare words, so it gets the
                     // field name once, here.
                     buildErrors[index] =
-                        if (tunnelCheck != null) why else "echOutbound: $why"
+                        if (tunnelCheck != null || why.startsWith("echOutbound")) why else "echOutbound: $why"
                     continue
                 }
             }
@@ -698,10 +698,11 @@ object ShardConfigs {
             // 3.5.51 piece-two fix item 4: the connect's own config — its listen
             // host, port, log level and the flags the caller dials with — not a
             // fixed stand-in shell.
-            // Fix item 4: the field is named once here (definite refusals and an
+            // Fix item 4: the field is named once here (a definite refusal and an
             // unfinished check alike), so the batch, the queue, the pinned and
             // the WARP paths carry the same reason and never a double prefix.
-            "echOutbound: " + ShardCoreCheck.configProblem(
+            // A helper the core loads is null — accepted, not a refusal.
+            ShardCoreCheck.configProblem(
                 context,
                 tunnelConfig(
                     context, node, listenHost, port, logLevel,
@@ -709,7 +710,7 @@ object ShardConfigs {
                     dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp,
                 ),
                 cancel,
-            )
+            )?.let { "echOutbound: $it" }
         } catch (e: Exception) {
             "echOutbound: not checked: " + (e.message ?: e.javaClass.simpleName)
         }

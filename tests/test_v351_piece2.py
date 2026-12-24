@@ -229,11 +229,12 @@ class CheckContextWiringTest(unittest.TestCase):
         body = block(self.configs, "fun probeBatch(", 9000)
         # fix item 4: the production check (tunnelCheck) names the field itself and
         # is kept verbatim; only the legacy helper seam's bare answer is prefixed
-        self.assertIn("if (tunnelCheck != null) why else \"echOutbound: $why\"", body,
+        self.assertIn("if (tunnelCheck != null || why.startsWith(\"echOutbound\")) why else \"echOutbound: $why\"", body,
                       "the tunnel check's answer must not be prefixed twice")
         # the single path names the field once for every outcome
         single = block(self.configs, "fun echHelperProblem(", 3200)
-        self.assertEqual(1, single.count('"echOutbound: " + ShardCoreCheck.configProblem('))
+        self.assertEqual(1, single.count("?.let { \"echOutbound: $it\" }"),
+                         "a helper the core loads must stay null (accepted), a refusal names the field once")
         self.assertIn('"echOutbound: not checked: " + (e.message', single)
         self.assertIn('return "echOutbound: " + (e.message', single)
         # and no caller puts a second prefix in front of it

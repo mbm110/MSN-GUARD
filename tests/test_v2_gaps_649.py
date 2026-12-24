@@ -69,7 +69,7 @@ class FourStateVerdict(unittest.TestCase):
         self.assertIn("context, node, { cancelFlag() }, \"127.0.0.1\", port, \"warning\",", TESTER)
         self.assertIn("ShardCoreCheck.configProblem(", CONFIGS)
         self.assertIn('is Verdict.Unchecked -> "not checked: " + v.reason', CORE_CHECK)
-        self.assertIn('if (tunnelCheck != null) why else "echOutbound: $why"', CONFIGS)
+        self.assertIn('if (tunnelCheck != null || why.startsWith("echOutbound")) why else "echOutbound: $why"', CONFIGS)
         # the JVM path that injects no checker keeps its default
         self.assertIn("helperCheck: ((JSONObject) -> String?)? = null,", CONFIGS)
 

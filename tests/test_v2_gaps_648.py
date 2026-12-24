@@ -55,7 +55,7 @@ class HelperIsCheckedByTheCore(unittest.TestCase):
         self.assertIn("if (!helperMemo.containsKey(key)) {", batch)
         self.assertIn("helperMemo[key]", batch)
         # 3.5.51 piece-two item 5: an answer that already names echOutbound is kept verbatim.
-        self.assertIn('if (tunnelCheck != null) why else "echOutbound: $why"', batch)
+        self.assertIn('if (tunnelCheck != null || why.startsWith("echOutbound")) why else "echOutbound: $why"', batch)
         # the body was built and the helper exists only when the node has one
         self.assertIn("if (ech != null && (helperCheck != null || tunnelCheck != null)) {", batch)
 
