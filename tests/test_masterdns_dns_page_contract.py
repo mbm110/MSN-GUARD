@@ -551,7 +551,7 @@ class DnsDial(unittest.TestCase):
         # generation, checked inside the post at fire time; a rail change, the
         # main dial and a manual stop advance the generation so an old swap
         # never fires.
-        self.assertIn("if (isFinishing || isDestroyed || !dnsSwitchGuard.fire(seq)) return@post", UI)
+        self.assertIn("if (isFinishing || isDestroyed || !dnsSwitchGuard.takeIfStillArmed(seq)) return@post", UI)
         self.assertIn("val seq = dnsSwitchGuard.armedGeneration()", UI)
 
     def test_no_new_engine_or_service_logic(self):
@@ -727,7 +727,7 @@ class MainDialNeverDialsDns(unittest.TestCase):
         self.assertEqual(UI.count("onMainDialTapped()"), 2)
         # 3.5.51 piece-two item 1: the swap's queued start also carries its own
         # generation; the big dial itself keeps the shared path.
-        self.assertIn('if (isFinishing || isDestroyed || !dnsSwitchGuard.fire(seq)) return@post', UI)
+        self.assertIn('if (isFinishing || isDestroyed || !dnsSwitchGuard.takeIfStillArmed(seq)) return@post', UI)
 
     def test_stop_half_is_untouched(self):
         d = self.dial()
@@ -1158,7 +1158,7 @@ class SwapSafety(unittest.TestCase):
         # 3.5.51 piece-two fix item 5: the generation is captured when the swap
         # is queued and re-checked inside the post at fire time.
         self.assertIn("val seq = dnsSwitchGuard.armedGeneration()", body)
-        self.assertIn("if (isFinishing || isDestroyed || !dnsSwitchGuard.fire(seq)) return@post", body)
+        self.assertIn("if (isFinishing || isDestroyed || !dnsSwitchGuard.takeIfStillArmed(seq)) return@post", body)
 
     def test_seq_moves_on_every_clear(self):
         dial = UI[UI.index("private fun onMasterDnsDialTapped("):UI.index("private fun stopForMasterDnsDial(")]

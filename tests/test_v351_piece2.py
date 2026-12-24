@@ -216,9 +216,11 @@ class CheckContextWiringTest(unittest.TestCase):
 
     def test_the_single_check_builds_the_tunnels_own_config(self):
         body = block(self.configs, "fun echHelperProblem(", 2200)
-        self.assertIn("tunnelConfig(", body,
-                      "the single helper check must judge the helper inside the tunnel's own config")
-        self.assertIn("ShardCoreCheck.configProblem(", body)
+        # fix 2 round 3: the helper check is a shell over the ONE build — the
+        # same ShardManager.checkAndBuild every connect runs; it no longer
+        # builds a config of its own
+        self.assertIn("ShardManager.checkAndBuild(", body)
+        self.assertNotIn("tunnelConfig(", body)
 
     def test_production_callers_pass_the_tunnel_check(self):
         for name in ("ShardRealDelayTester.kt", "WarpIdentityFetcher.kt"):
@@ -235,7 +237,7 @@ class CheckContextWiringTest(unittest.TestCase):
         single = block(self.configs, "fun echHelperProblem(", 3200)
         self.assertEqual(1, single.count("?.let { \"echOutbound: $it\" }"),
                          "a helper the core loads must stay null (accepted), a refusal names the field once")
-        self.assertIn('"echOutbound: not checked: " + (e.message', single)
+        self.assertIn('"echOutbound: $it"', single)
         # the builder's ECH refusals already start with the field name
         builder = read(SRC, "shard", "ShardOutboundBuilder.kt")
         for const in ("ECH_INVALID_JSON", "ECH_NEEDS_CONFIG_LIST", "ECH_INVALID_TAG"):

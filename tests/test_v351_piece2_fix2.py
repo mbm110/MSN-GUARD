@@ -35,7 +35,7 @@ class Item1DnsSwapGuard(unittest.TestCase):
     def test_the_receiver_does_not_retire_the_generation(self):
         branch = block(self.main, "if (masterDnsSwitchPending) {", 1400)
         self.assertNotIn("masterDnsSwitchSeq++", branch)
-        self.assertIn("dnsSwitchGuard.fire(seq)", branch)
+        self.assertIn("dnsSwitchGuard.takeIfStillArmed(seq)", branch)
 
     def test_the_stop_the_swap_asks_for_does_not_retire_it(self):
         # the swap arms its waiter, then asks for the stop of the other transport.
@@ -46,7 +46,7 @@ class Item1DnsSwapGuard(unittest.TestCase):
                          "the swap's own stop must be a different call from the user's stop")
         self.assertNotIn("dnsSwitchGuard.retire()", fn)
         # its DISCONNECTED is told apart by the swap's own generation
-        self.assertIn("dnsSwapStopInFlight = dnsSwitchGuard.armedGeneration()", fn)
+        self.assertIn("val ownStop = dnsSwitchGuard.ownStop()", fn)
 
     def test_the_user_stop_and_the_main_dial_retire_it(self):
         stop = block(self.main, "private fun disconnectTunnelFromUi()", 900)
@@ -55,8 +55,11 @@ class Item1DnsSwapGuard(unittest.TestCase):
         self.assertIn("dnsSwitchGuard.retire()", dial)
         # only the DISCONNECTED the swap itself asked for fires the second half
         receive = block(self.main, "if (masterDnsSwitchPending) {", 1200)
-        self.assertIn("dnsSwapStopInFlight == dnsSwitchGuard.armedGeneration()", receive)
-        self.assertIn("dnsSwitchGuard.retire()", receive)
+        # the guard decides inside onDisconnected(): the swap's own stop keeps
+        # the waiter, any other stop (tile, notification, user — page open or
+        # closed) retires it there
+        self.assertIn("dnsSwitchGuard.onDisconnected()", receive)
+        self.assertIn("if (!dnsSwitchGuard.onDisconnected()) masterDnsSwitchPending = false", receive)
 
     def test_a_tile_tap_never_starts_the_dns_transport(self):
         start = self.tile[self.tile.index("// Connect."):]

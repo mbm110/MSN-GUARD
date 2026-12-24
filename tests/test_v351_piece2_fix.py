@@ -109,7 +109,7 @@ class SwapGuardInsideTheQueue(unittest.TestCase):
         post = body[body.index("window.decorView.post {"):body.index("renderMasterDnsBar()")]
         self.assertIn("val stillSelected", post)
         self.assertIn("val stillDns = selectedProtocol == Protocol.MASTERDNS", post)
-        self.assertIn("!dnsSwitchGuard.fire(seq)) return@post", post)
+        self.assertIn("!dnsSwitchGuard.takeIfStillArmed(seq)) return@post", post)
 
     def test_rail_change_advances_the_generation(self):
         body = self.ui[self.ui.index("private fun updateConnectionMode("):]

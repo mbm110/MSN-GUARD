@@ -1392,6 +1392,8 @@ internal object RussianStrings {
         "Alter ID" to "Alter ID",
         "XHTTP extra" to "XHTTP дополнительно",
         "ML-DSA-65 verify" to "Проверка ML-DSA-65",
+        "Server name refused: a name in the sni list is not a server name (a semicolon is not a list separator; use commas)" to "Имя сервера отклонено: одно из имён в списке sni не является именем сервера (точка с запятой не разделитель списка; используйте запятые)",
+        "Text after the link was not read as part of it" to "Текст после ссылки не был прочитан как её часть",
     )
 
     fun t(english: String): String = table[english]?.ifBlank { english } ?: english

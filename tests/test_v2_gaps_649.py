@@ -67,7 +67,7 @@ class FourStateVerdict(unittest.TestCase):
         # tunnel config; the single path runs the core over the tunnel's whole config.
         self.assertIn("ShardManager.checkAndBuild(", TESTER)
         self.assertIn("context, node, \"127.0.0.1\", port, \"warning\", cancel = { cancelFlag() },", TESTER)
-        self.assertIn("ShardCoreCheck.configProblem(", CONFIGS)
+        self.assertIn("ShardManager.checkAndBuild(", CONFIGS)
         self.assertIn('is Verdict.Unchecked -> "not checked: " + v.reason', CORE_CHECK)
         self.assertIn('if (tunnelCheck != null || why.startsWith("echOutbound")) why else "echOutbound: $why"', CONFIGS)
         # the JVM path that injects no checker keeps its default
@@ -191,7 +191,7 @@ class RealJvmTests(unittest.TestCase):
     def test_the_bad_helper_leaves_only_its_node(self):
         self.assertIn("intArrayOf(-1, 20001, 20002)", JVM)
         # fix item 4: the single path names the field once, for an unfinished check too
-        self.assertIn('"echOutbound: not checked: " + (e.message', CONFIGS)
+        self.assertIn('"echOutbound: $it"', CONFIGS)
 
 
 if __name__ == "__main__":
