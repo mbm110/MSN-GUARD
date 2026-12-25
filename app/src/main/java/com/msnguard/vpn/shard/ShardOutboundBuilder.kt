@@ -237,6 +237,81 @@ internal object ShardOutboundBuilder {
                 out.add("fm: not a JSON object; ignored, no finalmask is written")
             }
         }
+        // 3.5.55: hidden fields the outbound reads (or never reads) are named
+        // here too, so they are not applied in silence at save or connect.
+        out.addAll(hiddenFields(p))
+        return out.distinct()
+    }
+
+    /**
+     * 3.5.55: fields a link carries that the type's editor has no control for,
+     * with the fate the outbound gives them — applied, or kept in the link and
+     * not sent. The reference's editors carry no such field either (PattNG
+     * ui/mobile/server/ServerSocksActivity.kt:30-52,
+     * ui/mobile/server/ServerHysteria2Activity.kt:62-90) while its
+     * CoreOutboundBuilder still writes streamSettings/tlsSettings from them;
+     * this is that silent application turned into words.
+     */
+    fun hiddenFields(p: ShardProfile): List<String> {
+        val out = ArrayList<String>()
+        val type = p.configType
+        fun tlsHidden(includeAlpn: Boolean): ArrayList<String> {
+            val fields = ArrayList<String>()
+            p.fingerPrint?.takeIf { it.isNotBlank() }?.let { fields += "fp=$it" }
+            if (includeAlpn) p.alpn?.takeIf { it.isNotBlank() }?.let { fields += "alpn=$it" }
+            p.cipherSuites?.takeIf { it.isNotBlank() }?.let { fields += "cs=$it" }
+            p.curvePreferences?.takeIf { it.isNotBlank() }?.let { fields += "cp=$it" }
+            if (p.enableSessionResumption == true) fields += "esr=1"
+            p.verifyPeerCertByName?.takeIf { it.isNotBlank() }?.let { fields += "vcn=$it" }
+            return fields
+        }
+        if (type == ShardType.SOCKS) {
+            val applied = ArrayList<String>()
+            val notSent = ArrayList<String>()
+            val tls = p.security.equals("tls", true) || p.security.equals("reality", true)
+            val net = p.network?.trim().orEmpty().ifEmpty { "tcp" }
+            if (net != "tcp" || !p.headerType.isNullOrBlank() || !p.mode.isNullOrBlank()) {
+                applied += "network=$net"
+                p.headerType?.takeIf { it.isNotBlank() }?.let { applied += "headerType=$it" }
+                p.mode?.takeIf { it.isNotBlank() }?.let { applied += "mode=$it" }
+            }
+            p.host?.takeIf { it.isNotBlank() }?.let { applied += "host=$it" }
+            p.path?.takeIf { it.isNotBlank() }?.let { applied += "path=$it" }
+            if (tls) {
+                applied += "security=${p.security}"
+                p.sni?.takeIf { it.isNotBlank() }?.let { applied += "sni=$it" }
+                applied += tlsHidden(includeAlpn = true)
+            } else {
+                p.sni?.takeIf { it.isNotBlank() }?.let { notSent += "sni=$it" }
+                notSent += tlsHidden(includeAlpn = true)
+            }
+            p.targetStrategy?.takeIf { it.isNotBlank() }?.let { applied += "targetStrategy=$it" }
+            if (applied.isNotEmpty()) {
+                out.add("SOCKS editor has no field for these; applied to the outbound: " + applied.joinToString(", "))
+            }
+            if (notSent.isNotEmpty()) {
+                out.add("SOCKS security is blank; kept in the link, not sent: " + notSent.joinToString(", "))
+            }
+        }
+        if (type == ShardType.HYSTERIA2) {
+            val applied = tlsHidden(includeAlpn = false)
+            p.targetStrategy?.takeIf { it.isNotBlank() }?.let { applied += "targetStrategy=$it" }
+            if (applied.isNotEmpty()) {
+                out.add("Hysteria2 editor has no field for these; applied to its TLS: " + applied.joinToString(", "))
+            }
+            val notSent = ArrayList<String>()
+            p.host?.takeIf { it.isNotBlank() }?.let { notSent += "host=$it" }
+            p.path?.takeIf { it.isNotBlank() }?.let { notSent += "path=$it" }
+            p.headerType?.takeIf { it.isNotBlank() }?.let { notSent += "headerType=$it" }
+            if (notSent.isNotEmpty()) {
+                out.add("hysteria2 runs its own transport; kept in the link, not sent: " + notSent.joinToString(", "))
+            }
+        }
+        // flow is applied only by VLESS and Trojan (flatSettings); every other
+        // type's editor has no flow field, so it is named as not sent here.
+        if (type != ShardType.VLESS && type != ShardType.TROJAN && !p.flow.isNullOrBlank()) {
+            out.add("flow=${p.flow}: only VLESS and Trojan send flow; kept in the link, not sent")
+        }
         return out
     }
 

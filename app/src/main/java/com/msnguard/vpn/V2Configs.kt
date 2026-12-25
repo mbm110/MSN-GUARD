@@ -131,29 +131,74 @@ object V2Configs {
         return parsed
     }
 
-    /** 3.5.51 piece-two fix item 6: the note written when the user picks none. */
-    private const val NOTE_OBFS_NONE = "obfs=none: no mask is built; obfs-password stays in the link and is not sent"
+    /** 3.5.55: the note written when the user picks none. The reference's pick
+     *  clears the mask and the password with it
+     *  (PattNG ServerHysteria2Activity.kt:77-78), so the password's fate is said
+     *  plainly instead of a stale promise that it stays in the link. */
+    private const val NOTE_OBFS_NONE = "obfs=none: no mask is built"
+    private const val NOTE_OBFS_NONE_PW = "obfs=none: no mask is built; obfs-password removed"
 
-    /** 3.5.51 piece-two fix item 6: the profile's notes after the obfs pick — the
-     *  notes the draft carried, plus the none note when the mask was removed. */
-    private fun notesAfterObfsPick(nonePicked: Boolean, draft: ShardProfile): String? {
+    /** 3.5.55: the profile's notes after the obfs pick — the notes the draft
+     *  carried, plus the none note when the mask was removed. */
+    private fun notesAfterObfsPick(nonePicked: Boolean, hadPassword: Boolean, draft: ShardProfile): String? {
         val kept = draft.parseNotes?.split("\n")?.filter { it.isNotBlank() } ?: emptyList()
-        return if (nonePicked) (kept + NOTE_OBFS_NONE).joinToString("\n")
+        return if (nonePicked) (kept + if (hadPassword) NOTE_OBFS_NONE_PW else NOTE_OBFS_NONE).joinToString("\n")
         else kept.joinToString("\n").ifBlank { null }
     }
 
-    /** 3.5.51 piece-two fix item 6: the obfs-password kept after the pick — choosing none
-     *  drops the password that came with the mask; a profile that carried no mask keeps
-     *  a lone obfs-password untouched (3.5.46 item 8 contract). */
+    /** 3.5.55: the obfs-password after the pick. Choosing none clears the mask
+     *  AND its password, as the reference's pick does
+     *  (PattNG ServerHysteria2Activity.kt:78: if (it == "none") state.obfsPassword = ""),
+     *  so a lone obfs-password cannot bring the salamander mask back on the save. */
     private fun obfsPasswordAfterPick(
         isHy2: Boolean,
         obfsNonePicked: Boolean,
         draft: ShardProfile,
         field: (String) -> String?,
-    ): String? =
-        // the password is kept in every case (kept in the link, not sent beside
-        // "none"), so the link says what became of it
-        if (!isHy2) draft.obfsPassword else (field("obfsPassword") ?: if (obfsNonePicked) draft.obfsPassword else null)
+    ): String? = when {
+        !isHy2 -> draft.obfsPassword
+        obfsNonePicked -> null
+        else -> field("obfsPassword")
+    }
+
+    /**
+     * 3.5.55: the Shadowsocks plugin text written back from the fields the
+     * editor edits. The reference reads obfs=http's obfs-host and path out of
+     * plugin= into host/path (PattNG ShadowsocksFmt.kt:54-64), and lays them
+     * over the profile on every read; a save that wrote the old plugin text
+     * would therefore put the old host/path back over the edit. Every other
+     * pair and the plugin's own name stay as they arrived.
+     */
+    fun ssPluginText(p: ShardProfile): String? {
+        val raw = p.ssPlugin?.takeIf { it.isNotBlank() } ?: return null
+        if (!raw.contains("obfs=http")) return raw
+        val parts = raw.split(";").toMutableList()
+        fun setPair(key: String, value: String?) {
+            val at = parts.indexOfFirst { it.substringBefore("=").equals(key, ignoreCase = true) && it.contains("=") }
+            when {
+                value.isNullOrBlank() -> if (at >= 0) parts.removeAt(at)
+                at >= 0 -> parts[at] = key + "=" + value
+                else -> parts.add(key + "=" + value)
+            }
+        }
+        setPair("obfs-host", p.host)
+        setPair("path", p.path)
+        return parts.joinToString(";")
+    }
+
+    /**
+     * 3.5.55: the plugin's real shape, for the duplicate identity. The reference
+     * reads only obfs=http and its obfs-host/path pairs (PattNG
+     * ShadowsocksFmt.kt:54-64); that shape already lives in the key as
+     * headerType/host/path (laid over network), so two links whose plugin text
+     * differs in its name, order or spacing but means the same obfs=http
+     * host/path are one duplicate. A plugin that is not the obfs=http form
+     * keeps its text in the key.
+     */
+    fun ssPluginIdentity(p: ShardProfile): String {
+        val raw = p.ssPlugin?.trim().orEmpty()
+        return if (raw.contains("obfs=http")) "obfs=http" else raw
+    }
 
     /** 3.5.49 item 21: duplicate keys and keys without a value in a link's query. */
     private fun queryIssues(line: String): List<String> {
@@ -295,8 +340,9 @@ object V2Configs {
         p.xdriveService.orEmpty(), p.xdriveSecrets.orEmpty(), p.xdriveExtra.orEmpty(),
         p.browserDialerMode.orEmpty(),
         // 3.5.50 item 12: the SOCKS version and the Shadowsocks plugin change
-        // what is dialled, so they are part of the identity too.
-        p.socksVersion?.toString().orEmpty(), p.ssPlugin.orEmpty(),
+        // what is dialled, so they are part of the identity too. 3.5.55: the
+        // plugin counts as its real shape (obfs=http host/path), not its raw text.
+        p.socksVersion?.toString().orEmpty(), ssPluginIdentity(p),
         // 3.5.52: mux changes what is dialled, so it is part of the identity.
         p.muxEnabled?.toString().orEmpty(), p.muxMaxInnerConns?.toString().orEmpty(),
         p.muxXudpMaxInnerConns?.toString().orEmpty(), p.muxXudpProxyUDP443.orEmpty(),
@@ -805,10 +851,9 @@ object V2Configs {
             if (!v.isNullOrBlank()) q += k + "=" + ShardUtils.encodeURIComponent(v)
         }
         if (p.configType == ShardType.VLESS) add("encryption", p.method?.ifBlank { "none" } ?: "none")
-        // 3.5.51 item 8: the Shadowsocks plugin changes what is dialled and is
-        // part of the identity (key()); without it here one save changed the
-        // identity and a re-import of the same link was not a duplicate.
-        if (p.configType == ShardType.SHADOWSOCKS) add("plugin", p.ssPlugin)
+        // 3.5.55: the plugin is written from the edited host/path (the reference
+        // lays its obfs-host/path over host/path on every read, ShadowsocksFmt.kt:54-64).
+        if (p.configType == ShardType.SHADOWSOCKS) add("plugin", ssPluginText(p))
         add("type", p.network?.ifBlank { ShardNetwork.TCP })
         add("headerType", p.headerType)
         // Not in the reference editor, kept so an edit never drops what a link
@@ -1374,14 +1419,13 @@ object V2Configs {
         // 3.5.51 item 7: choosing none in the Hysteria2 obfs pick is the
         // explicit denial of obfuscation — no mask and no mask password.
         val obfsPick = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else null
-        // 3.5.51 piece-two fix item 6: "none" is not a mask, but it is a choice
-        // of its own — the profile's notes name it at the save, so the next
-        // connect never reads the removed mask as an unknown one. It is read
-        // from the raw pick, before the mask pick drops it.
-        // The explicit negation of a mask the draft carried: the profile keeps
-        // "none" and the password, so the link and the next connect say what
-        // became of them. A draft that never had a mask stays empty here.
-        val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true) && !draft.obfs.isNullOrBlank()
+        // 3.5.55: choosing none is the explicit denial of obfuscation — the
+        // reference's pick clears the mask and its password together
+        // (PattNG ServerHysteria2Activity.kt:77-78), whether the draft carried
+        // a mask or only a lone obfs-password (which the picker shows as
+        // salamander; previously that lone password came back as a mask on the
+        // very next save).
+        val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true)
         val server = t("server")
         // 3.5.45: a field this type's editor has no control for is not this
         // save's to clear. The link is the store, so every value the imported
@@ -1470,16 +1514,13 @@ object V2Configs {
             // back. WireguardFmt.parse is what fills an absent mtu with 1420
             // (reference: parseInt(qp["mtu"] ?: WIREGUARD_LOCAL_MTU)).
             mtu = if (isWg) nb("mtu") else draft.mtu,
-            // 3.5.43: "none" is a pick, not a mask: the field shows it after a
-            // pick and the profile stores no obfs for it.
-            obfs = if (isHy2) (obfsPick ?: if (obfsNonePicked) "none" else null) else draft.obfs,
-            // 3.5.51 item 7: choosing none drops the mask that was carried —
-            // and its password with it. A profile that carried no mask keeps a
-            // lone obfs-password untouched (3.5.46 item 8 contract).
-            // 3.5.51 piece-two fix item 6: the drop is recorded on the profile
-            // (parseNotes), so it is named at the next connect and never read
-            // as an unknown mask.
-            parseNotes = notesAfterObfsPick(obfsNonePicked, draft),
+            // 3.5.55: "none" is a pick, not a mask: the field shows it after a
+            // pick and the profile stores no obfs for it (the reference's pick
+            // sets state.obfs = "" too, ServerHysteria2Activity.kt:77).
+            obfs = if (isHy2) obfsPick else draft.obfs,
+            // 3.5.55: the drop is recorded on the profile, with the password's
+            // fate in words: removed beside none.
+            parseNotes = notesAfterObfsPick(obfsNonePicked, !draft.obfsPassword.isNullOrBlank(), draft),
             obfsPassword = obfsPasswordAfterPick(isHy2, obfsNonePicked, draft) { nb(it) },
             minPacketSize = if (isHy2) nb("minPacketSize") else draft.minPacketSize,
             maxPacketSize = if (isHy2) nb("maxPacketSize") else draft.maxPacketSize,
