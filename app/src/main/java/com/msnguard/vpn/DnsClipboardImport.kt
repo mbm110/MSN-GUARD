@@ -4,7 +4,10 @@ package com.msnguard.vpn
 object DnsClipboardImport {
     sealed interface Target {
         data object Dns : Target
-        data class Settings(val link: String) : Target
+        /** A text carrying an aether:// link: [link] is the cut link, [text] the
+         *  whole text it came from — the reader parses [text], so text that
+         *  followed the link still reaches the user as its own note (3.5.53). */
+        data class Settings(val link: String, val text: String = link) : Target
         /** A text carrying at least one V2Ray-family link (vless:// trojan:// ss://
          *  socks:// hysteria2:// vmess:// wireguard:// masque://); [text] is the
          *  whole clipboard text, so a subscription body imports in one go. */
@@ -23,7 +26,7 @@ object DnsClipboardImport {
         val out = ArrayList<Target>()
         if (SlipNetCrypto.isBundle(text) || MasterDnsConfigs.extractShareLinks(text).isNotEmpty()) out.add(Target.Dns)
         // 3.5.51 item 3: every aether:// link on the line comes out.
-        for (link in AetherLink.linksIn(text)) out.add(Target.Settings(link))
+        for (link in AetherLink.linksIn(text)) out.add(Target.Settings(link, text))
         // 3.5.51 item 3: a base64 subscription body on the clipboard is decoded
         // here so it reaches the V2 import instead of "not recognised".
         val v2Text = if (V2Configs.looksLikeLink(text)) text else {

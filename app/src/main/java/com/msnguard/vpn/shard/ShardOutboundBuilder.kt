@@ -137,13 +137,19 @@ internal object ShardOutboundBuilder {
         }
         if (!p.packetEncoding.isNullOrBlank()) {
             // The pinned core (be084ade) has no packetEncoding field — its
-            // outbound configs are `settings` only, and UDP framing is chosen
-            // by settings.multiplex.xudpMaxInnerConns, which we write as 16 for
-            // vless/vmess (ShardConfigs.muxFor). So the link's value cannot be
-            // carried and changes nothing; say so instead of dropping it.
+            // outbound configs are `settings` only. The value's fate, said
+            // plainly: it stays in the link (it round-trips) and the core never
+            // reads it, so it frames nothing, UDP included. UDP is carried only
+            // when the config itself turned mux on; the pool's size is then the
+            // profile's own muxXudpMaxInnerConns, 8 when left empty
+            // (AppConfig.kt:244-245). With mux off there is no multiplex
+            // object, so nothing carries UDP at all.
             out.add(
-                "packetEncoding=${p.packetEncoding}: the pinned core has no such field; " +
-                    "UDP is carried by settings.multiplex (xudpMaxInnerConns=16), so the link's value is ignored"
+                "packetEncoding=${p.packetEncoding}: the pinned core has no such field, so the " +
+                    "value stays in the link only and frames nothing; with mux off there is no " +
+                    "multiplex object and nothing carries UDP, with mux on UDP is carried by " +
+                    "settings.multiplex.xudpMaxInnerConns (the profile's own " +
+                    "muxXudpMaxInnerConns, 8 when empty)"
             )
         }
         if (p.configType == ShardType.SOCKS && p.username.isNullOrEmpty() && !p.password.isNullOrEmpty()) {
@@ -637,21 +643,4 @@ internal object ShardOutboundBuilder {
             p.muxXudpMaxReuseTimes?.takeIf { it >= 0 }?.let { put("xudpMaxReuseTimes", it) }
         }
     }
-
-    /**
-     * Per-outbound multiplex in the shape the pinned core reads
-     * (`settings.multiplex`); the outbound-level `mux` object is ignored.
-     *
-     * @param maxInnerConns streams per inner connection (plain TCP flows)
-     * @param xudpMaxInnerConns the same for XUDP flows (UDP needs its own pool,
-     *   or DNS over the node does not resolve — see [multiplexFor])
-     * @param xudpProxyUDP443 "skip" sends UDP/443 down the plain path instead of
-     *   dropping it; the core's default is "reject".
-     */
-    fun multiplex(maxInnerConns: Int, xudpMaxInnerConns: Int, xudpProxyUDP443: String): JSONObject =
-        JSONObject().apply {
-            put("maxInnerConns", maxInnerConns)
-            put("xudpMaxInnerConns", xudpMaxInnerConns)
-            put("xudpProxyUDP443", xudpProxyUDP443)
-        }
 }

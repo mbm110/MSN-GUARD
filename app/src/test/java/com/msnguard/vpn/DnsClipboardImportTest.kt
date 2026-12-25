@@ -12,7 +12,7 @@ class DnsClipboardImportTest {
     }
     @Test fun warpSettingsFromChatTextUsePreview() {
         val link = AetherLink.build(AetherLink.Settings())
-        assertEquals(DnsClipboardImport.Target.Settings(link), DnsClipboardImport.detect("shared settings\n$link"))
+        assertEquals(DnsClipboardImport.Target.Settings(link, "shared settings\n$link"), DnsClipboardImport.detect("shared settings\n$link"))
     }
     @Test fun invalidClipboardIsNotSentToEitherImporter() {
         for (text in listOf("", "hello", "https://example.org/profile", "not a link")) {

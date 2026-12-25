@@ -3154,6 +3154,10 @@ class MainActivity : Activity() {
     }
 
     private fun onSettingsLinkDialTapped() {
+        // 3.5.53: tapping another card mid-swap is a newer user decision — the
+        // queued DNS swap must never dial the old config after it.
+        masterDnsSwitchPending = false
+        dnsSwitchGuard.retire()
         val entry = selectedSettingsLink() ?: return
         if (settingsLinkSwitchId != null) {
             settingsLinkSwitchId = null
@@ -6726,7 +6730,7 @@ class MainActivity : Activity() {
         for (target in targets) {
             when (target) {
                 DnsClipboardImport.Target.Dns -> importMasterDnsLinks(text, openPage = false)
-                is DnsClipboardImport.Target.Settings -> showSettingsLinkCard(target.link, editing = null)
+                is DnsClipboardImport.Target.Settings -> showSettingsLinkCard(target.text, editing = null)
                 is DnsClipboardImport.Target.V2 -> importV2Links(target.text)
                 DnsClipboardImport.Target.Unrecognized -> {}
             }
@@ -6822,7 +6826,9 @@ class MainActivity : Activity() {
             toastShort(Strings.t("No settings link found"))
             return
         }
-        showSettingsLinkCard(link, editing = null)
+        // 3.5.53: the whole text goes to the card, not just the cut link — text
+        // after the link is then named to the user instead of disappearing here.
+        showSettingsLinkCard(text, editing = null)
     }
 
     /**
@@ -6987,6 +6993,10 @@ class MainActivity : Activity() {
     /** The V2 dial: the same three cases the DNS dial has, on this family's own
      *  selection and its own service session, so nothing here can dial MAIN. */
     private fun onV2DialTapped() {
+        // 3.5.53: tapping another card mid-swap is a newer user decision — the
+        // queued DNS swap must never dial the old config after it.
+        masterDnsSwitchPending = false
+        dnsSwitchGuard.retire()
         val entry = selectedV2Config() ?: return
         if (v2ConfigSwitchId != null) {
             v2ConfigSwitchId = null
@@ -7928,8 +7938,11 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- end V2
 
-    private fun showSettingsLinkCard(link: String, editing: AetherLinkStore.Entry?) {
-        val outcome = AetherLink.parse(link)
+    private fun showSettingsLinkCard(text: String, editing: AetherLinkStore.Entry?) {
+        // 3.5.53: the text the link arrived in is parsed whole, not the cut link
+        // alone — text after the link then becomes Note.TEXT_AFTER_LINK and is
+        // shown on the card, on every path that gets here (clipboard, file, share).
+        val outcome = AetherLink.parse(text)
         if (outcome is AetherLink.Outcome.No) {
             toastShort(settingsLinkRefusal(outcome.reason))
             return
@@ -7937,6 +7950,9 @@ class MainActivity : Activity() {
         val parsed = outcome as AetherLink.Outcome.Ok
         val settings = parsed.settings
         val plan = AetherLinkSettings.plan(settings)
+        // The link's own text, cut the same way the reader cut it: the store and
+        // the duplicate checks key on the link, never on text around it.
+        val link = AetherLink.linkIn(text) ?: text
         if (editing == null) {
             val existing = AetherLinkStore.find(this, link)
             if (existing != null) {
@@ -8448,6 +8464,14 @@ class MainActivity : Activity() {
                 toastShort(Strings.t("Enter a server name"))
                 return@createSettingsButton
             }
+            // 3.5.53: a name the parser refuses is refused here, before anything is
+            // written. The list is cut on commas only, so a semicolon is not a
+            // separator: a name carrying one is no server name, and saving it would
+            // have put it straight on the live settings.
+            if (typedSni != null && typedSni != "auto" && AetherLink.sniOf(typedSni) == null) {
+                toastShort(Strings.t("Server name refused: a name in the sni list is not a server name (a semicolon is not a list separator; use commas)"))
+                return@createSettingsButton
+            }
             val extras = LinkedHashMap<String, String>()
             for ((key, edit) in extraEdits) value(edit)?.let { extras[key] = it }
             // 3.5.33: the editor writes the two real handshake choices — and a
@@ -8473,8 +8497,8 @@ class MainActivity : Activity() {
             val checked = AetherLink.parse(link) as? AetherLink.Outcome.Ok
             if (checked == null || checked.notes.any {
                     it == AetherLink.Note.VALUE_DROPPED || it == AetherLink.Note.GATEWAY_DROPPED ||
-                        it == AetherLink.Note.HOP_DROPPED
-                } || (candidate.method.hops == 1 && candidate.gateway != null && checked.settings.gateway == null)
+                        it == AetherLink.Note.HOP_DROPPED || it == AetherLink.Note.SNI_REFUSED
+                } || (candidate.gateway != null && checked.settings.gateway == null)
             ) {
                 toastShort(Strings.t("This settings link could not be read"))
                 return@createSettingsButton

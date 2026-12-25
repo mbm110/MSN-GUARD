@@ -27,7 +27,7 @@ STRINGS = (SRC / 'Strings.kt').read_text()
 
 MASQUE = ('MASQUE', 'masque', True, 1)
 MIM = ('MASQUE_IN_MASQUE', 'mim', True, 2)
-WG_OVER_MASQUE = ('WIREGUARD_IN_MASQUE', 'wg-over-masque', True, 1)
+WG_OVER_MASQUE = ('WIREGUARD_IN_MASQUE', 'wg-over-masque', True, 2)
 WIREGUARD = ('WIREGUARD', 'wg', False, 1)
 WARP_IN_WARP = ('WARP_IN_WARP', 'gool', False, 2)
 

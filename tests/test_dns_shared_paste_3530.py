@@ -17,7 +17,7 @@ class SharedPaste(unittest.TestCase):
         # destination, so detectAll replaces the single-family detect.
         self.assertIn('DnsClipboardImport.detectAll(text)',paste)
         self.assertIn('importMasterDnsLinks(text, openPage = false)',paste)
-        self.assertIn('showSettingsLinkCard(target.link, editing = null)',paste)
+        self.assertIn('showSettingsLinkCard(target.text, editing = null)',paste)
         self.assertNotIn('AetherLinkSettings.write',paste)
         self.assertNotIn('AetherLinkStore.save',paste)
     def test_invalid_clipboard_explains_both_formats(self):

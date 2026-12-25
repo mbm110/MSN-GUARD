@@ -82,8 +82,8 @@ class TheCardAndItsWayBack(unittest.TestCase):
         self.assertIn("return", aether[:aether.index("}") + 1] + aether[:aether.index("}", aether.index("}") + 1) + 1])
 
     def test_preview_comes_first_and_nothing_is_written_before_apply(self):
-        card = block("private fun showSettingsLinkCard(link: String, editing: AetherLinkStore.Entry?) {")
-        has(self, card, "val outcome = AetherLink.parse(link)")
+        card = block("private fun showSettingsLinkCard(text: String, editing: AetherLinkStore.Entry?) {")
+        has(self, card, "val outcome = AetherLink.parse(text)")
         has(self, card, "val plan = AetherLinkSettings.plan(settings)")
         has(self, card, "AetherLink.preview(settings)")
         has(self, card, 'setNegativeButton(Strings.t("Cancel"), null)')
@@ -100,7 +100,7 @@ class TheCardAndItsWayBack(unittest.TestCase):
         self.assertIn("dialog.dismiss()", positive)
 
     def test_refusals_are_refusals(self):
-        card = block("private fun showSettingsLinkCard(link: String, editing: AetherLinkStore.Entry?) {")
+        card = block("private fun showSettingsLinkCard(text: String, editing: AetherLinkStore.Entry?) {")
         has(self, card, "if (outcome is AetherLink.Outcome.No) {")
         has(self, card, "toastShort(settingsLinkRefusal(outcome.reason))")
         refusal = block("private fun settingsLinkRefusal(reason: AetherLink.Reason): String = when (reason) {")
@@ -119,7 +119,7 @@ class TheCardAndItsWayBack(unittest.TestCase):
     def test_the_way_back_is_the_cancel_and_the_edit_path(self):
         # Cancel is bound to nothing (no write); an edit only touches the entry
         # after Apply, and a clash is refused before the card opens.
-        card = block("private fun showSettingsLinkCard(link: String, editing: AetherLinkStore.Entry?) {")
+        card = block("private fun showSettingsLinkCard(text: String, editing: AetherLinkStore.Entry?) {")
         has(self, card, 'setNegativeButton(Strings.t("Cancel"), null)')
         has(self, card, "if (editing != null) {")
         has(self, card, 'toastShort(Strings.t("Another saved setting already holds these values"))')

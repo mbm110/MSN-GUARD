@@ -108,7 +108,7 @@ class TheEntryPoints(unittest.TestCase):
     def test_a_picked_file_only_opens_the_card(self):
         reader = block('private fun readSettingsLink(')
         self.assertIn('AetherLink.linkIn(text)', reader)
-        self.assertIn('showSettingsLinkCard(link, editing = null)', reader)
+        self.assertIn('showSettingsLinkCard(text, editing = null)', reader)
         self.assertNotIn('applySettingsLink', reader)
 
     def test_a_tapped_link_only_opens_the_card(self):

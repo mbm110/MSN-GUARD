@@ -179,11 +179,22 @@ class ShardParityTest {
 
     @Test
     fun multiplexIsWrittenWhereTheCoreReadsIt() {
-        val m = ShardOutboundBuilder.multiplex(8, 16, "skip")
+        // 3.5.53: the standalone builder had no production caller and is gone;
+        // the reference writes the pool only through its own outbound rule
+        // (CoreOutboundBuilder.kt:128-178), which multiplexFor copies. A profile
+        // that never turned mux on gets no object at all (AppConfig defaults 8/8).
+        val off = VlessFmt.parse(vlessLink())!!
+        assertNull(ShardOutboundBuilder.multiplexFor(off))
+
+        val on = VlessFmt.parse(vlessLink("&mux=1"))!!
+        val m = ShardOutboundBuilder.multiplexFor(on)!!
         assertEquals(8, m.getInt("maxInnerConns"))
-        assertEquals(16, m.getInt("xudpMaxInnerConns"))
-        assertEquals("skip", m.getString("xudpProxyUDP443"))
+        assertEquals(8, m.getInt("xudpMaxInnerConns"))
         assertFalse(m.has("enabled"))
+
+        val out = ShardOutboundBuilder.outbound(on, "o").getJSONObject("settings")
+        assertTrue("the pool is written into settings, not the outbound", out.has("multiplex"))
+        assertFalse(ShardOutboundBuilder.outbound(off, "o").getJSONObject("settings").has("multiplex"))
     }
 
     @Test

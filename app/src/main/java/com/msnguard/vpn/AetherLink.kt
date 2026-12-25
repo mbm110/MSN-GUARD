@@ -31,13 +31,14 @@ object AetherLink {
     const val SCHEME = "aether://"
 
     /** What carries what. [masque] needs the MASQUE handshake, [hops] is how many
-     *  addresses the shape dials. */
-    enum class Method(val token: String, val masque: Boolean, val hops: Int) {
+     *  addresses the shape dials, [distinctHops] when the core requires the two
+     *  hops to be different addresses (AetherOption.kt:27,30). */
+    enum class Method(val token: String, val masque: Boolean, val hops: Int, val distinctHops: Boolean = false) {
         MASQUE("masque", true, 1),
         WIREGUARD("wg", false, 1),
-        WARP_IN_WARP("gool", false, 2),
-        MASQUE_IN_MASQUE("mim", true, 2),
-        WIREGUARD_IN_MASQUE("wg-over-masque", true, 1);
+        WARP_IN_WARP("gool", false, 2, true),
+        MASQUE_IN_MASQUE("mim", true, 2, true),
+        WIREGUARD_IN_MASQUE("wg-over-masque", true, 2);
 
         companion object {
             fun of(raw: String?): Method? = values().firstOrNull { it.token == raw }
@@ -347,8 +348,11 @@ object AetherLink {
         val inner = endpointOf(query["inner"])
         if (query.containsKey("outer") && outer == null) notes += Note.HOP_DROPPED
         if (query.containsKey("inner") && inner == null) notes += Note.HOP_DROPPED
-        // Two hops on one address is one hop, not two.
-        val dedupedInner = if (method.hops == 2 && inner != null && outer != null &&
+        // Two hops on one address is one hop, not two — only where the core
+        // asks for two different ones (AetherOption.kt:30: GOOL and MIM).
+        // WireGuard over MASQUE is two hops too (AetherOption.kt:27) but keeps
+        // the inner hop when it shares the outer's host (AetherFmt.kt:108).
+        val dedupedInner = if (method.distinctHops && inner != null && outer != null &&
             hostOf(inner) == hostOf(outer)
         ) null else inner
 
@@ -619,9 +623,12 @@ object AetherLink {
      * The `masque_sni_mode` + `masque_sni` pair as [Settings.sni].
      *
      * `auto` is the built-in list; a single name is Manual and a comma list is
-     * List, which is what the other writer derives from these two keys. A manual
-     * or list mode with no usable name is reported as [Note.VALUE_DROPPED] rather
-     * than guessed at.
+     * List, which is what the other writer derives from these two keys. A name
+     * the parser refuses — a semicolon is not a list separator, so a name
+     * carrying one is no server name — is reported as [Note.SNI_REFUSED], the
+     * same refusal the `sni` key gives (AetherFmt.kt:429-435, :419), never as a
+     * dropped value. A manual or list mode with no name at all stays
+     * [Note.VALUE_DROPPED].
      */
     internal fun sniFromMode(mode: String?, name: String?, notes: MutableList<Note>): String? {
         val m = mode?.trim()?.lowercase()
@@ -633,7 +640,7 @@ object AetherLink {
         }
         if (n.equals("auto", ignoreCase = true)) return "auto"
         val value = sniOf(n)
-        if (value == null) notes += Note.VALUE_DROPPED
+        if (value == null) notes += Note.SNI_REFUSED
         return value
     }
 

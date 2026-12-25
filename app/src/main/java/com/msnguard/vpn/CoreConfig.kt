@@ -928,6 +928,17 @@ object CoreConfig {
                     out["AETHER_PEER"] = it
                     out["AETHER_WG_PEER"] = it
                 }
+            } else if (originalProtocol == "wireguard" && wgOverMasque(context)) {
+                // 3.5.53: WireGuard over MASQUE runs the engine's "gool" on the
+                // masque carrier, whose outer hop IS a MASQUE gateway: the
+                // reference pins that outer hop as --peer (AetherCoreManager.kt:481)
+                // and the inner one as --gool-peer (:482); the link's own host is
+                // not a gateway for this shape (AetherFmt.kt:106-115). AETHER_PEER
+                // is the engine's --peer, so the outer pin goes here and nothing
+                // else does.
+                text("manual_endpoint").ifBlank { "" }.takeIf { it.isNotBlank() }?.let {
+                    out["AETHER_PEER"] = it
+                }
             }
             // The inner hop of a nested transport. Empty means "same as the
             // outer", which is the behaviour every version before this had —

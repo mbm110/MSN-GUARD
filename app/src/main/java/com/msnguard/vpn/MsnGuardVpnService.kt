@@ -2958,6 +2958,9 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                 startTunnel(config)
             }
             ACTION_CANCEL_CONNECT -> {
+                // 3.5.53: any stop the user raises mid-swap retires the queued
+                // DNS swap — cancel-connect here, pause and reconnect below.
+                DnsSwitchGuard.retire()
                 userInitiatedStop.set(true)
                 paused.set(false)
                 reconnectRequested.set(false)
@@ -3011,6 +3014,9 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                 stopTunnel()
             }
             ACTION_PAUSE -> {
+                // 3.5.53: a pause mid-swap is a newer user decision — the queued
+                // DNS swap must not dial after it.
+                DnsSwitchGuard.retire()
                 // The user asked for the tunnel to go down while keeping the
                 // notification alive — so this is deliberately NOT
                 // [userInitiatedStop], whose latch means "stay off" and would
@@ -3030,6 +3036,9 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                 repostNotification()
             }
             ACTION_RECONNECT -> {
+                // 3.5.53: reconnect from the notification is a newer decision too;
+                // a queued DNS swap from before it must never dial.
+                DnsSwitchGuard.retire()
                 val config = storedConfig
                 // The notification's Reconnect/Pause buttons are expected to work
                 // whenever a config exists — not only while connected/paused. The

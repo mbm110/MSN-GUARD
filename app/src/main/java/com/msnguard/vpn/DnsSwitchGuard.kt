@@ -23,6 +23,8 @@ object DnsSwitchGuard {
     @Volatile private var armed: Long? = null
     /** The generation of the swap whose own stop is on its way to the service. */
     @Volatile private var ownStopInFlight: Long = -1L
+    /** The generation whose own stop was already matched (repeat DISCONNECTEDs). */
+    @Volatile private var ownStopSeen: Long = -1L
 
     /** Arms the waiter for a new swap and returns its generation. */
     @Synchronized fun queue(): Long {
@@ -44,26 +46,41 @@ object DnsSwitchGuard {
     }
 
     /**
-     * The DISCONNECTED has arrived. True and the waiter cleared when it was
-     * the swap's own stop (the second half may run); false, and the swap
-     * retired, when the stop came from anywhere else.
+     * The DISCONNECTED has arrived. True while the waiter is still the swap (the
+     * second half may run); false, and the swap retired, when the stop came from
+     * anywhere else.
+     *
+     * A teardown can broadcast DISCONNECTED more than once (several stop paths
+     * send it). Every one of them after the swap's own stop matched is still
+     * the same teardown — it must not retire the waiter the first one kept, or
+     * the second half of the swap never runs. Only a stop that was never the
+     * swap's own (a retired waiter is already cleared before it arrives) is a
+     * foreign decision.
      */
     @Synchronized fun onDisconnected(): Boolean {
         val gen = armed
-        val own = gen != null && ownStopInFlight == gen
-        ownStopInFlight = -1L
-        if (!own) {
+        if (gen == null) {
             retireLocked()
             return false
         }
-        // the waiter stays armed until the activity takes it (takeIfStillArmed)
-        return true
+        val own = ownStopInFlight == gen
+        if (own) {
+            ownStopInFlight = -1L
+            ownStopSeen = gen
+            return true
+        }
+        // a repeat DISCONNECTED from the same teardown: the waiter stays armed
+        if (ownStopSeen == gen) return true
+        retireLocked()
+        return false
     }
 
     /** True when [gen] is the armed swap, and clears the waiter: the second half may run once. */
     @Synchronized fun takeIfStillArmed(gen: Long): Boolean {
         if (armed != gen) return false
         armed = null
+        ownStopInFlight = -1L
+        ownStopSeen = -1L
         return true
     }
 
@@ -74,5 +91,6 @@ object DnsSwitchGuard {
         generation++
         armed = null
         ownStopInFlight = -1L
+        ownStopSeen = -1L
     }
 }
