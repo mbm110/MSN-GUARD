@@ -27,12 +27,13 @@ BUILDER = (APP / "shard/ShardOutboundBuilder.kt").read_text(encoding="utf-8")
 class ObfsNoneClearsMaskAndPassword(unittest.TestCase):
 
     def test_the_none_pick_no_longer_waits_for_a_mask(self):
-        self.assertIn('val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true)',
+        self.assertIn('val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true) && !draft.obfs.equals("none", true)',
                       V2)
         self.assertNotIn('&& !draft.obfs.isNullOrBlank()', V2)
 
     def test_the_saved_profile_stores_no_mask_for_none(self):
-        self.assertIn("obfs = if (isHy2) obfsPick else draft.obfs,", V2)
+        self.assertIn('obfs = if (isHy2) (if (obfsKeptNone) "none" else obfsPick) else draft.obfs,', V2)
+        self.assertIn('val obfsKeptNone = isHy2 && draft.obfs.equals("none", true) && picks["obfs"]?.trim().equals("none", true)', V2)
 
     def test_none_drops_the_password_beside_it(self):
         self.assertIn("obfsNonePicked -> null", V2)

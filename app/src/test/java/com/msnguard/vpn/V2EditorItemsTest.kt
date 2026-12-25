@@ -109,6 +109,21 @@ class V2EditorItemsTest {
         assertFalse("no password was there to remove: $notes", notes.any { it.contains("obfs-password removed") })
     }
 
+    @Test fun anImportedExplicitNoneIsKeptAsWrittenOnAnUntouchedSave() {
+        // 3.5.51: a link that already carries obfs=none keeps the negation and
+        // its password as written; the picker shows none and nothing was chosen
+        // anew, so the editor save does not clear them.
+        val draft = profileOf("hysteria2://pw@192.0.2.1:443?obfs=none&obfs-password=s3cr3t#hy2-explicit")
+        assertEquals("none", draft.obfs)
+        val saved = save(draft, V2Configs.editorState(draft))
+        assertEquals("none", saved.obfs)
+        assertEquals("s3cr3t", saved.obfsPassword)
+        val link = V2Configs.toLink(saved)
+        assertTrue(link.contains("obfs=none"))
+        assertTrue(link.contains("obfs-password=s3cr3t"))
+        assertFalse(maskTypesOf(saved).contains("salamander"))
+    }
+
     // ---- item 2: the Shadowsocks plugin keeps edited host/path; equivalence ----
 
     @Test fun editingHostAndPathOnAPluginConfigIsNotLostOnSave() {

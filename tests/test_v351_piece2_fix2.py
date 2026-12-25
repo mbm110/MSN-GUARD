@@ -314,7 +314,9 @@ class Item6ObfsNote(unittest.TestCase):
         # reference's pick clears obfs and obfsPassword alike
         # (PattNG ServerHysteria2Activity.kt:77-78).
         editor = block(self.v2, "val obfsNonePicked = ", 400)
-        self.assertIn('val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true)', editor)
+        self.assertIn('val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true) && !draft.obfs.equals("none", true)', editor)
+        # 3.5.55: an explicit none the link already carried is kept as written
+        self.assertIn('val obfsKeptNone = isHy2 && draft.obfs.equals("none", true) && picks["obfs"]?.trim().equals("none", true)', self.v2)
         self.assertNotIn("!draft.obfs.isNullOrBlank()", editor)
 
 

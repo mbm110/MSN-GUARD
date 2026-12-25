@@ -1419,13 +1419,13 @@ object V2Configs {
         // 3.5.51 item 7: choosing none in the Hysteria2 obfs pick is the
         // explicit denial of obfuscation — no mask and no mask password.
         val obfsPick = if (isHy2) picks["obfs"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) } else null
-        // 3.5.55: choosing none is the explicit denial of obfuscation — the
-        // reference's pick clears the mask and its password together
-        // (PattNG ServerHysteria2Activity.kt:77-78), whether the draft carried
-        // a mask or only a lone obfs-password (which the picker shows as
-        // salamander; previously that lone password came back as a mask on the
-        // very next save).
-        val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true)
+        // 3.5.55: choosing none on a mask, or on a lone obfs-password (which the
+        // picker shows as salamander), clears the mask and its password together
+        // — the reference's pick does both (PattNG ServerHysteria2Activity.kt:77-78).
+        // A link that already carried the explicit negation keeps it as written
+        // (3.5.51): the pick is "none" there and nothing was chosen anew.
+        val obfsKeptNone = isHy2 && draft.obfs.equals("none", true) && picks["obfs"]?.trim().equals("none", true)
+        val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true) && !draft.obfs.equals("none", true)
         val server = t("server")
         // 3.5.45: a field this type's editor has no control for is not this
         // save's to clear. The link is the store, so every value the imported
@@ -1516,8 +1516,9 @@ object V2Configs {
             mtu = if (isWg) nb("mtu") else draft.mtu,
             // 3.5.55: "none" is a pick, not a mask: the field shows it after a
             // pick and the profile stores no obfs for it (the reference's pick
-            // sets state.obfs = "" too, ServerHysteria2Activity.kt:77).
-            obfs = if (isHy2) obfsPick else draft.obfs,
+            // sets state.obfs = "" too, ServerHysteria2Activity.kt:77); an
+            // explicit negation the link carried is kept as written.
+            obfs = if (isHy2) (if (obfsKeptNone) "none" else obfsPick) else draft.obfs,
             // 3.5.55: the drop is recorded on the profile, with the password's
             // fate in words: removed beside none.
             parseNotes = notesAfterObfsPick(obfsNonePicked, !draft.obfsPassword.isNullOrBlank(), draft),

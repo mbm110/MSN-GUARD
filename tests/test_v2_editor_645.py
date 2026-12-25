@@ -239,11 +239,12 @@ class ObfsAndRebuild(unittest.TestCase):
         self.assertNotIn('picks["obfs"] = if (picked == "none") "" else picked', MAIN)
         # 3.5.55: the pick stores no mask; the reference's pick clears both the
         # mask and its password (PattNG ServerHysteria2Activity.kt:77-78).
-        has(self, V2, 'obfs = if (isHy2) obfsPick else draft.obfs,')
+        has(self, V2, 'obfs = if (isHy2) (if (obfsKeptNone) "none" else obfsPick) else draft.obfs,')
         has(self, V2, 'obfsPassword = obfsPasswordAfterPick(isHy2, obfsNonePicked, draft) { nb(it) },')
         has(self, V2, 'obfsNonePicked -> null')
         has(self, V2, '!isHy2 -> draft.obfsPassword')
-        has(self, V2, 'val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true)')
+        has(self, V2, 'val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true) && !draft.obfs.equals("none", true)')
+        has(self, V2, 'val obfsKeptNone = isHy2 && draft.obfs.equals("none", true) && picks["obfs"]?.trim().equals("none", true)')
 
     def test_only_a_structural_pick_rebuilds(self):
         pick = block(MAIN, "fun pick(", "fun switch(")
