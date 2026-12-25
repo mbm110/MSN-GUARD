@@ -235,9 +235,9 @@ class SevenStringKeys(unittest.TestCase):
 
     def test_russian_pin_matches_the_real_table(self):
         keys = re.findall(LITERAL + r"\s+to\s+Triple\(", STRINGS)
-        self.assertEqual(len(keys), 1385)
-        self.assertEqual(len(set(keys)), 1385, "duplicate string key")
-        self.assertIn("len(keys), 1385", read("tests/test_russian_strings.py"))
+        self.assertEqual(len(keys), 1386)
+        self.assertEqual(len(set(keys)), 1386, "duplicate string key")
+        self.assertIn("len(keys), 1386", read("tests/test_russian_strings.py"))
 
 
 class Scope(unittest.TestCase):

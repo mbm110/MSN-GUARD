@@ -80,7 +80,7 @@ class SocksAndShadowsocks(unittest.TestCase):
         for pin in (
             'config.dialMode = qp["dialMode"]',
             'config.finalMask = qp["fm"]',
-            'config.tcpUserTimeout = ShardTcpUserTimeout.parse(qp["tut"])',
+            'config.tcpUserTimeout = shardNumber(qp["tut"], "tut", config)?.takeIf { it > 0 }',
             'config.targetStrategy = qp["targetStrategy"] ?: qp["ts"]',
             'config.network = ShardNetwork.fromString(qp["type"] ?: ShardNetwork.TCP)',
         ):
