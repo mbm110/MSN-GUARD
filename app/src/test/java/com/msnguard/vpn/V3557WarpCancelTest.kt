@@ -107,18 +107,30 @@ class V3557WarpCancelTest {
         }
     } as SharedPreferences
 
-    private val editor = Proxy.newProxyInstance(
-        SharedPreferences.Editor::class.java.classLoader,
-        arrayOf(SharedPreferences.Editor::class.java),
-    ) { _, method, _ ->
-        when (method.name) {
-            "putString", "putStringSet", "putInt", "putLong", "putFloat", "putBoolean",
-            "remove", "clear" -> null
-            "commit" -> true
-            "apply" -> null
-            else -> error("Unexpected editor operation: ${method.name}")
-        }
-    } as SharedPreferences.Editor
+    /**
+     * SharedPreferences.Editor is fluent: put/remove/clear return the editor so
+     * callers can chain `.putString(...).apply()` (ShardHealth does, on a
+     * background thread). Returning null there NPEs the whole chain, so the
+     * proxy hands itself back.
+     */
+    private val editor: SharedPreferences.Editor = run {
+        val p = Proxy.newProxyInstance(
+            SharedPreferences.Editor::class.java.classLoader,
+            arrayOf(SharedPreferences.Editor::class.java),
+        ) { proxy, method, args ->
+            when (method.name) {
+                "putString", "putStringSet", "putInt", "putLong", "putFloat", "putBoolean",
+                "remove", "clear" -> proxy
+                "commit" -> true
+                "apply" -> null
+                "toString" -> "editor"
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> args != null && args.isNotEmpty() && args[0] === proxy
+                else -> error("Unexpected editor operation: ${method.name}")
+            }
+        } as SharedPreferences.Editor
+        p
+    }
 
     private fun context(dir: File, libDir: File): Context = object : ContextWrapper(null) {
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = preferences

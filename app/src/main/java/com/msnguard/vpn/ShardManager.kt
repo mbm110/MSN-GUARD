@@ -752,6 +752,16 @@ object ShardManager {
                 )
                 return true
             }
+            // 3.5.57 item 3: a cancel that ended this node's connect is not a
+            // failed node — the walk ends here, named as a cancel, instead of
+            // counting the last healthy config as tried and going terminal.
+            if (stopRequestedDuringStart) {
+                lastError = "connect cancelled"
+                ConnectionLog.record(
+                    "$TAG connect cancelled after ${LogRedactor.nodeTag(node.key)} — not counted as a failure"
+                )
+                return false
+            }
             ConnectionLog.record(
                 "$TAG ${LogRedactor.nodeTag(node.key)} could not connect (${lastError.ifBlank { "unknown" }}) — next healthy config"
             )

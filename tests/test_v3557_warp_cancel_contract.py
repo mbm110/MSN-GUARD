@@ -110,6 +110,16 @@ class MethodSwitchCancel(unittest.TestCase):
         self.assertIn("if (testing.get() <= 0) return", cancel)
         self.assertIn("stopRequestedDuringStart = true", cancel)
 
+    def test_the_queue_walk_names_a_cancel_instead_of_a_failed_config(self):
+        walk = body_of(self.manager, "private fun connectFromQueue(", "private fun addressFamily(")
+        cancel = walk.find("connect cancelled after")
+        retry = walk.find('could not connect (${lastError.ifBlank { "unknown" }})')
+        self.assertGreater(cancel, 0, "a cancelled queue walk must name itself")
+        self.assertGreater(retry, 0, "the per-node failure log must exist")
+        self.assertLess(cancel, retry,
+                        "the cancel check must come before the node is counted as failed")
+        self.assertIn('lastError = "connect cancelled"', walk)
+
     def test_the_method_switch_in_the_activity_cancels_the_shard_test(self):
         main = read("MainActivity.kt")
         self.assertEqual(1, main.count('ShardManager.cancelTest("method switched")'))
