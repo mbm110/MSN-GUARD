@@ -64,3 +64,8 @@ keystore.env
 *.env
 make-release.py
 gh_2.62.0_linux_amd64/
+
+# Compiler/editor temp files and the local redesign build output
+*.tmp.*
+app/.build-redesign/
+

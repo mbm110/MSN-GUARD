@@ -39,7 +39,7 @@
       the Orbit console appears.
     -->
     <style name="Theme.MsnGuard.Starting" parent="Theme.MsnGuard">
-        <item name="android:windowBackground">#04070B</item>
+        <item name="android:windowBackground">@drawable/splash_window</item>
    </style>
 
     <!--
@@ -99,6 +99,11 @@
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="materialAlertDialogTheme">@style/ThemeOverlay.MsnGuard.Light.AlertDialog</item>
+   </style>
+
+    <!-- Light twin of the pre-onCreate window: same brand mark on porcelain. -->
+    <style name="Theme.MsnGuard.Light.Starting" parent="Theme.MsnGuard.Light">
+        <item name="android:windowBackground">@drawable/splash_window_light</item>
    </style>
 
     <style name="ThemeOverlay.MsnGuard.Light.AlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
