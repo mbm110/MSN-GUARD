@@ -237,15 +237,13 @@ class ObfsAndRebuild(unittest.TestCase):
     def test_obfs_pick_stays_in_the_field(self):
         has(self, MAIN, 'V2Configs.onObfsPicked(picks, picked)')
         self.assertNotIn('picks["obfs"] = if (picked == "none") "" else picked', MAIN)
-        # fromEditor still stores no obfs for "none".
-        has(self, V2, 'obfs = if (isHy2) (obfsPick ?: if (obfsNonePicked) "none" else null) else draft.obfs,')
-        # 3.5.51 item 7: none drops the mask password that was carried with a
-        # mask; a lone obfs-password (no mask carried) stays untouched.
+        # 3.5.55: the pick stores no mask; the reference's pick clears both the
+        # mask and its password (PattNG ServerHysteria2Activity.kt:77-78).
+        has(self, V2, 'obfs = if (isHy2) obfsPick else draft.obfs,')
         has(self, V2, 'obfsPassword = obfsPasswordAfterPick(isHy2, obfsNonePicked, draft) { nb(it) },')
-        # the user's decision (3.5.51 piece two, fix 2): the password is kept in
-        # every case — beside an explicit none it stays in the link, not sent.
-        has(self, V2, 'field("obfsPassword") ?: if (obfsNonePicked) draft.obfsPassword else null')
-        has(self, V2, 'val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true) && !draft.obfs.isNullOrBlank()')
+        has(self, V2, 'obfsNonePicked -> null')
+        has(self, V2, '!isHy2 -> draft.obfsPassword')
+        has(self, V2, 'val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true)')
 
     def test_only_a_structural_pick_rebuilds(self):
         pick = block(MAIN, "fun pick(", "fun switch(")

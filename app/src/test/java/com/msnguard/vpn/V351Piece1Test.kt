@@ -172,24 +172,25 @@ class V351Piece1Test {
         )
     }
 
-    @Test fun theEditorNonePickBuildsNoMaskAndKeepsThePassword() {
-        // the user's decision: an explicit none with a password builds no mask,
-        // the password stays in the link and is not sent, and the note says so
+    @Test fun theEditorNonePickClearsTheMaskAndItsPasswordAsTheReference() {
+        // 3.5.55: the reference's none pick clears both
+        // (PattNG ServerHysteria2Activity.kt:77-78); the saved link carries
+        // neither, so the link and the connection show the same: no mask.
         val draft = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443?obfs=salamander&obfs-password=s3cr3t#hy2-e")!!
         val st = V2Configs.editorState(draft)
         val texts = HashMap(st.texts).apply { put("obfsPassword", "typed-secret") }
         val picks = HashMap(st.picks).apply { put("obfs", "none") }
         val saved = V2Configs.fromEditor(draft, draft.configType, texts, picks, st.switches)
-        assertEquals("none must be stored as the explicit negation", "none", saved.obfs)
-        assertEquals("the password is kept", "typed-secret", saved.obfsPassword)
+        assertEquals("none stores no mask", null, saved.obfs)
+        assertEquals("none clears the password too", null, saved.obfsPassword)
         val reopened = V2Configs.parseLine(V2Configs.toLink(saved))!!
-        assertEquals("the link keeps the negation", "none", reopened.obfs)
-        assertEquals("the link keeps the password", "typed-secret", reopened.obfsPassword)
+        assertEquals("the link carries no mask", null, reopened.obfs)
+        assertEquals("the link carries no password", null, reopened.obfsPassword)
         val types = maskTypes(ShardOutboundBuilder.outbound(reopened, "proxy"))
-        assertFalse("an explicit none never builds a salamander mask: $types", types.contains("salamander"))
+        assertFalse("no mask is built: $types", types.contains("salamander"))
         assertTrue(
-            "the note says what became of the password: " + ShardOutboundBuilder.notes(reopened),
-            ShardOutboundBuilder.notes(reopened).any { it == "obfs=none: no mask is built; obfs-password stays in the link and is not sent" },
+            "the note says what became of the password: " + V2Configs.saveNotes(saved),
+            V2Configs.saveNotes(saved).any { it == "obfs=none: no mask is built; obfs-password removed" },
         )
     }
 }

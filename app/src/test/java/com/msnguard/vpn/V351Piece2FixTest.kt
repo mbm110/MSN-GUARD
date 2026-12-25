@@ -230,20 +230,21 @@ class V351Piece2FixTest {
     // ---- item 6: the note for none is exact ----
 
     @Test fun theNonePickHasItsOwnExactNote() {
-        // the user's decision (3.5.51 piece two, fix 2): the negation and its
-        // password are kept; the note says the fate of the password
+        // 3.5.55: the pick clears the mask and its password (the reference's
+        // pick does the same, PattNG ServerHysteria2Activity.kt:77-78); the
+        // note names the password's fate.
         val draft = V2Configs.parseLine("hysteria2://pw@192.0.2.1:443?obfs=salamander&obfs-password=s3cr3t#hy2-e")!!
         val st = V2Configs.editorState(draft)
         val saved = V2Configs.fromEditor(
             draft, draft.configType, HashMap(st.texts), HashMap(st.picks).apply { put("obfs", "none") }, st.switches,
         )
-        assertEquals("none must be stored as the negation", "none", saved.obfs)
-        assertFalse("the password is kept", saved.obfsPassword.isNullOrBlank())
+        assertEquals("none stores no mask", null, saved.obfs)
+        assertEquals("none clears the password", null, saved.obfsPassword)
         val notes = ShardOutboundBuilder.notes(saved)
         assertTrue("the none pick must be named: $notes", notes.any { it.contains("obfs=none") })
         assertFalse("none must not be called an unknown mask: $notes", notes.any { it.contains("unknown obfuscation") })
         val note = notes.first { it.contains("obfs=none") }
         assertTrue("the note must say no mask is built: $note", note.contains("no mask is built"))
-        assertTrue("the note must say the password is kept and not sent: $note", note.contains("obfs-password stays in the link and is not sent"))
+        assertTrue("the note must say the password was removed: $note", note.contains("obfs-password removed"))
     }
 }

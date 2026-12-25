@@ -310,9 +310,12 @@ class Item6ObfsNote(unittest.TestCase):
         self.assertIn('add("obfs-password", p.obfsPassword)', to_link)
 
     def test_a_profile_without_a_mask_gets_no_note(self):
-        # the note is written only for a mask the card carried and the user negated
+        # 3.5.55: the none pick no longer waits for a mask to be carried; the
+        # reference's pick clears obfs and obfsPassword alike
+        # (PattNG ServerHysteria2Activity.kt:77-78).
         editor = block(self.v2, "val obfsNonePicked = ", 400)
-        self.assertIn("!draft.obfs.isNullOrBlank()", editor)
+        self.assertIn('val obfsNonePicked = isHy2 && picks["obfs"]?.trim().equals("none", true)', editor)
+        self.assertNotIn("!draft.obfs.isNullOrBlank()", editor)
 
 
 if __name__ == "__main__":

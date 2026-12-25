@@ -9,29 +9,36 @@ import org.junit.Test
 /**
  * 3.5.51 item 7 — choosing obfs "none" in the editor drops the typed mask
  * password and never writes a salamander mask back into the saved link.
+ *
+ * 3.5.55: the pick now clears the mask AND its password, as the reference's
+ * pick does (PattNG ui/mobile/server/ServerHysteria2Activity.kt:77-78), so the
+ * saved link carries neither and the note names the removed password.
  */
 class V351Item7Test {
 
     private val hy2 = "hysteria2://secret@192.0.2.1:443?obfs=salamander&obfs-password=mask&sni=a.example#n"
 
-    @Test fun noneBuildsNoMaskAndTheSavedLinkKeepsTheNegationAndPassword() {
-        // the user's decision (3.5.51 piece two, fix 2): the negation and its
-        // password stay in the link, so the next connect can say what became of them
+    @Test fun noneBuildsNoMaskAndClearsThePasswordAsTheReference() {
+        // 3.5.55: picking none sets obfs "" and obfsPassword "" (PattNG
+        // ServerHysteria2Activity.kt:77-78); the saved link shows no mask.
         val draft = V2Configs.parseLine(hy2)
         assertNotNull("the hysteria2 link must parse", draft)
         assertEquals("salamander", draft!!.obfs)
         val state = V2Configs.editorState(draft)
         state.picks["obfs"] = "none"
         val saved = V2Configs.fromEditor(draft, draft.configType, state.texts, state.picks, state.switches)
-        assertEquals("none must be stored", "none", saved.obfs)
-        assertFalse("the password is kept, not cleared: ${saved.obfsPassword}", saved.obfsPassword.isNullOrBlank())
+        assertEquals("none stores no mask", null, saved.obfs)
+        assertEquals("the password is cleared with the mask", null, saved.obfsPassword)
         val link = V2Configs.toLink(saved)
-        assertTrue("the saved link carries obfs=none: $link", link.contains("obfs=none"))
-        assertTrue("the saved link carries obfs-password: $link", link.contains("obfs-password"))
-        assertFalse("the saved link must not carry obfs=salamander: $link", link.contains("obfs=salamander"))
+        assertFalse("the saved link carries no obfs: $link", link.contains("obfs="))
+        assertFalse("the saved link carries no obfs-password: $link", link.contains("obfs-password"))
         val reopened = V2Configs.parseLine(link)
         assertNotNull("the saved link must parse back", reopened)
-        assertEquals("reopening keeps the negation", "none", reopened!!.obfs)
-        assertFalse("reopening must not bring salamander back: ${reopened.obfs}", reopened.obfs.equals("salamander", true))
+        assertEquals("reopening shows no mask", null, reopened!!.obfs)
+        assertEquals("reopening shows no password", null, reopened.obfsPassword)
+        assertTrue(
+            "the note says the password was removed: " + V2Configs.saveNotes(saved).toString(),
+            V2Configs.saveNotes(saved).any { it.contains("obfs=none") && it.contains("obfs-password removed") },
+        )
     }
 }

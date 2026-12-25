@@ -85,9 +85,10 @@ class UntouchedFieldsSurviveSave(unittest.TestCase):
         self.assertIn("else draft.host,", V2)
         self.assertIn("else draft.path,", V2)
         self.assertIn("else draft.headers,", V2)
-        # 3.5.51 piece-two fix item 6: the obfs-password rule is its own helper;
-        # a non-Hysteria2 type keeps the draft's value exactly as before.
-        self.assertIn('if (!isHy2) draft.obfsPassword else (field("obfsPassword") ?: if (obfsNonePicked) draft.obfsPassword else null)', V2)
+        # 3.5.55: none clears the password beside it, as the reference's pick does
+        # (PattNG ServerHysteria2Activity.kt:78); a non-Hysteria2 type keeps the draft's value.
+        self.assertIn('!isHy2 -> draft.obfsPassword', V2)
+        self.assertIn('obfsNonePicked -> null', V2)
         self.assertIn("else draft.seed,", V2)
         self.assertIn("else draft.kcpMtu,", V2)
         self.assertIn("else draft.kcpTti,", V2)
