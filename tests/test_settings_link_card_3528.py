@@ -44,7 +44,7 @@ def block(name: str) -> str:
 class TheConfirmCard(unittest.TestCase):
 
     def test_nothing_is_written_before_the_card_is_accepted(self):
-        card = block('private fun showSettingsLinkCard(')
+        card = block('private fun openSettingsLinkCard(')
         apply_at = card.index('applySettingsLink(')
         # The write sits inside the positive button's click, and nowhere earlier.
         self.assertIn('setPositiveButton(Strings.t("Apply"), null)', card)
@@ -59,12 +59,12 @@ class TheConfirmCard(unittest.TestCase):
         self.assertIn('setNegativeButton(Strings.t("Cancel"), null)', card)
 
     def test_the_card_names_the_current_and_the_new_method(self):
-        card = block('private fun showSettingsLinkCard(')
+        card = block('private fun openSettingsLinkCard(')
         self.assertIn('selectedProtocol.label + " → " + target.label', card)
         self.assertIn('Strings.tf("Method stays %s", target.label)', card)
 
     def test_the_card_lists_what_this_app_cannot_apply(self):
-        card = block('private fun showSettingsLinkCard(')
+        card = block('private fun openSettingsLinkCard(')
         self.assertIn('plan.skipped', card)
         self.assertIn('Not applied in this app', card)
 
@@ -106,10 +106,11 @@ class TheEntryPoints(unittest.TestCase):
         self.assertNotIn('importSettingsLink', warp)
 
     def test_a_picked_file_only_opens_the_card(self):
-        reader = block('private fun readSettingsLink(')
-        self.assertIn('AetherLink.linkIn(text)', reader)
-        self.assertIn('showSettingsLinkCard(text, editing = null)', reader)
-        self.assertNotIn('applySettingsLink', reader)
+        # 3.5.54: the file picker was dead (importSettingsLink had no caller since
+        # shared clipboard paste replaced it) and is gone; the dead path's
+        # absence is pinned in tests/test_settings_dead_path_removed_3536.py.
+        self.assertNotIn('private fun readSettingsLink(', MAIN)
+        self.assertNotIn('private fun importSettingsLink(', MAIN)
 
     def test_a_tapped_link_only_opens_the_card(self):
         handler = block('private fun handleShareLinkIntent(')
@@ -122,7 +123,8 @@ class TheEntryPoints(unittest.TestCase):
         codes = re.findall(r'const val (\w+_REQUEST) = (\d+)', MAIN)
         values = [value for _, value in codes]
         self.assertEqual(len(values), len(set(values)), 'two pickers share a request code')
-        self.assertIn(('SETTINGS_LINK_IMPORT_REQUEST', '106'), codes)
+        # 3.5.54: the settings-link picker (106) was dead and is removed.
+        self.assertNotIn(('SETTINGS_LINK_IMPORT_REQUEST', '106'), codes)
 
 
 class TheSavedList(unittest.TestCase):
@@ -140,7 +142,7 @@ class TheSavedList(unittest.TestCase):
         store = STORE
         self.assertIn('fun find(context: Context, link: String): Entry?', store)
         self.assertIn('if (find(context, link) != null) return null', store)
-        card = block('private fun showSettingsLinkCard(')
+        card = block('private fun openSettingsLinkCard(')
         self.assertIn('AetherLinkStore.find(this, link)', card)
         self.assertIn('Already saved as %s', card)
 

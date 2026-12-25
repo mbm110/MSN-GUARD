@@ -303,6 +303,38 @@ object AetherLink {
         return out.distinct()
     }
 
+    /** One aether:// link and the text that belongs to it (3.5.54). */
+    data class LinkText(val link: String, val text: String)
+
+    /**
+     * 3.5.54: every aether:// link once, in order, each with only the text
+     * after it up to the next link. The card parses [LinkText.text], so a
+     * second link's card carries its own words instead of the first link's.
+     */
+    fun linksWithTextIn(text: String?): List<LinkText> {
+        val body = text ?: return emptyList()
+        data class Hit(val start: Int, val link: String)
+        val hits = ArrayList<Hit>()
+        var from = 0
+        while (true) {
+            val at = body.indexOf(SCHEME, from)
+            if (at < 0) break
+            val link = cutAtLinkEnd(body.substring(at))
+            if (link.length > SCHEME.length) hits.add(Hit(at, link))
+            from = at + SCHEME.length
+        }
+        val out = ArrayList<LinkText>()
+        val seen = HashSet<String>()
+        for ((i, hit) in hits.withIndex()) {
+            if (!seen.add(hit.link)) continue
+            val start = if (out.isEmpty()) 0 else hit.start
+            val end = if (i + 1 < hits.size) hits[i + 1].start else body.length
+            val slice = body.substring(start, end).trimEnd(' ', '\t', '\n', '\r', ',', ';', '،')
+            out.add(LinkText(hit.link, slice))
+        }
+        return out
+    }
+
     /** Reads a link. Never throws: a link this file cannot read is a [Outcome.No]. */
     fun parse(text: String?): Outcome {
         val whole = text?.trim().orEmpty()

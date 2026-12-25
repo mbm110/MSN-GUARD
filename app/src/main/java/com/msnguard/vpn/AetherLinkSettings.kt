@@ -36,6 +36,9 @@ object AetherLinkSettings {
         /** FOREIGN: the assisted handshake, Psiphon picks the country, no pin. */
         val foreign: Boolean? = null,
         val wow: CoreConfig.WowMode? = null,
+        /** 3.5.54: WireGuard-in-MASQUE arms the WireGuard carrier itself (the same
+         *  switch the WireGuard card writes), so the outer and inner hops run. */
+        val wgOverMasque: Boolean? = null,
         val nat64: String? = null,
         val transport: String? = null,
         val ip: String? = null,
@@ -60,10 +63,10 @@ object AetherLinkSettings {
         /** True when nothing at all would change. */
         val empty: Boolean
             get() = method == null && masqueChained == null && foreign == null && wow == null &&
-                nat64 == null && transport == null && ip == null && opener == null &&
-                fingerprint == null && scan == null && sni == null && gateway == null &&
-                inner == null && fragment == null && dns == null && exitLoc == null &&
-                noize == null && ech == null
+                wgOverMasque == null && nat64 == null && transport == null && ip == null &&
+                opener == null && fingerprint == null && scan == null && sni == null &&
+                gateway == null && inner == null && fragment == null && dns == null &&
+                exitLoc == null && noize == null && ech == null
     }
 
     /** Method tokens this app can switch to, and what each one means here. */
@@ -83,6 +86,7 @@ object AetherLinkSettings {
         var method: String? = null
         var chained: Boolean? = null
         var wow: CoreConfig.WowMode? = null
+        var wgOverMasque: Boolean? = null
 
         if (settings.method.token in METHODS) {
             when (settings.method) {
@@ -93,7 +97,7 @@ object AetherLinkSettings {
                     method = "masque"; chained = true; wow = CoreConfig.WowMode.OFF
                 }
                 AetherLink.Method.WIREGUARD -> {
-                    method = "wireguard"; wow = CoreConfig.WowMode.OFF
+                    method = "wireguard"; wow = CoreConfig.WowMode.OFF; wgOverMasque = false
                 }
                 AetherLink.Method.WARP_IN_WARP -> {
                     method = "gool"; wow = CoreConfig.WowMode.OFF
@@ -101,6 +105,7 @@ object AetherLinkSettings {
                 AetherLink.Method.WIREGUARD_IN_MASQUE -> {
                     method = "wireguard"
                     wow = if (settings.nat64 != null) CoreConfig.WowMode.NAT64 else CoreConfig.WowMode.MASQUE
+                    wgOverMasque = true
                 }
             }
         }
@@ -148,6 +153,7 @@ object AetherLinkSettings {
             masqueChained = chained,
             foreign = foreign,
             wow = wow,
+            wgOverMasque = wgOverMasque,
             nat64 = if (settings.method == AetherLink.Method.WIREGUARD_IN_MASQUE) nat64 else null,
             transport = transport,
             ip = ip,
@@ -210,6 +216,10 @@ object AetherLinkSettings {
         }
         plan.wow?.let { CoreConfig.setWowMode(context, it) }
         plan.nat64?.let { CoreConfig.setWowNat64(context, it) }
+        // 3.5.54: a link that names the WireGuard-over-MASQUE carrier arms the
+        // pref the engine gates on (CoreConfig.wgOverMasque), instead of only
+        // showing the card: without this the outer/inner path never ran.
+        plan.wgOverMasque?.let { CoreConfig.setWgOverMasque(context, it) }
     }
 
     /** The settings this app is on right now, as a link model: the source of the

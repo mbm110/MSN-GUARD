@@ -532,10 +532,7 @@ object V2Configs {
     fun linksInText(text: String): List<String> {
         val out = ArrayList<String>()
         val lower = text.lowercase()
-        val schemes = listOf(
-            "vless://", "vmess://", "trojan://", "ss://", "socks5://", "socks4://", "socks://",
-            "hysteria2://", "hy2://", "wireguard://", "masque://",
-        )
+        val schemes = SCHEMES_IN_TEXT
         var from = 0
         while (from < text.length) {
             var hit = -1
@@ -555,7 +552,7 @@ object V2Configs {
                 continue
             }
             var end = hit + hitLen
-            while (end < text.length && !isLinkBreak(text[end])) end++
+            while (end < text.length && !isLinkBreak(text, end, hit)) end++
             var link = text.substring(hit, end)
             // punctuation that ends the sentence, not the link
             link = link.trimEnd('.', '!', '?')
@@ -565,8 +562,34 @@ object V2Configs {
         return out
     }
 
-    private fun isLinkBreak(c: Char): Boolean =
-        c.isWhitespace() || c in "\"'()[]<>,;"
+    /**
+     * 3.5.54: a comma or semicolon inside a link's query VALUE is part of the
+     * link (alpn=h2,http/1.1 · mport=443,5000-6000 · reserved=1,2,3 ·
+     * address=a,b · dns=a,b · plugin=obfs-local;obfs=http), as the reference
+     * keeps the whole line (PattNG AngConfigManager.parseBatchConfig,
+     * handler/AngConfigManager.kt:245-262). Only a separator that starts a new
+     * "key=value" of the same link, or another link, ends it. Every other
+     * break, and every break before the query or after the fragment, is as before.
+     */
+    private fun isLinkBreak(text: String, i: Int, linkStart: Int): Boolean {
+        val c = text[i]
+        if (c.isWhitespace() || c in "\"'()[]<>") return true
+        if (c != ',' && c != ';') return false
+        // A separator ends the link unless it sits inside the query, before the fragment.
+        val queryAt = text.indexOf('?', linkStart)
+        val hashAt = text.indexOf('#', linkStart)
+        val inQuery = queryAt in 0 until i && (hashAt < 0 || i < hashAt)
+        if (!inQuery) return true
+        // Inside a query value every separator stays part of the link; only another
+        // link starting right after it ends this one.
+        val after = text.substring(i + 1)
+        return SCHEMES_IN_TEXT.any { after.startsWith(it, ignoreCase = true) }
+    }
+
+    private val SCHEMES_IN_TEXT = listOf(
+        "vless://", "vmess://", "trojan://", "ss://", "socks5://", "socks4://", "socks://",
+        "hysteria2://", "hy2://", "wireguard://", "masque://",
+    )
 
     /** True when [text] carries a link one of the parsers owns, alone or in a sentence. */
     fun looksLikeLink(text: String): Boolean = linksInText(text).isNotEmpty()

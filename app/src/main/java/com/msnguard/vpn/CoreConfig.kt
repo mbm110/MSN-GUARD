@@ -209,6 +209,15 @@ object CoreConfig {
     fun wgOverMasque(context: Context): Boolean =
         context.profiled().getBoolean(WG_OVER_MASQUE_PREF, WG_OVER_MASQUE_DEFAULT)
 
+    /**
+     * The one writer of [WG_OVER_MASQUE_PREF]: the WireGuard card and a
+     * wg-over-masque settings link. A settings link's writer keeps to text
+     * prefs, so the Boolean arm lives here beside the getter it mirrors.
+     */
+    fun setWgOverMasque(context: Context, armed: Boolean) {
+        context.profiled().edit().putBoolean(WG_OVER_MASQUE_PREF, armed).apply()
+    }
+
     /** The core's protocol name for masque-over-masque. */
     const val MIM_PROTOCOL = "mim"
 

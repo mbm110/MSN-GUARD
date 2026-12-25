@@ -114,7 +114,10 @@ class WgOverMasqueContract(unittest.TestCase):
         self.assertIn("private fun renderWgOverCard()", UI)
         self.assertIn("applies = selectedProtocol == Protocol.WIREGUARD", UI)
         self.assertIn("private fun setWgOverArmed(armed: Boolean)", UI)
-        self.assertIn("putBoolean(CoreConfig.WG_OVER_MASQUE_PREF, armed)", UI)
+        # 3.5.54: the pref has one writer, CoreConfig.setWgOverMasque, called by
+        # the card and by a wg-over-masque settings link alike.
+        self.assertIn("CoreConfig.setWgOverMasque(this, armed)", UI)
+        self.assertNotIn("putBoolean(CoreConfig.WG_OVER_MASQUE_PREF", UI)
         # Exactly one slot occupant visible: WireGuard hands the slot to the
         # carrier card, and the chain card stays out of it.
         self.assertIn(

@@ -26,7 +26,9 @@ object DnsClipboardImport {
         val out = ArrayList<Target>()
         if (SlipNetCrypto.isBundle(text) || MasterDnsConfigs.extractShareLinks(text).isNotEmpty()) out.add(Target.Dns)
         // 3.5.51 item 3: every aether:// link on the line comes out.
-        for (link in AetherLink.linksIn(text)) out.add(Target.Settings(link, text))
+        // 3.5.54: each link once, in order, with only its own following text, so
+        // its card reports the text after that link, not the first link's.
+        for (found in AetherLink.linksWithTextIn(text)) out.add(Target.Settings(found.link, found.text))
         // 3.5.51 item 3: a base64 subscription body on the clipboard is decoded
         // here so it reaches the V2 import instead of "not recognised".
         val v2Text = if (V2Configs.looksLikeLink(text)) text else {

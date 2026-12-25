@@ -1183,11 +1183,6 @@ class MainActivity : Activity() {
             if (resultCode == RESULT_OK) data?.data?.let(::readMasterDnsPrivateKey)
             return
         }
-        if (requestCode == SETTINGS_LINK_IMPORT_REQUEST) {
-            // 3.5.28: a picked file only ever produces the confirm card.
-            if (resultCode == RESULT_OK) data?.data?.let(::readSettingsLink)
-            return
-        }
         if (requestCode == VPN_REQUEST && resultCode == RESULT_OK) {
             pendingConfig?.let(::connect)
         } else if (requestCode == VPN_REQUEST) {
@@ -2412,7 +2407,21 @@ class MainActivity : Activity() {
                     toastShort(Strings.t("No configs found"))
                     return@runOnUiThread
                 }
-                importMasterDnsLinks(text, openPage = false)
+                // 3.5.54: the sheet is routed like the clipboard — every family it
+                // carries is handled by its own import, never dropped in silence.
+                val targets = DnsClipboardImport.detectAll(text)
+                if (targets.isEmpty()) {
+                    toastShort(Strings.t("No configs found"))
+                    return@runOnUiThread
+                }
+                for (target in targets) {
+                    when (target) {
+                        DnsClipboardImport.Target.Dns -> importMasterDnsLinks(text, openPage = false)
+                        is DnsClipboardImport.Target.Settings -> showSettingsLinkCard(target.text, editing = null)
+                        is DnsClipboardImport.Target.V2 -> importV2Links(target.text)
+                        DnsClipboardImport.Target.Unrecognized -> {}
+                    }
+                }
             }
         }, "config-sheet").apply { isDaemon = true }.start()
     }
@@ -2552,6 +2561,10 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(52),
             ).apply { topMargin = dp(16) })
+            // 3.5.54: with no configs this branch used to return before the
+            // refresh, leaving the two pool cards frozen on whatever they last
+            // showed; paint them now too — a dash when no session runs, never 0.
+            refreshMasterDnsResolverCards()
             return
         }
 
@@ -6795,43 +6808,6 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 3.5.28: the fourth entry of the DNS page's + menu.
-     *
-     * The picker shows every file: a settings link is text without a reliable MIME
-     * type, and a link pasted into a note or a chat export is a normal way to carry
-     * one. The file is read here and parsed by [AetherLink]; nothing is written
-     * until the confirm card is accepted.
-     */
-    private fun importSettingsLink() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-        }
-        startActivityForResult(intent, SETTINGS_LINK_IMPORT_REQUEST)
-    }
-
-    /** Reads the picked file and shows the card for the first link inside it. */
-    private fun readSettingsLink(uri: android.net.Uri) {
-        val text = try {
-            contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-        } catch (_: Exception) {
-            null
-        }
-        if (text.isNullOrBlank()) {
-            toastShort(Strings.t("Could not read the file"))
-            return
-        }
-        val link = AetherLink.linkIn(text)
-        if (link == null) {
-            toastShort(Strings.t("No settings link found"))
-            return
-        }
-        // 3.5.53: the whole text goes to the card, not just the cut link — text
-        // after the link is then named to the user instead of disappearing here.
-        showSettingsLinkCard(text, editing = null)
-    }
-
-    /**
      * The confirm card: what the link says, what it would change, and what this app
      * cannot apply — before anything is written.
      *
@@ -7938,13 +7914,27 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- end V2
 
+    /** 3.5.54: cards wait in line; a second is never built while one is open. */
+    private data class PendingSettingsCard(val text: String, val editing: AetherLinkStore.Entry?)
+    private val settingsCards = AetherCards<PendingSettingsCard> { card, done ->
+        openSettingsLinkCard(card, done)
+    }
+
     private fun showSettingsLinkCard(text: String, editing: AetherLinkStore.Entry?) {
+        settingsCards.offer(PendingSettingsCard(text, editing))
+    }
+
+    /** Builds one card; calls [done] the moment it is closed or refused. */
+    private fun openSettingsLinkCard(card: PendingSettingsCard, done: () -> Unit) {
+        val text = card.text
+        val editing = card.editing
         // 3.5.53: the text the link arrived in is parsed whole, not the cut link
         // alone — text after the link then becomes Note.TEXT_AFTER_LINK and is
-        // shown on the card, on every path that gets here (clipboard, file, share).
+        // shown on the card, on every path that gets here (clipboard, sheet, share).
         val outcome = AetherLink.parse(text)
         if (outcome is AetherLink.Outcome.No) {
             toastShort(settingsLinkRefusal(outcome.reason))
+            done()
             return
         }
         val parsed = outcome as AetherLink.Outcome.Ok
@@ -7957,6 +7947,7 @@ class MainActivity : Activity() {
             val existing = AetherLinkStore.find(this, link)
             if (existing != null) {
                 toastShort(Strings.tf("Already saved as %s", existing.label))
+                done()
                 return
             }
         }
@@ -7968,6 +7959,7 @@ class MainActivity : Activity() {
                 .firstOrNull { it.id != editing.id && AetherLinkStore.same(it.link) == wanted }
             if (clash != null) {
                 toastShort(Strings.t("Another saved setting already holds these values"))
+                done()
                 return
             }
         }
@@ -8031,10 +8023,11 @@ class MainActivity : Activity() {
             .create()
         dialog.setOnShowListener {
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                dialog.dismiss()
                 applySettingsLink(settings, plan, editing)
+                dialog.dismiss()
             }
         }
+        dialog.setOnDismissListener { done() }
         dialog.show()
     }
 
@@ -18791,7 +18784,9 @@ class MainActivity : Activity() {
      * — wireguard registered through the masque tunnel for a foreign exit.
      */
     private fun setWgOverArmed(armed: Boolean) {
-        preferences().edit().putBoolean(CoreConfig.WG_OVER_MASQUE_PREF, armed).apply()
+        // 3.5.54: the one writer of the pref (CoreConfig.setWgOverMasque) — the
+        // card and a wg-over-masque link arm the same key the engine reads.
+        CoreConfig.setWgOverMasque(this, armed)
         if (armed) {
             ConnectionLog.record(
                 "WireGuard-over-Masque armed: wireguard registers through the masque tunnel for a foreign exit"
@@ -19818,8 +19813,6 @@ class MainActivity : Activity() {
         const val BACKUP_IMPORT_REQUEST = 103
         /** SAF picker for a MasterDNS resolver-list TXT (3.4.31). */
         const val MASTERDNS_IMPORT_REQUEST = 104
-        /** SAF picker for a settings link file (3.5.28); 105 is the SSH key. */
-        const val SETTINGS_LINK_IMPORT_REQUEST = 106
         /** SAF picker for an SSH private key (3.4.51, SlipNet's Import Key File). */
         const val MASTERDNS_KEY_IMPORT_REQUEST = 105
 

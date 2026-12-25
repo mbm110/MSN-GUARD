@@ -39,8 +39,10 @@ def joined(text):
 
 class Part1MuxLeftover(unittest.TestCase):
     """The packetEncoding note must state the value's real fate — nothing is
-    framed by it, and nothing carries UDP while mux is off — and the unused
-    multiplex builder is gone with its test aligned."""
+    framed by it, and mux off does NOT stop UDP from being carried (3.5.54:
+    the pinned core sends UDP over the ordinary connection when multiplex is
+    absent, Xray-core proxy/vless/outbound/outbound.go:263-265) — and the
+    unused multiplex builder is gone with its test aligned."""
 
     def setUp(self):
         self.builder = read("shard", "ShardOutboundBuilder.kt")
@@ -54,12 +56,12 @@ class Part1MuxLeftover(unittest.TestCase):
                          "the note must not name the removed muxFor")
 
     def test_the_note_says_the_values_real_fate_and_mux_off(self):
-        note = block(self.builder, "if (!p.packetEncoding.isNullOrBlank()) {", 1300)
+        note = block(self.builder, "if (!p.packetEncoding.isNullOrBlank()) {", 2600)
         flat = joined(note)
         self.assertIn("value stays in the link only and frames nothing", flat,
                       "the fate must be explicit: kept in the link, read by nobody")
-        self.assertIn("with mux off there is no multiplex object and nothing carries UDP", flat,
-                      "mux off must not promise UDP carried by multiplex")
+        self.assertIn("UDP still goes over the ordinary connection", flat,
+                      "mux off must not claim UDP stops being carried")
         self.assertIn("muxXudpMaxInnerConns", flat,
                       "with mux on the pool is the profile's own field")
         # the claim that is now false must not come back in any shape
@@ -145,10 +147,11 @@ class Part2Aether(unittest.TestCase):
     # ---- the note about text after the link, on both real paths ----
 
     def test_the_clipboard_target_carries_the_whole_text(self):
-        # AetherLink.parse sets TEXT_AFTER_LINK on the WHOLE text; a target that
-        # carries only the cut link can never produce the note.
+        # 3.5.54: each target carries THAT link's own text — the link plus the
+        # words after it up to the next link — so the card of a second link
+        # reports its own trailing text, not the first link's.
         self.assertIn("data class Settings(val link: String, val text: String = link)", self.clip)
-        self.assertIn("for (link in AetherLink.linksIn(text)) out.add(Target.Settings(link, text))",
+        self.assertIn("for (found in AetherLink.linksWithTextIn(text)) out.add(Target.Settings(found.link, found.text))",
                       self.clip)
 
     def test_the_clipboard_call_site_passes_the_whole_text(self):
@@ -157,14 +160,12 @@ class Part2Aether(unittest.TestCase):
                       "the clipboard path must give the card the whole clipboard text")
 
     def test_the_file_path_passes_the_whole_text(self):
-        fn = block(self.main, "private fun readSettingsLink(", 900)
-        self.assertIn("showSettingsLinkCard(text, editing = null)", fn,
-                      "the file path must give the card the whole file text")
-        self.assertIn("AetherLink.linkIn(text)", fn,
-                      "and still refuse a file with no link in it")
+        # 3.5.54: the file path (readSettingsLink) was dead and is removed; the
+        # card's own parsing contract is pinned just below.
+        self.assertNotIn("private fun readSettingsLink(", self.main)
 
     def test_the_card_parses_the_whole_text_it_was_given(self):
-        card = block(self.main, "private fun showSettingsLinkCard(", 1200)
+        card = block(self.main, "private fun openSettingsLinkCard(", 1200)
         self.assertIn("val outcome = AetherLink.parse(text)", card)
         self.assertIn("val link = AetherLink.linkIn(text) ?: text", card,
                       "the store still keys on the link, never on the text around it")
@@ -235,12 +236,13 @@ class Part2Aether(unittest.TestCase):
     # ---- call-site audit: every path that opens the card ----
 
     def test_every_card_call_site_passes_text_not_a_cut_link(self):
-        # clipboard and file pass the whole text, a shared intent its whole text,
-        # and the export path its own freshly built link (no surrounding text).
+        # clipboard and internet sheet pass their target's own text, a shared
+        # intent its whole text, and the export path its own freshly built link
+        # (no surrounding text). The file picker was removed in 3.5.54.
         calls = re.findall(r"showSettingsLinkCard\(([\w.]+)(?:, editing = [^)]+)?\)", self.main)
         self.assertEqual(4, len(calls), "the card has four call sites: %s" % calls)
-        self.assertEqual(1, calls.count("text"), calls)
-        self.assertIn("target.text", calls, "the clipboard path passes the whole text")
+        self.assertEqual(2, calls.count("target.text"),
+                         "clipboard and the internet sheet both pass the target's text: %s" % calls)
         self.assertIn("shared", calls)
         self.assertIn("link", calls)
         self.assertNotIn("target.link", self.main,

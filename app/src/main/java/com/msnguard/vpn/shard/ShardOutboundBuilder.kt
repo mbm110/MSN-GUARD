@@ -136,20 +136,28 @@ internal object ShardOutboundBuilder {
             )
         }
         if (!p.packetEncoding.isNullOrBlank()) {
-            // The pinned core (be084ade) has no packetEncoding field — its
-            // outbound configs are `settings` only. The value's fate, said
-            // plainly: it stays in the link (it round-trips) and the core never
-            // reads it, so it frames nothing, UDP included. UDP is carried only
-            // when the config itself turned mux on; the pool's size is then the
-            // profile's own muxXudpMaxInnerConns, 8 when left empty
-            // (AppConfig.kt:244-245). With mux off there is no multiplex
-            // object, so nothing carries UDP at all.
+            // The pinned core (be084ade) has no packetEncoding field: its
+            // MultiplexConfig carries five fields and none of them is this one
+            // (infra/conf/vless.go:197-203). The value's real fate, said
+            // plainly: it stays in the link, it round-trips, and the core never
+            // reads it, so it frames nothing, UDP included.
+            //
+            // What mux off does NOT mean: that UDP stops being carried. In that
+            // same core the multiplex client is built only when the config
+            // turned mux on (proxy/vless/outbound/outbound.go:120-129); every
+            // UDP target is still sent as an ordinary UDP request over the
+            // normal connection when multiplex is absent
+            // (proxy/vless/outbound/outbound.go:263-265). Multiplex is an
+            // optimisation, not the carrier. When the config did turn mux on,
+            // the pool size is the profile's own muxXudpMaxInnerConns, 8 when
+            // left empty (PattNG AppConfig.kt:244-245).
             out.add(
-                "packetEncoding=${p.packetEncoding}: the pinned core has no such field, so the " +
-                    "value stays in the link only and frames nothing; with mux off there is no " +
-                    "multiplex object and nothing carries UDP, with mux on UDP is carried by " +
-                    "settings.multiplex.xudpMaxInnerConns (the profile's own " +
-                    "muxXudpMaxInnerConns, 8 when empty)"
+                "packetEncoding=${p.packetEncoding}: the pinned core (be084ade) has no such field " +
+                    "in its MultiplexConfig, so the value stays in the link only and frames nothing; " +
+                    "multiplex is built only when the config turns it on, and UDP still goes over " +
+                    "the ordinary connection when it is off; with mux on the UDP pool is " +
+                    "settings.multiplex.xudpMaxInnerConns (the profile's own muxXudpMaxInnerConns, " +
+                    "8 when empty)"
             )
         }
         if (p.configType == ShardType.SOCKS && p.username.isNullOrEmpty() && !p.password.isNullOrEmpty()) {

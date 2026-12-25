@@ -79,7 +79,8 @@ class Parameters(unittest.TestCase):
         self.assertIn('qp["packetEncoding"]', FMT)
         self.assertIn("packetEncoding", PROFILE)
         self.assertIn("packetEncoding=${p.packetEncoding}", BUILDER)
-        self.assertIn("the pinned core has no such field", BUILDER)
+        self.assertIn("has no such field", BUILDER)
+        self.assertIn("in its MultiplexConfig", BUILDER)
 
     def test_quic_keys_are_named_as_ineffective(self):
         self.assertIn("quicSecurity/quicKey", BUILDER)
