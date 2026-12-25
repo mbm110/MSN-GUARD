@@ -47,7 +47,9 @@ object WarpExitManager {
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             // 3.5.51 item 5: a cancel ends the preflight at once, not after 12s.
             if (startEpoch.get() != epoch) {
-                stopAndWait()
+                // 3.5.57 item 1: only the generation that still owns the
+                // manager stops here — a fresh start must not be killed.
+                stopIfOwned(epoch)
                 lastError = "connect cancelled"
                 ConnectionLog.record("$TAG attach cancelled during TCP preflight")
                 return false
@@ -61,7 +63,7 @@ object WarpExitManager {
         if (!tcpOk) {
             lastError = "Exit outbound did not pass TCP preflight after WARP attach"
             ConnectionLog.record("$TAG attach TCP preflight failed; refusing to expose Exit")
-            stopAndWait()
+            stopIfOwned(epoch)
             return false
         }
         pendingWarpAttach = false
@@ -106,10 +108,12 @@ object WarpExitManager {
         line.contains("A unified platform for anti-censorship") ||
         line.contains("infra/conf/serial: Reading config")
 
-    private fun stopAndWait(clearConfig: Boolean = true) {
+    private fun stopAndWait(clearConfig: Boolean = true, advanceEpoch: Boolean = true) {
         // 3.5.50 item 3: moving the epoch is what tells an in-flight start that
-        // this stop belongs to it.
-        startEpoch.incrementAndGet()
+        // this stop belongs to it. 3.5.57 item 1: a stop made for a generation
+        // that no longer owns the manager passes advanceEpoch=false — the epoch
+        // was already claimed by [stopIfOwned].
+        if (advanceEpoch) startEpoch.incrementAndGet()
         running.set(false)
         if (clearConfig) {
             activeLabel = ""
@@ -137,6 +141,20 @@ object WarpExitManager {
      * the mismatch at its next gate and leaves no core running behind the stop.
      */
     private val startEpoch = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /**
+     * 3.5.57 item 1: ends the process only when [epoch] still owns the manager.
+     *
+     * A cancelled loop that ends after a fresh [start] must not take the fresh
+     * process down: ownership is claimed atomically first (compareAndSet on the
+     * epoch), and a generation that lost it stops nothing. True when this call
+     * stopped the process.
+     */
+    fun stopIfOwned(epoch: Int): Boolean {
+        if (!startEpoch.compareAndSet(epoch, epoch + 1)) return false
+        stopAndWait(advanceEpoch = false)
+        return true
+    }
 
     /**
      * Matches the reference client's stage-1 gate: prove that the sidecar can
@@ -263,13 +281,15 @@ object WarpExitManager {
         if (cancelled()) {
             // 3.5.50 item 3: stopped while the listener was coming up — the core
             // just launched belongs to the cancelled start, so it is torn down.
-            stopAndWait()
+            // 3.5.57 item 1: torn down only while this generation still owns
+            // the manager; a fresh start's process is not touched.
+            stopIfOwned(epoch)
             lastError = "connect cancelled"
             return false
         }
         if (awaitListener(port, timeoutMs = 8000)) {
             if (cancelled()) {
-                stopAndWait()
+                stopIfOwned(epoch)
                 lastError = "connect cancelled"
                 return false
             }
@@ -282,7 +302,7 @@ object WarpExitManager {
                     // 3.5.51 item 5: the reverse-chain preflight sees a cancel
                     // each round and leaves at once.
                     if (cancelled()) {
-                        stopAndWait()
+                        stopIfOwned(epoch)
                         lastError = "connect cancelled"
                         ConnectionLog.record("$TAG connect cancelled during reverse-chain preflight")
                         return false
@@ -299,7 +319,7 @@ object WarpExitManager {
                 if (!tcpOk) {
                     lastError = "reverse Exit outbound did not pass TCP preflight"
                     ConnectionLog.record("$TAG reverse-chain TCP preflight failed; refusing Warp Over V2ray")
-                    stopAndWait()
+                    stopIfOwned(epoch)
                     return false
                 }
                 ConnectionLog.record("$TAG reverse-chain TCP preflight passed")
@@ -308,7 +328,7 @@ object WarpExitManager {
         }
         lastError = "listener $port never came up"
         ConnectionLog.record("$TAG port $port never opened")
-        stop()
+        stopIfOwned(epoch)
         return false
     }
 

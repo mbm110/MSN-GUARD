@@ -8,6 +8,7 @@ import java.io.InputStreamReader
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Owns the xray process and picks the node to connect through.
@@ -448,19 +449,37 @@ object ShardManager {
      * regardless would send every non-sanctioned site down a direct path the censor
      * closes — a working tunnel turned into a broken one by an optimisation.
      */
-    /** True while a real-delay test or connect walk is in progress. */
-    private val testing = AtomicBoolean(false)
-    val isTesting: Boolean get() = testing.get()
+    /**
+     * How many Shard starts are in progress: the pool walk ([start]), the pinned
+     * path ([startPinned]) and the node rotation ([rotate]).
+     *
+     * 3.5.57 item 3: counted, not a boolean — rotate() calls start(), and the
+     * inner finally must not clear the outer one. [cancelTest] asks this so a
+     * method switch reaches every path, not only the pool walk.
+     */
+    private val testing = AtomicInteger(0)
+    val isTesting: Boolean get() = testing.get() > 0
+
+    /** Runs [block] with the manager marked as starting; counted, see [testing]. */
+    private inline fun <T> duringStart(block: () -> T): T {
+        testing.incrementAndGet()
+        try {
+            return block()
+        } finally {
+            testing.decrementAndGet()
+        }
+    }
 
     /**
      * Cancel a running Shard test/connect without touching any other transport.
      *
      * Used when the user picks another method mid-test: the walk stops at its
      * next checkpoint, the probe process is killed as the tester unwinds, and
-     * the other method's connect is left alone.
+     * the other method's connect is left alone. 3.5.57 item 3: the pinned path
+     * and the node rotation mark the manager too, so they stop here as well.
      */
     fun cancelTest(reason: String = "method switch") {
-        if (!testing.get()) return
+        if (testing.get() <= 0) return
         stopRequestedDuringStart = true
         ConnectionLog.record("$TAG Shard test cancelled ($reason)")
     }
@@ -472,13 +491,8 @@ object ShardManager {
         port: Int = SOCKS_PORT,
         onProgress: ((Int, Int) -> Unit)? = null,
         onDetail: ((String) -> Unit)? = null,
-    ): Boolean {
-        testing.set(true)
-        try {
-            return startLocked(context, verboseLog, port, onProgress, onDetail)
-        } finally {
-            testing.set(false)
-        }
+    ): Boolean = duringStart {
+        startLocked(context, verboseLog, port, onProgress, onDetail)
     }
 
     private fun startLocked(
@@ -621,7 +635,7 @@ object ShardManager {
         verboseLog: Boolean = false,
         port: Int = SOCKS_PORT,
         onDetail: ((String) -> Unit)? = null,
-    ): Boolean {
+    ): Boolean = duringStart {
         stopRequestedDuringStart = false
         lastError = ""
         lastFailureTerminal = false
@@ -675,6 +689,14 @@ object ShardManager {
             logLanSharing(context, listenHost, port)
             ConnectionLog.record("$TAG up on $port via ${LogRedactor.nodeTag(node.key)} · pinned config")
             return true
+        }
+        // 3.5.57 item 3: a cancel that ended the listener wait is named as one,
+        // and the core launched for this attempt is ended here, not left alive.
+        if (stopRequestedDuringStart) {
+            killProcess()
+            lastError = "connect cancelled"
+            ConnectionLog.record("$TAG connect cancelled while the pinned listener was coming up")
+            return false
         }
         lastError = "tunnel listener never came up"
         ConnectionLog.record("$TAG tunnel port $port never opened (pinned config)")
@@ -798,6 +820,14 @@ object ShardManager {
             logLanSharing(context, listenHost, port)
             return true
         }
+        // 3.5.57 item 3: a cancel that ended the listener wait names itself and
+        // ends the core of this attempt, as the pinned path does.
+        if (stopRequestedDuringStart) {
+            killProcess()
+            lastError = "connect cancelled"
+            ConnectionLog.record("$TAG connect cancelled while the listener was coming up")
+            return false
+        }
         lastError = "tunnel listener never came up"
         ConnectionLog.record("$TAG tunnel port $port never opened")
         killProcess()
@@ -909,6 +939,8 @@ object ShardManager {
     private fun awaitListener(port: Int): Boolean {
         val deadline = System.currentTimeMillis() + 6000
         while (System.currentTimeMillis() < deadline) {
+            // 3.5.57 item 3: a method switch ends the wait now, not after 6 s.
+            if (stopRequestedDuringStart) return false
             if (portAccepts(port, 400)) return true
             if (process?.isAlive != true) return false
             Thread.sleep(120)
@@ -937,7 +969,7 @@ object ShardManager {
      * @return true when a different node is now serving the port.
      */
     @Synchronized
-    fun rotate(context: Context, verboseLog: Boolean = false): Boolean {
+    fun rotate(context: Context, verboseLog: Boolean = false): Boolean = duringStart {
         val previous = activeNode
         val port = listenPort
         previous?.let { ShardHealth.recordFailure(context, it) }
@@ -957,6 +989,94 @@ object ShardManager {
         }
         ConnectionLog.record("$TAG healthy list spent (${healthyQueue.size} configs) — testing afresh")
         return start(context, verboseLog, port)
+    }
+
+    /**
+     * 3.5.57 item 4: makes [port] free for the WARP fast path's winner.
+     *
+     * The core this manager still holds is ended first — destroy, wait, then
+     * destroyForcibly — and the port is then checked by binding it, the same
+     * question the reference asks before a session's core starts
+     * (PattNG AetherCoreManager.isFree / checkSessionPorts): a listener the
+     * previous session left behind would answer for the new process, and the
+     * new one would fail to bind behind it. True when the port is free; every
+     * failure is logged with its own words, none is swallowed.
+     */
+    fun prepareWinnerPort(port: Int): Boolean {
+        val held = process
+        if (held != null) {
+            try {
+                held.destroy()
+                if (held.isAlive && !held.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                    held.destroyForcibly()
+                    held.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)
+                }
+                if (held.isAlive) {
+                    ConnectionLog.record("$TAG previous core still alive after the winner handoff kill — port $port may stay held")
+                }
+            } catch (e: Exception) {
+                ConnectionLog.record("$TAG ending the previous core for the winner handoff failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
+            if (process === held) process = null
+            logThread = null
+            running.set(false)
+            activeNode = null
+        }
+        val deadline = System.currentTimeMillis() + 3000
+        while (System.currentTimeMillis() < deadline) {
+            if (portFree(port)) return true
+            try {
+                Thread.sleep(100)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+        }
+        return portFree(port)
+    }
+
+    /** True when [port] can be bound on loopback now — a listener makes this false. */
+    private fun portFree(port: Int): Boolean = try {
+        java.net.ServerSocket().use { s ->
+            s.reuseAddress = true
+            s.bind(java.net.InetSocketAddress("127.0.0.1", port))
+        }
+        true
+    } catch (_: java.io.IOException) {
+        false
+    }
+
+    /**
+     * 3.5.57 item 4: hands the WARP fast path's winning process to this manager
+     * so stop(), isRunning and rotate treat it as a launched core. The process
+     * held before is ended first (its port must not stay occupied behind the
+     * handoff). Null on success; otherwise the reason — the caller logs it and
+     * ends the new process; nothing is swallowed here.
+     */
+    fun adoptWinner(proc: Process, node: ShardNode): String? {
+        val old = process
+        if (old != null && old !== proc) {
+            try {
+                old.destroy()
+                if (old.isAlive && !old.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                    old.destroyForcibly()
+                    old.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            } catch (e: Exception) {
+                return "ending the previous core failed: ${e.javaClass.simpleName}: ${e.message}"
+            }
+            if (old.isAlive) return "the previous core did not end"
+        }
+        return try {
+            process = proc
+            logThread = null
+            listenPort = SOCKS_PORT
+            activeNode = node
+            running.set(true)
+            null
+        } catch (e: Exception) {
+            "${e.javaClass.simpleName}: ${e.message}"
+        }
     }
 
     /**

@@ -561,13 +561,16 @@ object WarpIdentityFetcher {
                     if (config == null) ShardManager.lastError else null
                 },
             )
-            if (cancelled(token)) return null
             val ports = batch.ports
             // 3.5.51 item 6: a node that left the fast batch names its reason
             // in the log, so a dropped node is not a silent loss.
+            // 3.5.57 item 2: this runs before the cancel return below — the
+            // nodes left out by a cancelled batch ("cancelled" in buildErrors)
+            // name their reason too; none is dropped in silence.
             xray.indices.filter { ports[it] <= 0 }.forEach { i ->
                 ConnectionLog.record(WarpFastBatch.dropLine(xray[i].key, batch.buildErrors[i] ?: "not built"))
             }
+            if (cancelled(token)) return null
             val live = xray.indices.filter { ports[it] > 0 }
             if (live.isEmpty()) return null
             val cfg = batch.config
@@ -581,7 +584,11 @@ object WarpIdentityFetcher {
                 pb.environment()["XRAY_LOCATION_ASSET"] = f.parent
                 probeProc = pb.start()
                 Thread({ try { java.io.BufferedReader(java.io.InputStreamReader(probeProc.inputStream)).forEachLine{} } catch(_: Exception){} }, "warp-fast-probe-log").apply{ isDaemon = true }.start()
-            } catch(_: Exception){ return null }
+            } catch (e: Exception) {
+                // 3.5.57 item 4: a probe core that could not start says why.
+                ConnectionLog.record("Warp Identity: fast probe core did not start — ${e.javaClass.simpleName}: ${e.message}")
+                return null
+            }
             if (probeProc == null) return null
             val upProbe = WarpFastBatch.awaitPort(ports[live.first()], 4000) { cancelled(token) }
             if (!upProbe) return null
@@ -633,7 +640,17 @@ object WarpIdentityFetcher {
                 }
                 val f = ShardConfigs.writeConfig(context, "tunnel.json", checked)
                 val bin = java.io.File(context.applicationInfo.nativeLibraryDir, "libxray.so")
-                if (!bin.exists()) return null
+                if (!bin.exists()) {
+                    ConnectionLog.record("Warp Identity: fast winner refused — core binary missing at " + bin.absolutePath)
+                    return null
+                }
+                // 3.5.57 item 4: the winner takes ShardManager.SOCKS_PORT; an old
+                // listener still holding it would answer for the new process.
+                // The old core is ended and the port checked by binding it first.
+                if (!ShardManager.prepareWinnerPort(ShardManager.SOCKS_PORT)) {
+                    ConnectionLog.record("Warp Identity: fast winner refused — port " + ShardManager.SOCKS_PORT + " is still held by an old listener")
+                    return null
+                }
                 var started: Process? = null
                 try {
                     val pb = ProcessBuilder(bin.absolutePath, "run", "-c", f.absolutePath)
@@ -647,29 +664,60 @@ object WarpIdentityFetcher {
                     var up = false
                     while (System.currentTimeMillis()<dl) {
                         if (cancelled(token)) break
-                        if (portAccepts(ShardManager.SOCKS_PORT, 400)) { up = true; break }
+                        // 3.5.57 item 4: the process is asked first — a dead one
+                        // means the port answer can only be someone else's.
                         if (!proc.isAlive) break
+                        if (portAccepts(ShardManager.SOCKS_PORT, 400)) { up = true; break }
                         Thread.sleep(120)
                     }
-                    if (cancelled(token)) { try{ proc.destroy() }catch(_:Exception){}; return null }
-                    if (!up) { try{ proc.destroy() }catch(_:Exception){}; return null }
-                    // Keep proc alive: patch ShardManager internal state so stop()/isRunning behave
-                    // Use reflection to set private process/activeNode/running — isolated, Warp Setting only.
-                    try {
-                        val m = ShardManager::class.java
-                        m.getDeclaredField("process").apply{ isAccessible = true }.set(ShardManager, proc)
-                        m.getDeclaredField("running").apply{ isAccessible = true }.let{ fld ->
-                            val ab = fld.get(ShardManager) as java.util.concurrent.atomic.AtomicBoolean
-                            ab.set(true)
-                        }
-                        m.getDeclaredField("activeNode").apply{ isAccessible = true }.set(ShardManager, winner)
-                    } catch(_: Exception) {}
-                } catch(_: Exception){ try{ started?.destroy() }catch(_:Exception){}; return null }
+                    if (cancelled(token)) { endProcess(proc, "fast winner cancelled"); return null }
+                    if (!up) {
+                        ConnectionLog.record("Warp Identity: fast winner did not open port " + ShardManager.SOCKS_PORT + " — " + (if (proc.isAlive) "the listener never answered" else "the core exited"))
+                        endProcess(proc, "fast winner that did not come up")
+                        return null
+                    }
+                    // 3.5.57 item 4: the handoff to ShardManager is a real call that
+                    // reports its failure; nothing is swallowed, and a failed
+                    // handoff ends the process it could not hand over.
+                    val handoff = ShardManager.adoptWinner(proc, winner)
+                    if (handoff != null) {
+                        ConnectionLog.record("Warp Identity: fast winner handoff failed — " + handoff)
+                        endProcess(proc, "fast winner not handed over")
+                        return null
+                    }
+                    ConnectionLog.record("Warp Identity: fast winner handed to ShardManager on " + ShardManager.SOCKS_PORT)
+                } catch (e: Exception) {
+                    ConnectionLog.record("Warp Identity: fast winner launch failed — " + e.javaClass.simpleName + ": " + e.message)
+                    endProcess(started, "fast winner after a launch error")
+                    return null
+                }
             }
             if (cancelled(token)) return null
             return "127.0.0.1:" + ShardManager.SOCKS_PORT
         } finally {
-            try { probeProc?.destroy() } catch(_: Exception){}
+            // 3.5.57 item 4: the probe core is ended with its port released, and a
+            // failure to end it is named — no silent leftover holding 21160+.
+            endProcess(probeProc, "fast probe core")
+        }
+    }
+
+    /**
+     * 3.5.57 item 4: ends [proc] (destroy, wait, destroyForcibly) and names
+     * [what] in the log when it could not be ended. Every failure is explicit.
+     */
+    private fun endProcess(proc: Process?, what: String) {
+        if (proc == null) return
+        try {
+            proc.destroy()
+            if (proc.isAlive && !proc.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                proc.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            if (proc.isAlive) {
+                ConnectionLog.record("Warp Identity: $what still alive after the kill — its port may stay held")
+            }
+        } catch (e: Exception) {
+            ConnectionLog.record("Warp Identity: $what could not be ended — ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
