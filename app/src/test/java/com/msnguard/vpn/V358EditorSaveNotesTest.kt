@@ -80,7 +80,7 @@ class V358EditorSaveNotesTest {
         // reopening the card: h2 shows its pair, and switching back to ws shows the edit
         val back = V2Configs.editorState(reopened)
         val mem2 = V2Configs.NetworkFieldMemory.of(reopened)
-        val wsPair = mem2.switch("h2", "ws", back.texts["host"].orEmpty(), back.texts["path"].orEmpty(), "")
+        val wsPair = mem2.switch("h2", "ws", back.texts["host"].orEmpty(), back.texts["path"].orEmpty())
         assertEquals("the ws host edited before the save is back", "ws2.example", wsPair.first)
         assertEquals("the ws path edited before the save is back", "/ws2", wsPair.second)
     }
