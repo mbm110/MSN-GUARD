@@ -7729,8 +7729,9 @@ class MainActivity : Activity() {
                 return@createSettingsButton
             }
             // 3.5.49 items 18/19: the rest of what the core would refuse — an
-            // unknown security, an unlisted targetStrategy, a Shadowsocks
-            // method left empty — is refused here with its own reason.
+            // unlisted targetStrategy, a Shadowsocks method left empty, a size
+            // box that is not a number — is refused here with its own reason.
+            // 3.5.56: an unknown security imports and is refused at connect.
             V2Configs.inputProblem(out)?.let { (field, why) ->
                 ConnectionLog.record("V2 config not saved: $why")
                 fail(field, why)

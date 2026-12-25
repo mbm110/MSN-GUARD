@@ -8,6 +8,7 @@ import com.msnguard.vpn.shard.ShardProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -190,12 +191,28 @@ class V3556RefusalReasonsTest {
         assertFalse("the reason must not carry the id: $why", why.contains(secretId))
         assertTrue("the reason must name the cause: $why", why.contains("port", ignoreCase = true))
 
-        val scheme = import("weird://user:hunter2@192.0.2.1:443#x")
-        assertEquals(0, scheme.added)
-        val whyScheme = scheme.reasons.firstOrNull() ?: ""
-        assertFalse("the reason must not carry the password: $whyScheme", whyScheme.contains("hunter2"))
+        // An unrecognised scheme is outside the V2 link list on purpose
+        // (AetherLinkIntactTest: aether:// must stay out of linksInText), so the
+        // import says nothing about it; the parser still names its cause and
+        // carries neither the scheme, the password nor the link.
+        val weird = "weird://user:hunter2@192.0.2.1:443#x"
+        val none = import(weird)
+        assertEquals(0, none.added)
+        assertTrue("a scheme outside the V2 list is not a refused V2 link", none.reasons.isEmpty())
+        val parsed = V2Configs.parseWithReason(weird)
+        assertNull(parsed.profile)
+        val whyScheme = parsed.why ?: ""
         assertTrue("the reason must say the scheme is not recognised: $whyScheme",
-            whyScheme.contains("scheme", ignoreCase = true))
+            whyScheme.contains("scheme is not recognised", ignoreCase = true))
+        assertFalse("the reason must not carry the password: $whyScheme", whyScheme.contains("hunter2"))
+        assertFalse("the reason must not carry the link: $whyScheme", whyScheme.contains("weird://"))
+
+        val noUser = V2Configs.parseWithReason("vless://192.0.2.1:443?security=tls#no-id")
+        assertNull(noUser.profile)
+        val whyUser = noUser.why ?: ""
+        assertTrue("the reason must name the missing id or password: $whyUser",
+            whyUser.contains("id", ignoreCase = true) || whyUser.contains("password", ignoreCase = true))
+        assertFalse("the reason must not carry the link: $whyUser", whyUser.contains("vless://"))
     }
 
     // ---- 5: every reason is kept ----

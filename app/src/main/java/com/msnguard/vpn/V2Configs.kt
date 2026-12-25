@@ -967,7 +967,11 @@ object V2Configs {
             add("obfs", "none")
             add("obfs-password", p.obfsPassword)
         } else if (!p.obfsPassword.isNullOrEmpty()) {
-            add("obfs", if (p.obfs.equals("gecko", ignoreCase = true)) "gecko" else "salamander")
+            // 3.5.56: the reference writes "salamander" for any mask that is not
+            // gecko (PattNG Hysteria2Fmt.kt:72-74), which turned a value it did
+            // not know into another one on every save. The name stays as the
+            // link wrote it; the builder refuses an unknown mask by name.
+            add("obfs", p.obfs?.trim()?.takeIf { it.isNotEmpty() } ?: "salamander")
             add("obfs-password", p.obfsPassword)
         }
         add("minPacketSize", p.minPacketSize)
