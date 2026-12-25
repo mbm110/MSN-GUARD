@@ -52,7 +52,7 @@ class V2LinkCutTest {
     }
 
     @Test fun aCommaInAddressKeepsTheLinkAndItsValue() {
-        val link = "wireguard://PRIV@192.0.2.1:2408?address=10.0.0.2/32,fd00::2/128#d"
+        val link = "wireguard://PRIV@192.0.2.1:2408?publickey=PUB&address=10.0.0.2/32,fd00::2/128#d"
         staysWhole(link)
         val profile = V2Configs.parseLine(link)
         assertNotNull("the link must still parse", profile)
