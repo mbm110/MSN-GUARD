@@ -14,15 +14,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStream
-import java.io.OutputStream
 import java.lang.reflect.Proxy
 import java.net.ServerSocket
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -53,46 +47,6 @@ class V3557WarpCancelTest {
     }
 
     // ------------------------------------------------------------ stand-ins
-
-    /** A process the tests can watch: destroy() flips [destroyed], waitFor ends at once. */
-    private class FakeProcess : Process() {
-        @Volatile var destroyed = false
-        private val alive = AtomicBoolean(true)
-        override fun destroy() {
-            destroyed = true
-            alive.set(false)
-        }
-        override fun destroyForcibly(): Process {
-            destroy()
-            return this
-        }
-        override fun isAlive(): Boolean = alive.get()
-        override fun exitValue(): Int =
-            if (alive.get()) throw IllegalThreadStateException() else 0
-        override fun waitFor(): Int {
-            alive.set(false)
-            return 0
-        }
-        override fun waitFor(timeout: Long, unit: TimeUnit): Boolean {
-            alive.set(false)
-            return true
-        }
-        override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
-        override fun getInputStream(): InputStream = ByteArrayInputStream(ByteArray(0))
-        override fun getErrorStream(): InputStream = ByteArrayInputStream(ByteArray(0))
-    }
-
-    /** A process that refuses to die: destroy() does nothing, waitFor times out. */
-    private class StuckProcess : Process() {
-        override fun destroy() {}
-        override fun isAlive(): Boolean = true
-        override fun exitValue(): Int = throw IllegalThreadStateException()
-        override fun waitFor(): Int = throw IllegalThreadStateException()
-        override fun waitFor(timeout: Long, unit: TimeUnit): Boolean = false
-        override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
-        override fun getInputStream(): InputStream = ByteArrayInputStream(ByteArray(0))
-        override fun getErrorStream(): InputStream = ByteArrayInputStream(ByteArray(0))
-    }
 
     private val preferences = Proxy.newProxyInstance(
         SharedPreferences::class.java.classLoader,
@@ -364,6 +318,11 @@ class V3557WarpCancelTest {
             "a cancelled connect wait must name itself",
             1,
             count(manager, "connect cancelled while the listener was coming up"),
+        )
+        assertEquals(
+            "a cancelled queue walk must name itself, not a failed config",
+            1,
+            count(manager, "connect cancelled after"),
         )
         val activity = source("src/main/java/com/msnguard/vpn/MainActivity.kt")
         assertEquals(
