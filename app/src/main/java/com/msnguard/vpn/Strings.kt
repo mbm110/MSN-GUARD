@@ -1583,6 +1583,8 @@ object Strings {
             "متن بعد از لینک جزء لینک خوانده نشد",
             "链接后的文本未被读取为链接的一部分",
         ),
+        // 3.5.56: the title of the dialog that lists every refused link's reason.
+        "Import refused" to Triple("Import refused", "ورود رد شد", "导入被拒绝"),
     )
 
     /** Translate [key] into the active language, falling back to English. */

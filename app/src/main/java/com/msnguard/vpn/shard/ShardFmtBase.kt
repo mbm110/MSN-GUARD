@@ -2,6 +2,20 @@ package com.msnguard.vpn.shard
 
 import java.net.URI
 
+/**
+ * 3.5.56: a number box read from a link or a VMess JSON body. Text that is not
+ * a number is named on the profile ("key=text") instead of becoming null in
+ * silence, so the import, the save and the connect refuse it by name
+ * (ShardOutboundBuilder.sizeTextProblem).
+ */
+internal fun shardNumber(raw: String?, key: String, config: ShardProfile): Int? {
+    val v = raw?.trim().orEmpty()
+    if (v.isEmpty()) return null
+    val n = v.toIntOrNull()
+    if (n == null) config.badSizes = config.badSizes + "$key=$v"
+    return n
+}
+
 internal open class ShardFmtBase {
     /**
      * 3.5.46: every query key [getItemFormQuery] reads. A parser adds the keys
@@ -31,8 +45,8 @@ internal open class ShardFmtBase {
         config.host = qp["host"]
         config.path = qp["path"]
         config.seed = qp["seed"]
-        config.kcpMtu = qp["mtu"]?.toIntOrNull()
-        config.kcpTti = qp["tti"]?.toIntOrNull()
+        config.kcpMtu = shardNumber(qp["mtu"], "mtu", config)
+        config.kcpTti = shardNumber(qp["tti"], "tti", config)
         config.quicSecurity = qp["quicSecurity"]
         config.quicKey = qp["key"]
         config.packetEncoding = qp["packetEncoding"]
@@ -50,7 +64,7 @@ internal open class ShardFmtBase {
         config.finalMask = qp["fm"]
         config.dialMode = qp["dialMode"]
         config.targetStrategy = qp["targetStrategy"] ?: qp["ts"]
-        config.tcpUserTimeout = ShardTcpUserTimeout.parse(qp["tut"])
+        config.tcpUserTimeout = shardNumber(qp["tut"], "tut", config)?.takeIf { it > 0 }
         // 3.5.50 item 10: "none" is no security; an unknown word is kept as it
         // came so connect can refuse it by name instead of silently dropping it.
         val rawSecurity = qp["security"]?.trim()?.takeIf { it.isNotEmpty() }
@@ -94,11 +108,11 @@ internal open class ShardFmtBase {
         // the link, so they travel as their own query keys under the profile's
         // own field names (the same rule the xdrive fields above follow).
         config.muxEnabled = boolOf(qp["mux"])
-        config.muxMaxInnerConns = qp["muxMaxInnerConns"]?.toIntOrNull()
-        config.muxXudpMaxInnerConns = qp["muxXudpMaxInnerConns"]?.toIntOrNull()
+        config.muxMaxInnerConns = shardNumber(qp["muxMaxInnerConns"], "muxMaxInnerConns", config)
+        config.muxXudpMaxInnerConns = shardNumber(qp["muxXudpMaxInnerConns"], "muxXudpMaxInnerConns", config)
         config.muxXudpProxyUDP443 = qp["muxXudpProxyUDP443"]?.takeIf { it.isNotBlank() }
-        config.muxMaxReuseTimes = qp["muxMaxReuseTimes"]?.toIntOrNull()
-        config.muxXudpMaxReuseTimes = qp["muxXudpMaxReuseTimes"]?.toIntOrNull()
+        config.muxMaxReuseTimes = shardNumber(qp["muxMaxReuseTimes"], "muxMaxReuseTimes", config)
+        config.muxXudpMaxReuseTimes = shardNumber(qp["muxXudpMaxReuseTimes"], "muxXudpMaxReuseTimes", config)
     }
 
     companion object {

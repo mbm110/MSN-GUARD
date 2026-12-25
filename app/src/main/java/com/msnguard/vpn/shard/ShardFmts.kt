@@ -295,8 +295,8 @@ internal object VmessFmt {
             if (serviceName == null) serviceName = s("serviceName")
             if (authority == null) authority = s("authority")
             if (seed == null) seed = s("seed")
-            kcpMtu = s("mtu")?.toIntOrNull()
-            kcpTti = s("tti")?.toIntOrNull()
+            kcpMtu = shardNumber(s("mtu"), "mtu", this)
+            kcpTti = shardNumber(s("tti"), "tti", this)
             xhttpExtra = s("extra")
             xdriveService = s("xdriveService")
             xdriveSecrets = s("xdriveSecrets")
@@ -333,7 +333,7 @@ internal object VmessFmt {
             echOutbound = s("echOutbound")
             finalMask = s("fm")
             dialMode = s("dialMode")
-            tcpUserTimeout = ShardTcpUserTimeout.parse(j.optString("tut"))
+            tcpUserTimeout = shardNumber(j.optString("tut"), "tut", this)?.takeIf { it > 0 }
             publicKey = s("pbk")
             shortId = s("sid")
             spiderX = s("spx")
@@ -342,11 +342,11 @@ internal object VmessFmt {
             // (PattNG ProfileItem.kt:24-29); our store is the link, so the
             // same six fields travel under their own names.
             muxEnabled = ShardUtils.boolOf(j.optString("mux"))
-            muxMaxInnerConns = s("muxMaxInnerConns")?.toIntOrNull()
-            muxXudpMaxInnerConns = s("muxXudpMaxInnerConns")?.toIntOrNull()
+            muxMaxInnerConns = shardNumber(s("muxMaxInnerConns"), "muxMaxInnerConns", this)
+            muxXudpMaxInnerConns = shardNumber(s("muxXudpMaxInnerConns"), "muxXudpMaxInnerConns", this)
             muxXudpProxyUDP443 = s("muxXudpProxyUDP443")
-            muxMaxReuseTimes = s("muxMaxReuseTimes")?.toIntOrNull()
-            muxXudpMaxReuseTimes = s("muxXudpMaxReuseTimes")?.toIntOrNull()
+            muxMaxReuseTimes = shardNumber(s("muxMaxReuseTimes"), "muxMaxReuseTimes", this)
+            muxXudpMaxReuseTimes = shardNumber(s("muxXudpMaxReuseTimes"), "muxXudpMaxReuseTimes", this)
         }
     } catch (_: Exception) { null }
 

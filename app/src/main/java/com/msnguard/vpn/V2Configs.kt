@@ -101,10 +101,20 @@ object V2Configs {
         ShardType.MASQUE -> "masque"
     }
 
+    /** 3.5.56: the profile a link gave, and the reason when it gave none. */
+    data class Parsed(val profile: ShardProfile?, val why: String? = null)
+
     /** Parses one link with the reference's own parser for its scheme. */
-    fun parseLine(line: String): ShardProfile? {
+    fun parseLine(line: String): ShardProfile? = parseWithReason(line).profile
+
+    /**
+     * 3.5.56: one link read, with the reason when it could not be read. The
+     * reason names the field that is wrong and never carries the link, the id
+     * or the password.
+     */
+    fun parseWithReason(line: String): Parsed {
         val trimmed = line.trim()
-        val type = schemeOf(trimmed) ?: return null
+        val type = schemeOf(trimmed) ?: return Parsed(null, "the scheme is not recognised")
         val parsed = try {
             when (type) {
                 ShardType.VLESS -> VlessFmt.parse(trimmed)
@@ -119,8 +129,9 @@ object V2Configs {
         } catch (_: Exception) {
             null
         }
+        if (parsed == null) return Parsed(null, unreadableReason(type, trimmed))
         // 3.5.49 item 19: a link the core could not dial is not imported at all.
-        if (parsed == null || baseInputProblem(parsed) != null) return null
+        baseInputProblem(parsed)?.let { return Parsed(null, "${it.first}: ${it.second}") }
         // 3.5.49 item 21: duplicate keys and keys without a value are seen, not
         // silently folded by toMap().
         val issues = queryIssues(trimmed)
@@ -128,7 +139,40 @@ object V2Configs {
             parsed.parseNotes = (parsed.parseNotes?.split("\n")?.filter { it.isNotBlank() } ?: emptyList())
                 .plus(issues).joinToString("\n")
         }
-        return parsed
+        return Parsed(parsed, null)
+    }
+
+    /**
+     * 3.5.56: why a link its own parser refused could not be read — named by
+     * the field that is wrong, never by the link, the id or the password.
+     */
+    private fun unreadableReason(type: ShardType, line: String): String {
+        val name = typeName(type)
+        if (type == ShardType.VMESS) {
+            val body = line.substringAfter("://").substringBefore('#')
+            val json = try {
+                JSONObject(ShardUtils.decode(body))
+            } catch (_: Exception) {
+                null
+            } ?: return "vmess: the body is not base64 JSON"
+            if (json.optString("add").trim().isEmpty()) return "vmess: missing address (add)"
+            val port = json.optString("port").trim().toIntOrNull()
+            if (port == null || port !in 1..65535) return "vmess: missing or invalid port (port)"
+            if (json.optString("id").trim().isEmpty()) return "vmess: missing id"
+            return "vmess: the link could not be read"
+        }
+        val uri = try {
+            URI(ShardUtils.fixIllegalUrl(line))
+        } catch (_: Exception) {
+            null
+        } ?: return "$name: the link is not a valid URI"
+        if (ShardUtils.idnHost(uri).isEmpty()) return "$name: missing host"
+        if (uri.port !in 1..65535) return "$name: missing or invalid port"
+        if (uri.userInfo.isNullOrEmpty()) return when (type) {
+            ShardType.WIREGUARD, ShardType.MASQUE -> "$name: missing private key"
+            else -> "$name: missing id or password"
+        }
+        return "$name: the link could not be read"
     }
 
     /** 3.5.55: the note written when the user picks none. The reference's pick
@@ -225,10 +269,11 @@ object V2Configs {
      * the editor field to show the reason on and the reason itself.
      */
     fun inputProblem(p: ShardProfile): Pair<String, String>? {
-        // 3.5.51 item 4: the unknown network/header/flow/mode/method/size
-        // values the builder would refuse at connect are refused here with the
-        // same words, so the import loop can show them.
-        com.msnguard.vpn.shard.ShardOutboundBuilder.inputProblem(p)?.let { return it }
+        // 3.5.56: an unknown encryption/security/network/flow/headerType/mode/obfs
+        // value is the connect's to refuse (ShardOutboundBuilder.inputProblem via
+        // validate) — the link imports and stays editable exactly as written.
+        // Only a size box whose text is not a number blocks the import and the save.
+        com.msnguard.vpn.shard.ShardOutboundBuilder.sizeTextProblem(p)?.let { return it }
         if (p.configType == ShardType.SHADOWSOCKS) {
             val m = p.method?.trim().orEmpty()
             if (m.isNotEmpty() && m !in ssMethodOptions())
@@ -283,9 +328,9 @@ object V2Configs {
             if (bad != null) return "portHopping" to "Invalid port hop range: $bad"
         }
 
-        val sec = p.security
-        if (!sec.isNullOrBlank() && sec != "tls" && sec != "reality")
-            return "security" to "Invalid security: $sec"
+        // 3.5.56: an unknown security value is not refused here any more — the
+        // link imports and stays editable as written, and the connect refuses it
+        // by name (ShardOutboundBuilder.unknownValueProblem via validate).
         ShardDialMode.problem(p.dialMode)?.let { return "dialMode" to it }
         val ts = p.targetStrategy?.trim()
         if (!ts.isNullOrBlank() && ts !in targetStrategyOptions())
@@ -525,11 +570,13 @@ object V2Configs {
         var failed = 0
         val reasons = ArrayList<String>()
         for (line in linkLines) {
-            val profile = parseLine(line)
+            // 3.5.56: the reason a link could not be read is named by the field
+            // that is wrong — never by the link, the id or the password.
+            val parsed = parseWithReason(line)
+            val profile = parsed.profile
             if (profile == null) {
                 failed++
-                // 3.5.51 item 4: an unreadable link is refused with its reason.
-                val why = "unreadable link: " + line.take(64)
+                val why = parsed.why ?: "unreadable link"
                 reasons += why
                 ConnectionLog.record("V2 import refused: $why")
                 continue
@@ -1558,6 +1605,10 @@ object V2Configs {
             muxXudpProxyUDP443 = if (isVless || isVmess) picks["muxXudpProxyUDP443"]?.ifBlank { null } else draft.muxXudpProxyUDP443,
             muxMaxReuseTimes = if (isVless || isVmess) t("muxMaxReuseTimes").toIntOrNull() else draft.muxMaxReuseTimes,
             muxXudpMaxReuseTimes = if (isVless || isVmess) t("muxXudpMaxReuseTimes").toIntOrNull() else draft.muxXudpMaxReuseTimes,
+            // 3.5.56: a size box whose text is not a number is recorded by name
+            // instead of being emptied in silence by toIntOrNull(); inputProblem
+            // then refuses the save with that name.
+            badSizes = editorBadSizes(type, hasNetwork, texts),
         )
         // Hysteria2 keeps TLS (the reference's validateProtocolConfig sets it);
         // MASQUE is TLS with allowInsecure off and alpn h3 unless h2/h3 is set.
@@ -1570,6 +1621,31 @@ object V2Configs {
             )
             else -> built
         }
+    }
+
+    /**
+     * 3.5.56: the size boxes whose text is not a whole number. The editor reads
+     * them with toIntOrNull(), which would empty the box without a word; the
+     * fact is recorded here so inputProblem refuses the save by name.
+     */
+    private fun editorBadSizes(type: ShardType, hasNetwork: Boolean, texts: Map<String, String>): List<String> {
+        val out = ArrayList<String>()
+        fun check(key: String, label: String, shown: Boolean) {
+            if (!shown) return
+            val v = texts[key]?.trim().orEmpty()
+            if (v.isNotEmpty() && v.toIntOrNull() == null) out += "$label=$v"
+        }
+        check("kcpMtu", "mtu", hasNetwork)
+        check("kcpTti", "tti", hasNetwork)
+        check("tcpUserTimeout", "tut", true)
+        check("minPacketSize", "minPacketSize", type == ShardType.HYSTERIA2)
+        check("maxPacketSize", "maxPacketSize", type == ShardType.HYSTERIA2)
+        val mux = type == ShardType.VLESS || type == ShardType.VMESS
+        check("muxMaxInnerConns", "muxMaxInnerConns", mux)
+        check("muxXudpMaxInnerConns", "muxXudpMaxInnerConns", mux)
+        check("muxMaxReuseTimes", "muxMaxReuseTimes", mux)
+        check("muxXudpMaxReuseTimes", "muxXudpMaxReuseTimes", mux)
+        return out
     }
 
 

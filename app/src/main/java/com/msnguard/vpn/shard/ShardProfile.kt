@@ -85,6 +85,11 @@ data class ShardProfile(
     var ssPlugin: String? = null,
     var socksVersion: Int? = null,
     var parseNotes: String? = null,
+    // 3.5.56: a number box whose text is not a number, as "key=text". The
+    // profile cannot hold the text itself (the field is Int?), so the fact
+    // is kept here and sizeTextProblem() refuses it by name at import, save
+    // and connect — the value is never emptied in silence.
+    var badSizes: List<String> = emptyList(),
 ) {
     companion object {
         fun create(type: ShardType) = ShardProfile(configType = type)

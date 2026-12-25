@@ -7830,8 +7830,9 @@ class MainActivity : Activity() {
             rebuildMasterDnsCards()
             showHomeTab(dns = true)
         }
-        // 3.5.51 item 4: the reason a link was refused is shown, not only counted.
-        result.reasons.firstOrNull()?.let { toastShort(it) }
+        // 3.5.56: every refused link's reason is shown, not only the first —
+        // each names the field that is wrong and carries no link, id or password.
+        showV2ImportReasons(result.reasons)
         when {
             result.added > 0 && result.failed > 0 ->
                 toastShort(Strings.tf("%d configs added, %d links were invalid", result.added, result.failed))
@@ -7850,6 +7851,20 @@ class MainActivity : Activity() {
                 Strings.t("Unrecognised link") + " — " + V2Configs.recognisedSchemesText(),
             )
         }
+    }
+
+    /**
+     * 3.5.56: every refused link's reason, one per line. Each reason names the
+     * field that is wrong and carries no link, id or password; a toast cut the
+     * list to its first line.
+     */
+    private fun showV2ImportReasons(reasons: List<String>) {
+        if (reasons.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle(Strings.t("Import refused"))
+            .setMessage(reasons.joinToString("\n"))
+            .setPositiveButton(Strings.t("OK")) { dialog, _ -> dialog.dismiss() }
+            .show()
     }
 
     /** Reading a field key for the page caption: the parser's own spelling, with

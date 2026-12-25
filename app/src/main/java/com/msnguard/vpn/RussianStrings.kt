@@ -1403,6 +1403,8 @@ internal object RussianStrings {
         "XUDP max inner connections" to "Макс. внутренних XUDP-соединений",
         "XUDP max reuse times" to "Макс. число повторных использований XUDP",
         "Handling of UDP/443 in mux tunnel" to "Обработка UDP/443 в мультиплексном туннеле",
+        // 3.5.56: the title of the dialog that lists every refused link's reason.
+        "Import refused" to "Импорт отклонён",
     )
 
     fun t(english: String): String = table[english]?.ifBlank { english } ?: english

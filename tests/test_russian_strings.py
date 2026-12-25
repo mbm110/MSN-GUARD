@@ -37,8 +37,8 @@ class RussianStringsContract(unittest.TestCase):
         # 1216 since 3.5.28: the settings-link card, its refusals, the three saved
         # buttons and the nine field labels those rows read.
         # 1240 since 3.5.30: the shared clipboard-paste refusal.
-        # 1385 since 3.5.52: the seven mux labels (reference strings.xml:237-243).
-        self.assertEqual(len(keys), 1385)
+        # 1385 since 3.5.52: the seven mux labels (reference strings.xml:237-243); 1386 since 3.5.56: "Import refused".
+        self.assertEqual(len(keys), 1386)
 
     def test_placeholders_and_russian_copy(self):
         for key, value in RUSSIAN_ROWS:

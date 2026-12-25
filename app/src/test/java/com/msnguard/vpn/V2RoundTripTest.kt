@@ -836,8 +836,10 @@ class V2RoundTripTest {
         assertNull("a complete profile has no problem", V2Configs.inputProblem(base))
 
         val badSecurity = V2Configs.inputProblem(base.copy(security = "xtls"))
-        assertNotNull("an unknown security must be refused", badSecurity)
-        assertEquals("security", badSecurity!!.first)
+        assertNull("3.5.56: an unknown security must not block the import or the save", badSecurity)
+        val refusedSecurity = V2Configs.refusal(base.copy(security = "xtls"))
+        assertNotNull("an unknown security must be refused at the connect", refusedSecurity)
+        assertTrue("the refusal must name it: $refusedSecurity", refusedSecurity!!.contains("security=xtls"))
 
         val badDial = V2Configs.inputProblem(base.copy(dialMode = "ttl.700"))
         assertNotNull("a broken dialMode must be refused", badDial)

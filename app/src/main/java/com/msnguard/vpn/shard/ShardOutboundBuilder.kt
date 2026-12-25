@@ -48,11 +48,38 @@ internal object ShardOutboundBuilder {
     }
 
     /**
-     * 3.5.51 item 4: the same unknown-value checks as (field, reason) so the
-     * import loop refuses a link with the words the connect would have used,
-     * instead of storing it and failing later.
+     * 3.5.56 item «رد صریح و دلیل ورود»: the connect's own checks. Every
+     * unknown value and a socks4 link are refused here by name — the link
+     * itself stays importable and editable as written, and no value is
+     * rewritten into another one.
      */
     fun inputProblem(p: ShardProfile): Pair<String, String>? {
+        unknownValueProblem(p)?.let { return it }
+        return sizeTextProblem(p)
+    }
+
+    /**
+     * 3.5.56: a size box whose text is not a number. Refused wherever the
+     * profile is read — import, save and connect — so the text is never
+     * emptied in silence.
+     */
+    fun sizeTextProblem(p: ShardProfile): Pair<String, String>? {
+        p.badSizes.firstOrNull()?.let { bad ->
+            return bad.substringBefore("=") to "$bad: not a number"
+        }
+        for ((name, raw) in listOf("minPacketSize" to p.minPacketSize, "maxPacketSize" to p.maxPacketSize)) {
+            val v = raw?.trim().orEmpty()
+            if (v.isNotEmpty() && v.toIntOrNull() == null) return name to "$name=$v: not a number"
+        }
+        return null
+    }
+
+    /**
+     * 3.5.56: the values the editor can hold but the pinned core cannot read.
+     * They are refused at the connect alone; the import and the editor keep
+     * them exactly as written.
+     */
+    fun unknownValueProblem(p: ShardProfile): Pair<String, String>? {
         val sec = p.security?.trim().orEmpty()
         if (sec.isNotEmpty() && !sec.equals("tls", true) && !sec.equals("reality", true) && !sec.equals("none", true)) {
             return "security" to "security=$sec: unknown security"
@@ -73,19 +100,65 @@ internal object ShardOutboundBuilder {
         if (obfs.isNotEmpty() && !KNOWN_OBFS.contains(obfs.lowercase())) {
             return "obfs" to "obfs=$obfs: unknown obfuscation method"
         }
-        if (obfs.equals("gecko", true)) {
-            for ((name, raw) in listOf("minPacketSize" to p.minPacketSize, "maxPacketSize" to p.maxPacketSize)) {
-                val v = raw?.trim().orEmpty()
-                if (v.isNotEmpty() && v.toIntOrNull() == null) {
-                    return name to "$name=$v: not a number"
-                }
-            }
-        }
         val net = p.network?.trim()?.lowercase().orEmpty()
         if (net.isNotEmpty() && !KNOWN_NETWORKS.contains(net)) {
             return "network" to "network=$net: unknown network"
         }
+        // 3.5.56: VLESS encryption, by the pinned core's own rule.
+        if (p.configType == ShardType.VLESS) {
+            vlessEncryptionProblem(p.method)?.let { return "method" to it }
+        }
+        // 3.5.56: the core's socks outbound speaks SOCKS5 only (xray-core
+        // proxy/socks has no version field), so a socks4 link is refused at
+        // the connect instead of being dialled as socks5.
+        if (p.configType == ShardType.SOCKS && p.socksVersion == 4) {
+            return "socksVersion" to "socks4: the core's socks outbound speaks SOCKS5 only"
+        }
         return null
+    }
+
+    /**
+     * 3.5.56: the pinned core's VLESS encryption rule, word for word
+     * (xray-core infra/conf/vless.go parseVLESSEncryption, isOutbound=true):
+     * "none", or mlkem768x25519plus.<native|xorpub|random>.<1rtt|0rtt>.<segments>
+     * where the segments shorter than 20 characters before the first key are
+     * padding, and every segment from the first of 20+ characters on must be
+     * raw-base64url of 32 or 1184 bytes.
+     */
+    private fun vlessEncryptionProblem(raw: String?): String? {
+        val enc = raw?.trim().orEmpty()
+        if (enc.isEmpty() || enc == "none") return null
+        val s = enc.split(".")
+        if (s.size < 4 || s[0] != "mlkem768x25519plus")
+            return "encryption=$enc: unsupported encryption"
+        if (s[1] !in setOf("native", "xorpub", "random"))
+            return "encryption=$enc: unsupported encryption mode ${s[1]}"
+        if (s[2] !in setOf("1rtt", "0rtt"))
+            return "encryption=$enc: unsupported encryption rtt ${s[2]}"
+        var first = -1
+        for (i in 3 until s.size) if (s[i].length >= 20) { first = i; break }
+        if (first < 0) return "encryption=$enc: missing encryption key segment"
+        for (i in first until s.size) {
+            val seg = s[i]
+            val bytes = rawBase64UrlBytes(seg)
+                ?: return "encryption=$enc: invalid encryption key segment"
+            if (bytes != 32 && bytes != 1184) return "encryption=$enc: invalid encryption key segment"
+        }
+        return null
+    }
+
+    /** 3.5.56: the byte count Go's base64.RawURLEncoding.DecodeString gives, or null. */
+    private fun rawBase64UrlBytes(seg: String): Int? {
+        if (seg.isEmpty() || seg.length % 4 == 1) return null
+        val ok = seg.all { c ->
+            c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '-' || c == '_'
+        }
+        if (!ok) return null
+        return try {
+            java.util.Base64.getUrlDecoder().decode(seg).size
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private val KNOWN_HEADERS = setOf("none", "http", "srtp", "utp", "wechat-video", "dtls", "wireguard", "dns")
@@ -110,7 +183,7 @@ internal object ShardOutboundBuilder {
             out.add("plugin=$ssPlugin: only the reference's obfs=http Shadowsocks plugin is read; the plugin is not carried")
         }
         if (p.socksVersion == 4) {
-            out.add("socks4: the core's socks outbound speaks SOCKS5 only; the version stays in the link but is not honoured")
+            out.add("socks4: the core's socks outbound speaks SOCKS5 only — connect refused")
         }
         val alpnValue = p.alpn
         if (p.configType == ShardType.HYSTERIA2 && !alpnValue.isNullOrBlank() && alpnValue.trim() != "h3") {
