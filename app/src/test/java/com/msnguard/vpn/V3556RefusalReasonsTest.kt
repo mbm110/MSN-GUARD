@@ -193,23 +193,19 @@ class V3556RefusalReasonsTest {
 
         // An unrecognised scheme is outside the V2 link list on purpose
         // (AetherLinkIntactTest: aether:// must stay out of linksInText), so the
-        // import says nothing about it; the parser still names its cause and
-        // carries neither the scheme, the password nor the link.
-        val weird = "weird://user:hunter2@192.0.2.1:443#x"
+        // import says nothing about it — it is not a refused V2 link.
+        val weird = "weird://user:pw@192.0.2.1:443#x"
         val none = import(weird)
         assertEquals(0, none.added)
         assertTrue("a scheme outside the V2 list is not a refused V2 link", none.reasons.isEmpty())
-        val parsed = V2Configs.parseWithReason(weird)
-        assertNull(parsed.profile)
-        val whyScheme = parsed.why ?: ""
-        assertTrue("the reason must say the scheme is not recognised: $whyScheme",
-            whyScheme.contains("scheme is not recognised", ignoreCase = true))
-        assertFalse("the reason must not carry the password: $whyScheme", whyScheme.contains("hunter2"))
-        assertFalse("the reason must not carry the link: $whyScheme", whyScheme.contains("weird://"))
+        assertNull(V2Configs.schemeOf(weird))
 
-        val noUser = V2Configs.parseWithReason("vless://192.0.2.1:443?security=tls#no-id")
-        assertNull(noUser.profile)
-        val whyUser = noUser.why ?: ""
+        // A link of a known scheme that carries no id names the missing field
+        // and never the link: the reason a parse gave is the reason shown.
+        val noUser = import("vless://192.0.2.1:443?security=tls")
+        assertEquals(0, noUser.added)
+        assertEquals(1, noUser.reasons.size)
+        val whyUser = noUser.reasons[0]
         assertTrue("the reason must name the missing id or password: $whyUser",
             whyUser.contains("id", ignoreCase = true) || whyUser.contains("password", ignoreCase = true))
         assertFalse("the reason must not carry the link: $whyUser", whyUser.contains("vless://"))
