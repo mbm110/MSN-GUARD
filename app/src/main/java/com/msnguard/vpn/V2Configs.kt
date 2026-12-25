@@ -108,6 +108,17 @@ object V2Configs {
     fun parseLine(line: String): ShardProfile? = parseWithReason(line).profile
 
     /**
+     * 3.5.58 item 6: the draft the editor opens with. A new config starts from
+     * an empty VLESS. A saved card whose own link cannot be read gets no draft:
+     * null tells the caller to leave the card alone instead of opening an empty
+     * VLESS that the next Save would write over it. (The reference's editor reads
+     * a ProfileItem that always exists; our store is the link, so an unreadable
+     * one is a state the reference has no answer for.)
+     */
+    fun draftForEdit(link: String?, savedCard: Boolean): ShardProfile? =
+        if (!savedCard) ShardProfile.create(ShardType.VLESS) else parseLine(link.orEmpty())
+
+    /**
      * 3.5.56: one link read, with the reason when it could not be read. The
      * reason names the field that is wrong and never carries the link, the id
      * or the password.
@@ -446,12 +457,6 @@ object V2Configs {
         val notes = ArrayList<String>()
         val trimmed = link.trim()
         val type = schemeOf(trimmed) ?: return notes
-        if (type == ShardType.VMESS) {
-            unkeptKeys(trimmed).takeIf { it.isNotEmpty() }?.let {
-                notes += "key(s) no parser reads: " + it.joinToString()
-            }
-            return notes
-        }
         val parser = when (type) {
             ShardType.VLESS -> VlessFmt
             ShardType.TROJAN -> TrojanFmt
@@ -460,37 +465,49 @@ object V2Configs {
             ShardType.HYSTERIA2 -> Hysteria2Fmt
             ShardType.WIREGUARD -> WireguardFmt
             ShardType.MASQUE -> MasqueFmt
-            else -> return notes
+            else -> null
         }
-        val raw = try {
+        // 3.5.58 item 4: VMess is a JSON link and a link may carry no query at
+        // all; neither early return may swallow the notes that describe the
+        // parsed profile (the forced security, the leftovers, the fields outside
+        // the network). Only the query analysis is skipped for them.
+        if (parser == null && type != ShardType.VMESS) return notes
+        val raw = if (parser == null) "" else try {
             URI(ShardUtils.fixIllegalUrl(trimmed)).rawQuery.orEmpty()
         } catch (_: Exception) {
-            return notes
+            ""
         }
-        if (raw.isEmpty()) return notes
-        val pairs = raw.split("&").mapNotNull { part ->
+        val pairs: List<Pair<String, String>> = if (raw.isEmpty()) emptyList() else raw.split("&").mapNotNull { part ->
             val idx = part.indexOf('=')
             if (idx < 0) part to "" else part.substring(0, idx) to ShardUtils.decodeURIComponent(part.substring(idx + 1))
         }
-        val seen = HashSet<String>()
-        val repeated = LinkedHashSet<String>()
-        val empty = LinkedHashSet<String>()
-        for ((k, v) in pairs) {
-            if (k.isEmpty()) continue
-            if (!seen.add(k)) repeated += k
-            if (v.isBlank()) empty += k
+        if (parser == null) {
+            unkeptKeys(trimmed).takeIf { it.isNotEmpty() }?.let {
+                notes += "key(s) no parser reads: " + it.joinToString()
+            }
+        } else if (pairs.isNotEmpty()) {
+            val seen = HashSet<String>()
+            val repeated = LinkedHashSet<String>()
+            val empty = LinkedHashSet<String>()
+            for ((k, v) in pairs) {
+                if (k.isEmpty()) continue
+                if (!seen.add(k)) repeated += k
+                if (v.isBlank()) empty += k
+            }
+            if (repeated.isNotEmpty()) notes += "key(s) repeated; only the last value is kept: " + repeated.joinToString()
+            if (empty.isNotEmpty()) notes += "key(s) with an empty value: " + empty.joinToString()
+            val extra = pairs.map { it.first }.filter { it.isNotEmpty() && it !in parser.queryKeys }.distinct()
+            if (extra.isNotEmpty()) notes += "key(s) no parser reads: " + extra.joinToString()
         }
-        if (repeated.isNotEmpty()) notes += "key(s) repeated; only the last value is kept: " + repeated.joinToString()
-        if (empty.isNotEmpty()) notes += "key(s) with an empty value: " + empty.joinToString()
-        val extra = pairs.map { it.first }.filter { it.isNotEmpty() && it !in parser.queryKeys }.distinct()
-        if (extra.isNotEmpty()) notes += "key(s) no parser reads: " + extra.joinToString()
         // 3.5.51 items 8/10: the plugin, the security the parser forced, a
         // security leftover and a field outside the chosen network are named
         // here, at import time, in the log.
         if (!profile.ssPlugin.isNullOrBlank())
             notes += "Shadowsocks plugin kept: plugin=${profile.ssPlugin}"
         val given = pairs.map { it.first }.toSet()
-        if (profile.security == "tls" && "security" !in given)
+        // VMess carries its TLS flag in the JSON ("tls"), not under the query key
+        // "security": the query's forced-tls note says nothing about it.
+        if (type != ShardType.VMESS && profile.security == "tls" && "security" !in given)
             notes += "security forced to tls for ${typeName(type)} (the link carried none)"
         if (profile.security != "reality") {
             val under = profile.security.orEmpty().ifBlank { "none" }
@@ -849,7 +866,11 @@ object V2Configs {
             val wq = ArrayList<String>()
             fun wadd(k: String, v: String?) { if (!v.isNullOrBlank()) wq += k + "=" + ShardUtils.encodeURIComponent(v) }
             wadd("publickey", p.publicKey)
-            p.reserved?.let { wadd("reserved", it.replace(" ", "")) }
+            // 3.5.58 item 7: reserved is written whenever it is not null, empty
+            // included (PattNG WireguardFmt.toUri: if (config.reserved != null)),
+            // so a cleared box reopens cleared instead of 0,0,0.
+            if (p.reserved != null)
+                wq += "reserved=" + ShardUtils.encodeURIComponent(p.reserved.orEmpty().replace(" ", ""))
             wadd("address", p.localAddress?.replace(" ", ""))
             p.mtu?.let { wadd("mtu", it) }
             p.preSharedKey?.let { wadd("presharedkey", it.replace(" ", "")) }
@@ -988,6 +1009,10 @@ object V2Configs {
             add("headers", p.headers)
         }
         add("browserDialer", p.browserDialerMode)
+        // 3.5.58 item 1: the editor's memory for every network that is not the
+        // active one (PattNG keeps one shared host/path state; the link is our
+        // store, so the previous network's edit travels here).
+        add("netMemo", p.netMemo)
         add("xdriveService", p.xdriveService)
         add("xdriveSecrets", p.xdriveSecrets)
         add("xdriveExtra", p.xdriveExtra)
@@ -1069,6 +1094,9 @@ object V2Configs {
             put("xdriveSecrets", p.xdriveSecrets.orEmpty())
             put("xdriveExtra", p.xdriveExtra.orEmpty())
             put("browserDialer", p.browserDialerMode.orEmpty())
+            // 3.5.58 item 1: the editor's memory for the networks that are not
+            // the active one (see V2Configs.toLink's netMemo).
+            put("netMemo", p.netMemo.orEmpty())
             put("targetStrategy", p.targetStrategy.orEmpty())
             put("quicSecurity", p.quicSecurity.orEmpty())
             put("key", p.quicKey.orEmpty())
@@ -1251,12 +1279,21 @@ object V2Configs {
         host: String?,
         path: String?,
         headerType: String? = null,
+        memo: String? = null,
     ) {
         private val hosts = HashMap<String, String>()
         private val paths = HashMap<String, String>()
         private val headers = HashMap<String, String>()
 
         init {
+            // 3.5.58 item 1: the pairs of the networks that are NOT the active one,
+            // read back from the link's own netMemo key before the active
+            // network's own pair is written on top. The reference keeps one
+            // shared host/path state (BaseServerActivity.kt:225-300) because its
+            // editor reads a ProfileItem; our store is the link, so the memory of
+            // the other networks rides in the link instead of dying with the
+            // open editor and taking the previous network's edit along.
+            loadMemo(memo)
             val start = networkKey(initialNetwork)
             hosts[start] = host.orEmpty()
             paths[start] = path.orEmpty()
@@ -1264,6 +1301,35 @@ object V2Configs {
             // it (tcp: none/http, kcp: srtp/utp/wechat-video/dtls/wireguard/dns).
             // Stored under the same key as host/path, seeded from the draft.
             headers[start] = headerType.orEmpty()
+        }
+
+        private fun loadMemo(memo: String?) {
+            if (memo.isNullOrBlank()) return
+            try {
+                val obj = JSONObject(memo)
+                for (k in obj.keys()) {
+                    val arr = obj.optJSONArray(k) ?: continue
+                    hosts[k] = arr.optString(0, "")
+                    paths[k] = arr.optString(1, "")
+                }
+            } catch (_: Exception) {
+                // A netMemo that cannot be read is no memory: the boxes fall back
+                // to the profile's own values, never to a wrong pair.
+            }
+        }
+
+        /** The memory as the link's netMemo value: every network but [exclude]. */
+        fun memo(exclude: String?): String? {
+            val skip = networkKey(exclude)
+            val obj = JSONObject()
+            for (k in hosts.keys) {
+                if (k == skip) continue
+                val h = hosts[k].orEmpty()
+                val p = paths[k].orEmpty()
+                if (h.isEmpty() && p.isEmpty()) continue
+                obj.put(k, JSONArray().put(h).put(p))
+            }
+            return if (obj.length() == 0) null else obj.toString()
         }
 
         fun hostOf(network: String?): String = hosts[networkKey(network)].orEmpty()
@@ -1289,6 +1355,10 @@ object V2Configs {
         }
 
         companion object {
+            /** 3.5.58: the editor's memory seeded from the profile it opened on. */
+            fun of(draft: ShardProfile): NetworkFieldMemory =
+                NetworkFieldMemory(draft.network, draft.host, draft.path, draft.headerType, draft.netMemo)
+
             /** Only tcp and kcp show a header type box; the others never store one. */
             fun hasHeaderPick(network: String?): Boolean =
                 networkKey(network).let { it == "tcp" || it == "kcp" }
@@ -1342,7 +1412,13 @@ object V2Configs {
         seed("echOutbound", draft.echOutbound)
         seed("verifyPeerCertByName", draft.verifyPeerCertByName)
         seed("pinnedCA256", draft.pinnedCA256)
-        seed("publicKey", draft.publicKey)
+        // 3.5.58: WireGuard/MASQUE and Reality keep their public keys in separate
+        // boxes (PattNG ServerUiState.kt:63-70, 386-390). A Reality key is never
+        // seeded into the WireGuard/MASQUE box; a non-reality profile keeps its
+        // hidden key in that box as before (3.5.45 item 2).
+        val realityLeads = (if (isMasque) "tls" else draft.security.orEmpty()) == "reality"
+        seed("publicKey", if (realityLeads) null else draft.publicKey)
+        seed("publicKeyReality", if (realityLeads) draft.publicKey else null)
         seed("shortId", draft.shortId)
         seed("spiderX", draft.spiderX)
         seed("mldsa65Verify", draft.mldsa65Verify)
@@ -1391,8 +1467,11 @@ object V2Configs {
         // google-drive default is the reference's toProfileItem writing it for
         // an xdrive profile whose own value is blank, which fromEditor does.
         picks["xdriveService"] = draft.xdriveService.orEmpty()
-        picks["targetStrategy"] = draft.targetStrategy?.ifBlank { TARGET_STRATEGY_AS_IS }
-            ?: TARGET_STRATEGY_AS_IS
+        // 3.5.58 item 3: no invented value in the pick — the reference keeps its
+        // state blank and only the screen shows the default (PattNG
+        // ServerUiState.kt:338, 576; CoreOutboundBuilder.defaultTargetStrategy).
+        // The dropdown's helper says so in words, and fromEditor drops a blank.
+        picks["targetStrategy"] = draft.targetStrategy?.trim()?.takeIf { it.isNotEmpty() } ?: ""
         // 3.5.46: the reference's fromProfileItem seeds this `?: ""` and its
         // toProfileItem writes `nullIfBlank()`; the "Disable" the list offers
         // is a pick, not a value a save puts back on its own (the first-save
@@ -1428,6 +1507,7 @@ object V2Configs {
         texts: Map<String, String>,
         picks: Map<String, String>,
         switches: Map<String, Boolean>,
+        fields: NetworkFieldMemory? = null,
     ): ShardProfile {
         fun t(k: String): String = texts[k]?.trim().orEmpty()
         fun nb(k: String): String? = t(k).ifBlank { null }
@@ -1550,14 +1630,23 @@ object V2Configs {
             pinnedCA256 = if (hasNetwork || isMasque || isHy2) nb("pinnedCA256") else draft.pinnedCA256,
             publicKey = when {
                 isWg || isMasque -> nb("publicKey")
-                reality -> nb("publicKey")
+                // 3.5.58: Reality reads its own box, so the WireGuard/MASQUE box
+                // never carries a Reality key into the profile (PattNG
+                // ServerUiState.kt:386-390). The old single-box caller still
+                // lands on the same value; any other security keeps the hidden
+                // key verbatim (3.5.45 item 2, V350Item13Test:56).
+                reality -> nb("publicKeyReality") ?: nb("publicKey")
                 else -> draft.publicKey
             },
             shortId = if (reality) nb("shortId") else if (isWg) null else draft.shortId,
             spiderX = if (reality) nb("spiderX") else if (isWg) null else draft.spiderX,
             mldsa65Verify = if (reality) nb("mldsa65Verify") else if (isWg) null else draft.mldsa65Verify,
             preSharedKey = if (isWg) nb("preSharedKey") else draft.preSharedKey,
-            reserved = if (isWg) nb("reserved") else draft.reserved,
+            // 3.5.58: a cleared reserved box stores "" (not null) so the link can
+            // write reserved= empty and the reopen reads "" back instead of the
+            // 0,0,0 default (PattNG FmtBase keeps an empty query value: the
+            // reference's toUri writes reserved whenever it is not null).
+            reserved = if (isWg) t("reserved") else draft.reserved,
             localAddress = if (isWg || isMasque) nb("localAddress") else draft.localAddress,
             remoteDNS = if (isWg || isMasque) nb("remoteDNS") else draft.remoteDNS,
             // 3.5.46: cleared stays cleared — the reference's own
@@ -1616,14 +1705,33 @@ object V2Configs {
         )
         // Hysteria2 keeps TLS (the reference's validateProtocolConfig sets it);
         // MASQUE is TLS with allowInsecure off and alpn h3 unless h2/h3 is set.
+        // 3.5.58 item 5: every forced overwrite this save makes is named, and the
+        // memory of the other networks rides in the link (item 1).
+        val forced = ArrayList<String>()
+        if (isHy2 && built.security.isNullOrBlank())
+            forced += "hysteria2: security forced to tls (the profile carried none)"
+        if (isMasque) {
+            if (!draft.security.isNullOrBlank() && draft.security != "tls")
+                forced += "masque: security=${draft.security} forced to tls"
+            if (draft.insecure == true)
+                forced += "masque: insecure=1 forced off (MASQUE runs over TLS)"
+            if (draft.alpn?.trim().orEmpty().isEmpty())
+                forced += "masque: alpn forced to h3 (TLS with no alpn named)"
+        }
+        val memo = if (fields != null) fields.memo(network) else draft.netMemo
+        fun withForced(n: ShardProfile): ShardProfile =
+            if (forced.isEmpty()) n
+            else n.copy(parseNotes = listOfNotNull(n.parseNotes, forced.joinToString("\n")).joinToString("\n"))
         return when {
-            isHy2 && built.security.isNullOrBlank() -> built.copy(security = "tls")
-            isMasque -> built.copy(
+            isHy2 && built.security.isNullOrBlank() ->
+                withForced(built).copy(security = "tls", netMemo = memo)
+            isMasque -> withForced(built).copy(
                 security = "tls",
                 insecure = false,
                 alpn = built.alpn?.trim()?.takeIf { it.isNotEmpty() } ?: "h3",
+                netMemo = memo,
             )
-            else -> built
+            else -> withForced(built).copy(netMemo = memo)
         }
     }
 

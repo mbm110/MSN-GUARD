@@ -85,6 +85,11 @@ data class ShardProfile(
     var ssPlugin: String? = null,
     var socksVersion: Int? = null,
     var parseNotes: String? = null,
+    // 3.5.58: the editor's NetworkFieldMemory for the networks that are NOT the
+    // active one — host and path per network, a small JSON object. The link is
+    // the store, so the other networks' pairs travel with it instead of dying
+    // with the open editor and taking the previous network's edit along.
+    var netMemo: String? = null,
     // 3.5.56: a number box whose text is not a number, as "key=text". The
     // profile cannot hold the text itself (the field is Int?), so the fact
     // is kept here and sizeTextProblem() refuses it by name at import, save

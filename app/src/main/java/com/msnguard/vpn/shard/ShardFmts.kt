@@ -302,6 +302,8 @@ internal object VmessFmt {
             xdriveSecrets = s("xdriveSecrets")
             xdriveExtra = s("xdriveExtra")
             browserDialerMode = s("browserDialer")
+            // 3.5.58 item 1: the editor's memory for the other networks.
+            netMemo = s("netMemo")
             targetStrategy = s("targetStrategy")
             quicSecurity = s("quicSecurity")
             quicKey = s("key")
@@ -357,6 +359,8 @@ internal object VmessFmt {
         "echOutbound", "mode", "xhttpMode", "serviceName", "authority", "seed", "mtu", "tti",
         "extra", "xdriveService", "xdriveSecrets", "xdriveExtra", "browserDialer", "targetStrategy",
         "quicSecurity", "key", "packetEncoding", "pbk", "sid", "spx", "pqv",
+        // 3.5.58 item 1: the editor's memory for the other networks.
+        "netMemo",
         "mux", "muxMaxInnerConns", "muxXudpMaxInnerConns", "muxXudpProxyUDP443",
         "muxMaxReuseTimes", "muxXudpMaxReuseTimes",
     )

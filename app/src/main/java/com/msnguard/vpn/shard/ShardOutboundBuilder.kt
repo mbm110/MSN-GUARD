@@ -313,7 +313,66 @@ internal object ShardOutboundBuilder {
         // 3.5.55: hidden fields the outbound reads (or never reads) are named
         // here too, so they are not applied in silence at save or connect.
         out.addAll(hiddenFields(p))
+        // 3.5.58 item 5: what a save leaves behind is named too, not only what an
+        // import reads (3.5.51 item 10).
+        out.addAll(leftoverAndOutsideNotes(p))
         return out.distinct()
+    }
+
+    /**
+     * 3.5.58 item 5: the leftovers a profile keeps after a save are named with
+     * the fate the outbound gives them — a security leftover (the Reality-only
+     * keys under another security), the TLS-only keys under no security, and the
+     * fields that belong to a network the profile does not name. The import
+     * note (V2Configs.importNotes, 3.5.51 item 10) covers the same ground when a
+     * link is read; this is the save's side of it, so a value changed in the
+     * editor is not applied in silence.
+     */
+    fun leftoverAndOutsideNotes(p: ShardProfile): List<String> {
+        val out = ArrayList<String>()
+        val type = p.configType
+        if (type == ShardType.WIREGUARD || type == ShardType.MASQUE) return out
+        val security = p.security.orEmpty().trim().lowercase()
+        if (security != "reality") {
+            val under = security.ifBlank { "none" }
+            val leftovers = listOf(
+                "pbk" to p.publicKey, "sid" to p.shortId,
+                "spx" to p.spiderX, "pqv" to p.mldsa65Verify,
+            ).filter { (_, v) -> !v.isNullOrBlank() }.map { it.first }
+            if (leftovers.isNotEmpty())
+                out += "security leftover(s) kept but not sent under $under: " + leftovers.joinToString()
+            if (security.isBlank() || security == "none") {
+                val tlsOnly = ArrayList<String>()
+                p.sni?.takeIf { it.isNotBlank() }?.let { tlsOnly += "sni" }
+                p.alpn?.takeIf { it.isNotBlank() }?.let { tlsOnly += "alpn" }
+                p.fingerPrint?.takeIf { it.isNotBlank() }?.let { tlsOnly += "fp" }
+                p.cipherSuites?.takeIf { it.isNotBlank() }?.let { tlsOnly += "cs" }
+                p.curvePreferences?.takeIf { it.isNotBlank() }?.let { tlsOnly += "cp" }
+                p.verifyPeerCertByName?.takeIf { it.isNotBlank() }?.let { tlsOnly += "vcn" }
+                p.pinnedCA256?.takeIf { it.isNotBlank() }?.let { tlsOnly += "pcs" }
+                p.echConfigList?.takeIf { it.isNotBlank() }?.let { tlsOnly += "ech" }
+                if (p.insecure == true) tlsOnly += "insecure"
+                if (tlsOnly.isNotEmpty())
+                    out += "field(s) outside security none (kept, the builder sends none of them until tls is chosen): " +
+                        tlsOnly.joinToString()
+            }
+        }
+        val net = ShardNetwork.fromString(p.network)
+        val misplaced = ArrayList<String>()
+        if (net != ShardNetwork.GRPC) {
+            if (!p.serviceName.isNullOrBlank()) misplaced += "serviceName"
+            if (!p.authority.isNullOrBlank()) misplaced += "authority"
+            if (!p.mode.isNullOrBlank()) misplaced += "mode"
+        }
+        if (net != ShardNetwork.KCP && !p.seed.isNullOrBlank()) misplaced += "seed"
+        if (net != ShardNetwork.XHTTP) {
+            if (!p.xhttpMode.isNullOrBlank()) misplaced += "xhttpMode"
+            if (!p.xhttpExtra.isNullOrBlank()) misplaced += "xhttpExtra"
+        }
+        if (misplaced.isNotEmpty())
+            out += "field(s) outside network $net (kept, the builder ignores them until it is chosen): " +
+                misplaced.joinToString()
+        return out
     }
 
     /**

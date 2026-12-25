@@ -7060,12 +7060,16 @@ class MainActivity : Activity() {
     private fun editV2Config(entry: V2ConfigEntry?) {
         val current = entry?.let { e -> V2Configs.all(this).firstOrNull { it.id == e.id } } ?: entry
         val originalLink = current?.link ?: ""
-        val original = v2ProfileFromLink(originalLink)
+        // 3.5.58 item 6: a saved card whose link cannot be read is refused here,
+        // not turned into an empty VLESS whose Save would overwrite the card.
+        val draft = V2Configs.draftForEdit(originalLink, savedCard = current != null)
+        if (draft == null) {
+            ConnectionLog.record("V2 card not opened: its saved link cannot be read")
+            toastShort(Strings.t("This settings link could not be read"))
+            return
+        }
         v2ConfigPage?.let(pageHost::removeView)
 
-        val draft = original?.copy() ?: com.msnguard.vpn.shard.ShardProfile.create(
-            com.msnguard.vpn.shard.ShardType.VLESS,
-        )
         val type = draft.configType
         val isVless = type == com.msnguard.vpn.shard.ShardType.VLESS
         val isVmess = type == com.msnguard.vpn.shard.ShardType.VMESS
@@ -7109,7 +7113,11 @@ class MainActivity : Activity() {
         val switches = state.switches
         // 3.5.46: host and path stay per network while the editor is open —
         // ws -> grpc -> ws shows each network's own pair (NetworkFieldMemory).
-        val netFields = V2Configs.NetworkFieldMemory(picks["network"], texts["host"], texts["path"], picks["headerType"])
+        // 3.5.58 item 1: the memory carries the other networks' pairs from the link
+        // and hands them back on Save, so the previous network's edit survives.
+        val netFields = V2Configs.NetworkFieldMemory(
+            picks["network"], texts["host"], texts["path"], picks["headerType"], draft.netMemo,
+        )
         var shownNetwork = V2Configs.NetworkFieldMemory.networkKey(picks["network"])
 
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -7175,6 +7183,7 @@ class MainActivity : Activity() {
             key: String, labelText: String, options: List<String>, host: LinearLayout,
             alsoText: Boolean = false, rebuilds: Boolean = false,
             onPicked: ((String) -> Unit)? = null,
+            helper: String? = null,
         ) {
             // 3.5.50 item 13: every dropdown can go back to blank — the lists
             // that start with "" keep it, the rest get one blank row in front.
@@ -7183,6 +7192,9 @@ class MainActivity : Activity() {
                 setEndIconMode(com.google.android.material.textfield.TextInputLayout.END_ICON_DROPDOWN_MENU)
                 setEndIconTintList(android.content.res.ColorStateList.valueOf(dnsPageMuted))
             }
+            // 3.5.58 item 3: what an empty pick means is said in the row's own
+            // helper line (the reference shows the default, the state stays empty).
+            if (helper != null) b.helperText = helper
             boxes[key] = b
             val field = android.widget.AutoCompleteTextView(this).apply {
                 setAdapter(FullListAdapter(this@MainActivity, choices))
@@ -7326,7 +7338,7 @@ class MainActivity : Activity() {
                 // useQuic). This build has no QUIC client, so it says so in the
                 // screen and the log instead of running a TCP handshake that
                 // cannot answer.
-                val built = V2Configs.fromEditor(draft, type, texts, picks, switches)
+                val built = V2Configs.fromEditor(draft, type, texts, picks, switches, netFields)
                 if (com.msnguard.vpn.shard.V2CertFingerprint.usesQuic(built.configType, built.alpn)) {
                     val msg = Strings.t("This build cannot fetch a QUIC certificate fingerprint")
                     toastShort(msg)
@@ -7504,7 +7516,7 @@ class MainActivity : Activity() {
                 // and targetStrategy before its protocol fields.
                 preset("dialMode", Strings.t("dialMode"), "dialMode",
                     V2Configs.dialModePresetNames, V2Configs.dialModePresetValues, "EXACT", form)
-                pick("targetStrategy", Strings.t("targetStrategy"), V2Configs.targetStrategyOptions(), form)
+                pick("targetStrategy", Strings.t("targetStrategy"), V2Configs.targetStrategyOptions(), form, helper = Strings.t("Empty = AsIs (the default)"))
                 text("password", Strings.t("SecretKey"), form)
                 text("publicKey", Strings.t("PublicKey"), form)
                 text("preSharedKey", Strings.t("PreSharedKey (optional)"), form)
@@ -7638,7 +7650,7 @@ class MainActivity : Activity() {
 
             // ---- CommonTargetStrategyField, after the network block as in the reference.
             // WireGuard's screen carries it before its protocol fields, above.
-            if (!isWg) pick("targetStrategy", Strings.t("targetStrategy"), V2Configs.targetStrategyOptions(), form)
+            if (!isWg) pick("targetStrategy", Strings.t("targetStrategy"), V2Configs.targetStrategyOptions(), form, helper = Strings.t("Empty = AsIs (the default)"))
 
             // ---- CommonStreamSecurityFields.
             if (hasNetwork || isMasque) {
@@ -7671,7 +7683,9 @@ class MainActivity : Activity() {
                         text("pinnedCA256", Strings.t("Certificate fingerprint (SHA-256)"), form)
                         fetchButton(form)
                     } else if (security == "reality") {
-                        text("publicKey", Strings.t("PublicKey"), form)
+                        // 3.5.58 item 2: reality's own box (PattNG ServerUiState.kt:386-390);
+                        // the WireGuard/MASQUE box above never feeds it.
+                        text("publicKeyReality", Strings.t("PublicKey"), form)
                         text("shortId", Strings.t("ShortId"), form)
                         text("spiderX", Strings.t("SpiderX"), form)
                         text("mldsa65Verify", Strings.t("mldsa65Verify"), form)
@@ -7711,7 +7725,7 @@ class MainActivity : Activity() {
                 fail("serverPort", Strings.t("Enter a valid port"))
                 return@createSettingsButton
             }
-            val out = V2Configs.fromEditor(draft, type, texts, picks, switches)
+            val out = V2Configs.fromEditor(draft, type, texts, picks, switches, netFields)
             // 3.5.44: the core's own dialMode grammar (ShardDialMode), so a
             // broken text is refused here with the core's reason instead of
             // failing the connect.

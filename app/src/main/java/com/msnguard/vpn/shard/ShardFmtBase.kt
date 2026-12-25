@@ -100,6 +100,9 @@ internal open class ShardFmtBase {
         // its profile store; our store is the link, so they travel as their own
         // query keys — the same names the profile uses).
         config.browserDialerMode = qp["browserDialer"]?.takeIf { it.isNotBlank() }
+        // 3.5.58 item 1: the editor's memory for the networks that are not the
+        // active one (V2Configs.toLink writes netMemo).
+        config.netMemo = qp["netMemo"]?.takeIf { it.isNotBlank() }
         config.xdriveService = qp["xdriveService"]?.takeIf { it.isNotBlank() }
         config.xdriveSecrets = qp["xdriveSecrets"]?.takeIf { it.isNotBlank() }
         config.xdriveExtra = qp["xdriveExtra"]?.takeIf { it.isNotBlank() }
@@ -122,6 +125,8 @@ internal open class ShardFmtBase {
             "fm", "dialMode", "tut", "targetStrategy", "ts", "security", "sni", "fp", "alpn", "cs",
             "cp", "esr", "ech", "echOutbound", "vcn", "pcs", "pbk", "sid", "spx", "pqv", "flow",
             "browserDialer", "xdriveService", "xdriveSecrets", "xdriveExtra",
+            // 3.5.58 item 1: the editor's memory for the other networks.
+            "netMemo",
             "mux", "muxMaxInnerConns", "muxXudpMaxInnerConns", "muxXudpProxyUDP443",
             "muxMaxReuseTimes", "muxXudpMaxReuseTimes",
             "insecure", "allowInsecure", "allow_insecure",
