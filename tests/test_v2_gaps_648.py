@@ -212,7 +212,13 @@ class HostPathPerNetwork(unittest.TestCase):
         self.assertIn("class NetworkFieldMemory(", V2)
         self.assertIn("headerType: String? = null,", V2)
         self.assertIn("fun switch(from: String?, to: String?, host: String, path: String): Pair<String, String>", V2)
-        self.assertIn('val netFields = V2Configs.NetworkFieldMemory(picks["network"], texts["host"], texts["path"], picks["headerType"])', MAIN)
+        # 3.5.58 item 1: the memory also carries the link's netMemo for the other networks.
+        self.assertIn(
+            'val netFields = V2Configs.NetworkFieldMemory(\n'
+            '            picks["network"], texts["host"], texts["path"], picks["headerType"], draft.netMemo,\n'
+            '        )',
+            MAIN,
+        )
         self.assertIn("netFields.switch(", MAIN)
         self.assertIn("shownNetwork = V2Configs.NetworkFieldMemory.networkKey(picked)", MAIN)
 
@@ -272,8 +278,9 @@ class ClearedBoxStaysCleared(unittest.TestCase):
 
     def test_the_references_own_defaults_are_kept(self):
         # because the reference forces these itself
-        self.assertIn('isHy2 && built.security.isNullOrBlank() -> built.copy(security = "tls")', V2)
-        self.assertIn('isMasque -> built.copy(', V2)
+        self.assertIn('isHy2 && built.security.isNullOrBlank() ->', V2)
+        self.assertIn('withForced(built).copy(security = "tls", netMemo = memo)', V2)
+        self.assertIn('isMasque -> withForced(built).copy(', V2)
         self.assertIn('security = "tls",', V2)
         self.assertIn('picks["xdriveService"]?.ifBlank { null } ?: draft.xdriveService?.ifBlank { null } ?: "google-drive"', V2)
         self.assertIn('mtu = qp["mtu"]?.takeIf { it.isNotBlank() } ?: "1420"', FMTS)

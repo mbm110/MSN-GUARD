@@ -438,7 +438,7 @@ class Editor(unittest.TestCase):
 
     def test_save_writes_what_fromEditor_builds(self):
         for pin in (
-            "val out = V2Configs.fromEditor(draft, type, texts, picks, switches)",
+            "val out = V2Configs.fromEditor(draft, type, texts, picks, switches, netFields)",
             "val link = V2Configs.toLink(out)",
             "if (v2ProfileFromLink(link) == null) {",
             "V2Configs.update(this, current.id, link, out.remarks)",

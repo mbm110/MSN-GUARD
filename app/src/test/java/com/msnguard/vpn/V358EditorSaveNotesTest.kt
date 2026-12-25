@@ -131,24 +131,31 @@ class V358EditorSaveNotesTest {
             "?publickey=${enc("WGKEY")}&address=172.16.0.2%2F32&mtu=1420#wg"
 
         // a WireGuard link that also carries a reality key keeps WireGuard's own
-        val wgCarryingPbk = wg + "&pbk=${enc("REALITYKEY")}"
-        val wgProfile = profileOf(wgCarryingPbk)
+        val wgProfile = profileOf(wg + "&pbk=${enc("REALITYKEY")}")
         assertEquals("the WireGuard key is the link's publickey", "WGKEY", wgProfile.publicKey)
-        val wgSaved = save(wgProfile, V2Configs.editorState(wgProfile))
+        val wgState = V2Configs.editorState(wgProfile)
+        assertEquals("the WireGuard box holds WireGuard's own key", "WGKEY", wgState.texts["publicKey"])
+        assertEquals("the reality box stays empty on a WireGuard profile", "", wgState.texts["publicKeyReality"])
+        val wgSaved = save(wgProfile, wgState)
         assertEquals("the WireGuard key stays its own after save", "WGKEY", wgSaved.publicKey)
         val wgLink = V2Configs.toLink(wgSaved)
         assertTrue("the saved link names the WireGuard key: $wgLink", wgLink.contains("publickey=WGKEY"))
         assertFalse("the saved link never writes reality's pbk for WireGuard: $wgLink", wgLink.contains("pbk="))
 
-        // a reality profile switched to tls does not carry the key into tls
+        // a reality profile keeps its key in its own box; the WireGuard box is untouched
         val rp = profileOf(reality)
         assertEquals("the reality key was read", "REALITYKEY", rp.publicKey)
         val state = V2Configs.editorState(rp)
+        assertEquals("the WireGuard/MASQUE box is empty for a reality profile", "", state.texts["publicKey"])
+        assertEquals("the reality box holds the key", "REALITYKEY", state.texts["publicKeyReality"])
+        val saved = save(rp, state)
+        assertEquals("an untouched reality save keeps the key", "REALITYKEY", saved.publicKey)
+        assertTrue("the reality link keeps pbk", V2Configs.toLink(saved).contains("pbk=REALITYKEY"))
+
+        // turning reality off keeps the hidden key (3.5.45 item 2; V350Item13Test:56)
         state.picks["security"] = "tls"
-        val rpTls = save(rp, state)
-        assertNull("tls never carries a reality public key (PattNG ServerUiState.kt:389)", rpTls.publicKey)
-        val rpLink = V2Configs.toLink(rpTls)
-        assertFalse("the tls link carries no pbk: $rpLink", rpLink.contains("pbk="))
+        val off = save(rp, state)
+        assertEquals("the hidden reality key stays on a tls profile", "REALITYKEY", off.publicKey)
     }
 
     @Test fun aRealityProfileStillSavesItsPublicKey() {
