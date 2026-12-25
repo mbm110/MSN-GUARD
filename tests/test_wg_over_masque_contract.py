@@ -27,6 +27,16 @@ ENGINE = (ROOT / "core/aether/src/lib.rs").read_text()
 
 
 class WgOverMasqueContract(unittest.TestCase):
+    def test_a_wg_over_masque_link_arms_the_carrier_through_the_one_writer(self):
+        # 3.5.54: applying a settings link that asks for WireGuard-in-MASQUE must
+        # arm WG_OVER_MASQUE_PREF through the single writer, so the outer/inner
+        # path runs. WgOverMasqueArmTest.kt is the JVM behaviour half; removing
+        # this call site turns THIS test red.
+        settings = (APP / "AetherLinkSettings.kt").read_text()
+        self.assertIn("plan.wgOverMasque?.let { CoreConfig.setWgOverMasque(context, it) }", settings)
+        self.assertIn("wgOverMasque = true", settings)
+        self.assertIn("wgOverMasque = false", settings)
+
     def test_pref_defaults_off(self):
         # Plain wireguard is the shipped state; the carrier is opt-in and
         # remembered across connects.
