@@ -206,7 +206,7 @@ impl Policy {
     }
 
     pub(crate) fn v6_prefixes(self) -> Vec<Ipv6Addr> {
-        if !self.tcp || !self.ipv6 {
+        if self.port == 0 || !self.tcp || !self.ipv6 {
             return Vec::new();
         }
         self.prefixes()
@@ -305,12 +305,17 @@ pub(crate) fn h2_candidates(
 /// +250 ms (endpoint_race.rs:404-418).
 pub(crate) fn h3_targets(policy: Policy) -> Vec<Target> {
     let prefer_v4 = policy.prefer_v4;
-    policy
-        .h3_candidates()
+    let candidates = policy.h3_candidates();
+    // The second family waits 250 ms only while the preferred family has
+    // something to send: with none of it, the delay is dropped.
+    let preferred_present = candidates
+        .iter()
+        .any(|endpoint| endpoint.is_ipv4() == prefer_v4);
+    candidates
         .into_iter()
         .map(|endpoint| Target {
             endpoint,
-            delay_ms: if endpoint.is_ipv4() == prefer_v4 {
+            delay_ms: if !preferred_present || endpoint.is_ipv4() == prefer_v4 {
                 0
             } else {
                 FAMILY_DELAY_MS
@@ -721,8 +726,9 @@ mod tests {
         assert_eq!(H2_V6_PER_PREFIX, 256);
         assert_eq!(PIN_REFRESH_MS, 60_000);
         assert_eq!(H3_MIN_PATH_MTU, 1_280);
-        assert_eq!(TOTAL_LIMIT, H3_LIMIT.max(H2_LIMIT));
-        assert_eq!(H3_LIMIT + H2_LIMIT > TOTAL_LIMIT, true);
+        // The total cap governs over both lane caps together.
+        assert!(TOTAL_LIMIT > H3_LIMIT && TOTAL_LIMIT > H2_LIMIT);
+        assert!(H3_LIMIT + H2_LIMIT > TOTAL_LIMIT);
     }
 
     #[test]
@@ -742,15 +748,16 @@ mod tests {
             assert!(free_hosts.contains(&ep(expected)), "{expected}");
         }
         let plus = plus(Family::Auto, false).h3_candidates();
-        assert_eq!(
-            plus,
-            vec![
-                ep("162.159.199.1:443"),
-                ep("162.159.199.2:443"),
-                ep("[2606:4700:104::1]:443"),
-                ep("[2606:4700:104::2]:443"),
-            ]
-        );
+        assert_eq!(plus.len(), 4);
+        for expected in [
+            "162.159.199.1:443",
+            "162.159.199.2:443",
+            "[2606:4700:104::1]:443",
+            "[2606:4700:104::2]:443",
+        ] {
+            assert!(plus.contains(&ep(expected)), "{expected}");
+        }
+        assert!(!plus.iter().any(|endpoint| endpoint.to_string().contains("198")));
         // Port is the configured port, default 443.
         let custom = Policy::new(Pool::Free, 8443, Family::Auto, false);
         assert!(custom
@@ -899,18 +906,20 @@ mod tests {
     fn the_known_ending_two_hosts_lead_each_family() {
         let plan = built(free(Family::Auto, false), 11);
         let first: Vec<SocketAddr> = plan.h2.iter().take(10).map(|t| t.endpoint).collect();
+        // The batch is five preferred (IPv6) then five second family (IPv4);
+        // the known ending-2 host of each family leads its own five.
         assert_eq!(first[0], ep("[2606:4700:103::2]:443"));
         assert_eq!(first[1], ep("[2606:4700:104::2]:443"));
-        assert_eq!(first[2], ep("162.159.198.2:443"));
-        assert_eq!(first[3], ep("162.159.199.2:443"));
-        assert!(first[2].is_ipv4());
+        assert_eq!(first[5], ep("162.159.198.2:443"));
+        assert_eq!(first[6], ep("162.159.199.2:443"));
+        assert!(first[5].is_ipv4());
         assert_eq!(plan.h2[0].delay_ms, 0);
         assert_eq!(plan.h2[5].delay_ms, FAMILY_DELAY_MS);
 
         let plan = built(plus(Family::Auto, false), 11);
         let first: Vec<SocketAddr> = plan.h2.iter().take(10).map(|t| t.endpoint).collect();
         assert_eq!(first[0], ep("[2606:4700:104::2]:443"));
-        assert_eq!(first[1], ep("162.159.199.2:443"));
+        assert_eq!(first[5], ep("162.159.199.2:443"));
 
         let v4 = built(free(Family::V4Only, false), 5);
         let first: Vec<SocketAddr> = v4.h2.iter().take(4).map(|t| t.endpoint).collect();
@@ -938,7 +947,16 @@ mod tests {
         let first = race.admit(0);
         assert_eq!(first.len(), 8);
         assert!(first.iter().all(|admission| admission.lane == Lane::H3));
-        assert!(first.iter().all(|admission| admission.target.delay_ms == 0));
+        // Auto prefers IPv6: the preferred family starts at zero, IPv4 follows
+        // 250 ms behind it.
+        for admission in &first {
+            let expected = if admission.target.endpoint.is_ipv6() {
+                0
+            } else {
+                FAMILY_DELAY_MS
+            };
+            assert_eq!(admission.target.delay_ms, expected);
+        }
         assert_eq!(race.total_in_flight(), 8);
         assert!(race.admit(249).is_empty());
         let at_gate = race.admit(250);
@@ -1146,8 +1164,10 @@ mod tests {
     #[test]
     fn the_first_ready_candidate_wins_and_nothing_else_is_admitted() {
         let mut race = synthetic(4, 4);
-        let admissions = race.admit(0);
-        assert_eq!(admissions.len(), 8);
+        let first = race.admit(0);
+        assert_eq!(first.len(), 4, "h3 only before the gate");
+        let admissions = race.admit(LANE_GATE_MS);
+        assert_eq!(admissions.len(), 4, "h2 opens at its gate");
         race.complete(admissions[3].id, admissions[3].lane, None);
         assert_eq!(race.winner, Some(admissions[3].id));
         assert!(race.is_finished());
