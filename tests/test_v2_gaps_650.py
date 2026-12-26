@@ -36,8 +36,8 @@ JVM = read("app", "src", "test", "java", "com", "msnguard", "vpn", "V2LinkEncodi
 
 class Version(unittest.TestCase):
     def test_version_is_650_and_3_5_48(self):
-        self.assertIn("versionCode = 653", GRADLE)
-        self.assertIn('versionName = "3.5.51"', GRADLE)
+        self.assertIn("versionCode = 654", GRADLE)
+        self.assertIn('versionName = "3.5.52"', GRADLE)
 
     def test_no_stale_649_pin_survives_elsewhere(self):
         for f in os.listdir(os.path.join(ROOT, "tests")):
