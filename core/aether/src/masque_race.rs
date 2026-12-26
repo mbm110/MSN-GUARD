@@ -429,6 +429,12 @@ impl Lane {
     }
 }
 
+impl std::fmt::Display for Lane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
 /// Why one candidate did not come back ready. Pin rejection is evidence about a
 /// candidate, not permission to change trust (endpoint_race.rs:41-46).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -721,8 +727,8 @@ mod tests {
 
     #[test]
     fn h3_candidates_are_the_fixed_anycast_hosts() {
-        let free = free(Family::Auto, false).h3_candidates();
-        assert_eq!(free.len(), 8);
+        let free_hosts = free(Family::Auto, false).h3_candidates();
+        assert_eq!(free_hosts.len(), 8);
         for expected in [
             "162.159.198.1:443",
             "162.159.198.2:443",
@@ -733,7 +739,7 @@ mod tests {
             "[2606:4700:104::1]:443",
             "[2606:4700:104::2]:443",
         ] {
-            assert!(free.contains(&ep(expected)), "{expected}");
+            assert!(free_hosts.contains(&ep(expected)), "{expected}");
         }
         let plus = plus(Family::Auto, false).h3_candidates();
         assert_eq!(
@@ -754,6 +760,7 @@ mod tests {
         assert_eq!(custom.h3_candidates()[0], ep("162.159.198.1:8443"));
         // An H2-only pick has no H3 lane at all.
         assert!(free(Family::Auto, true).h3_candidates().is_empty());
+        assert!(free_hosts.len() == 8);
     }
 
     #[test]
