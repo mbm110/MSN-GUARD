@@ -32,6 +32,7 @@ CORE_CHECK = read("app", "src", "main", "java", "com", "msnguard", "vpn", "Shard
 CONFIGS = read("app", "src", "main", "java", "com", "msnguard", "vpn", "ShardConfigs.kt")
 TESTER = read("app", "src", "main", "java", "com", "msnguard", "vpn", "ShardRealDelayTester.kt")
 JVM = read("app", "src", "test", "java", "com", "msnguard", "vpn", "ShardCoreCheckTest.kt")
+MANAGER = read("app", "src", "main", "java", "com", "msnguard", "vpn", "ShardManager.kt")
 
 
 class Version(unittest.TestCase):
@@ -67,7 +68,11 @@ class FourStateVerdict(unittest.TestCase):
         # tunnel config; the single path runs the core over the tunnel's whole config.
         self.assertIn("ShardManager.checkAndBuild(", TESTER)
         self.assertIn("context, node, \"127.0.0.1\", port, \"warning\", cancel = { cancelFlag() },", TESTER)
-        self.assertIn("ShardManager.checkAndBuild(", CONFIGS)
+        # 3.5.60 item 3: the helper-only shell (echHelperProblem) is gone — the
+        # one build lives in ShardManager, and ShardConfigs no longer holds a
+        # second check entry point
+        self.assertIn("fun checkAndBuild(", MANAGER)
+        self.assertNotIn("fun echHelperProblem(", CONFIGS)
         self.assertIn('is Verdict.Unchecked -> "not checked: " + v.reason', CORE_CHECK)
         self.assertIn('if (tunnelCheck != null || why.startsWith("echOutbound")) why else "echOutbound: $why"', CONFIGS)
         # the JVM path that injects no checker keeps its default
@@ -109,7 +114,7 @@ class CacheHoldsDefiniteVerdictsOnly(unittest.TestCase):
         cache = CORE_CHECK[CORE_CHECK.index("internal fun checkCached("):]
         cache = cache[:cache.index("internal fun clearCache()")]
         first = cache.index("cache[key]?.let")
-        probe = cache.index("val v = probe(key)")
+        probe = cache.index("val v = probe()")
         self.assertLess(first, probe)
 
 
@@ -190,8 +195,10 @@ class RealJvmTests(unittest.TestCase):
 
     def test_the_bad_helper_leaves_only_its_node(self):
         self.assertIn("intArrayOf(-1, 20001, 20002)", JVM)
-        # fix item 4: the single path names the field once, for an unfinished check too
-        self.assertIn('"echOutbound: $it"', CONFIGS)
+        # 3.5.60 item 3: the helper-only shell is gone — the field name is carried
+        # once by the batch prefix, never again by a second single-path shell
+        self.assertNotIn('?.let { "echOutbound: $it" }', CONFIGS)
+        self.assertIn('if (tunnelCheck != null || why.startsWith("echOutbound")) why else "echOutbound: $why"', CONFIGS)
 
 
 if __name__ == "__main__":

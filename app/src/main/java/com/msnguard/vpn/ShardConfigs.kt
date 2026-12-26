@@ -371,23 +371,6 @@ object ShardConfigs {
     }
 
     /**
-     * Config for the probe phase: N nodes, N loopback SOCKS inbounds, one process.
-     *
-     * One process for the whole race rather than one per node, because 45
-     * processes on a phone is not a plan. Each inbound is wired to exactly one
-     * outbound by an `inboundTag` rule, so a request sent to port `basePort + i`
-     * can only leave through node `i` — that is what makes the measurement
-     * attributable.
-     *
-     * `blackhole` is FIRST in the outbound list, which makes it the default.
-     * Anything that misses every rule is dropped instead of leaking out over the
-     * carrier link and being counted as a success. Free-Configs' own health check
-     * does the same thing, and for the same reason.
-     */
-    fun probeConfig(context: Context, nodes: List<ShardNode>, basePort: Int): String =
-        probeBatch(context, nodes, basePort).config
-
-    /**
      * The probe config plus what could not be built for each node.
      *
      * A node whose outbound cannot be represented in the pinned core's shape is
@@ -403,6 +386,20 @@ object ShardConfigs {
         val buildErrors: Map<Int, String>,
     )
 
+    /**
+     * Config for the probe phase: N nodes, N loopback SOCKS inbounds, one process.
+     *
+     * One process for the whole race rather than one per node, because 45
+     * processes on a phone is not a plan. Each inbound is wired to exactly one
+     * outbound by an `inboundTag` rule, so a request sent to port `basePort + i`
+     * can only leave through node `i` — that is what makes the measurement
+     * attributable.
+     *
+     * `blackhole` is FIRST in the outbound list, which makes it the default.
+     * Anything that misses every rule is dropped instead of leaking out over the
+     * carrier link and being counted as a success. Free-Configs' own health check
+     * does the same thing, and for the same reason.
+     */
     fun probeBatch(
         context: Context,
         nodes: List<ShardNode>,
@@ -579,52 +576,6 @@ object ShardConfigs {
             put("routing", JSONObject().put("rules", rules))
         }.toString()
         return ProbeBatch(config, ports, buildErrors)
-    }
-
-    /**
-     * 3.5.48: the same core check the delay-test batch runs, for the single
-     * paths (imported pinned config, WARP fast path): null when the node has no
-     * ECH helper or the core accepted it, otherwise the core's own reason — or
-     * "not checked: …" when the check could not finish.
-     */
-    fun echHelperProblem(
-        context: Context,
-        node: ShardNode,
-        cancel: () -> Boolean = { false },
-        listenHost: String = "0.0.0.0",
-        port: Int = 10808,
-        logLevel: String = "warning",
-        browserDnsTcp: Boolean = false,
-        useCustomIp: Boolean = false,
-        dialViaPort: Int? = null,
-        reverseChain: Boolean = false,
-        reverseUdp: Boolean = false,
-    ): String? {
-        val ech = try {
-            com.msnguard.vpn.shard.ShardOutboundBuilder.echOutbound(node.toShardProfile())
-        } catch (e: Exception) {
-            // 3.5.51 piece-two item 5: the builder's refusal reaches the screen
-            // with its own words. The builder's ECH refusals already start with
-            // "echOutbound:" (ShardOutboundBuilder.ECH_*), so they are kept
-            // verbatim — no path may put the field name in front of them again.
-            return e.message ?: e.javaClass.simpleName
-        } ?: return null
-        // 3.5.51 piece one item 2: the single paths refuse a tunnel-tag helper
-        // with the same words the batch uses.
-        ShardCoreCheck.helperTagConflict(ech, ShardCoreCheck.TUNNEL_TAGS)?.let { return "echOutbound: $it" }
-        // 3.5.51 piece two, fix 2, round 3: ONE build. This is the same check
-        // every connect runs (ShardManager.checkAndBuild): the config is built
-        // once from the connect's own arguments, the core is asked about that
-        // same text, and that text is what a connect launches. A helper the
-        // core loads is null — accepted, not a refusal.
-        val launched = ShardManager.checkAndBuild(
-            context, node, listenHost, port, logLevel,
-            browserDnsTcp = browserDnsTcp, useCustomIp = useCustomIp,
-            dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp,
-            cancel = cancel,
-        )
-        val why = if (launched == null) ShardManager.lastError else null
-        return why?.let { "echOutbound: $it" }
     }
 
     /**

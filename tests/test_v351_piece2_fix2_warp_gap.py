@@ -48,13 +48,13 @@ class WarpFastPathRunsTheCheckedConfig(unittest.TestCase):
     def test_the_fast_winner_launches_the_checked_text(self):
         # the winner's launch text is the one checkAndBuild returned for it
         self.assertIn("val checked = ShardManager.checkAndBuild(", self.fast)
-        self.assertIn("ShardConfigs.writeConfig(context, \"tunnel.json\", checked)", self.fast)
+        self.assertIn("ShardConfigs.writeConfig(context, \"tunnel.json\", checked.text)", self.fast)
 
     def test_a_refusal_is_explicit_and_never_launches(self):
-        # the one build answers null + lastError; the fast path must say so
+        # 3.5.60 item 4: the one build answers with its own value; the fast path says so
         # and must not fall through to a launch on a refused config
         self.assertIn("ShardManager.checkAndBuild(", self.fast)
-        self.assertIn("ShardManager.lastError", self.fast)
+        self.assertIn("checked.problem", self.fast)
         self.assertIn("Warp Identity: fast", self.fast)
 
     def test_the_checked_text_is_the_only_config_read_by_the_launch(self):
@@ -74,7 +74,7 @@ class BatchTextIsNotTheConnectClaim(unittest.TestCase):
 
     def test_probe_batch_judges_each_node_through_tunnel_check(self):
         configs = read("ShardConfigs.kt")
-        batch = body_of(configs, "fun probeBatch(", "\n    fun echHelperProblem(")
+        batch = body_of(configs, "fun probeBatch(", "\n    private fun appendEchOutbound(")
         self.assertIn("tunnelCheck.invoke(node, basePort + index)", batch)
 
 

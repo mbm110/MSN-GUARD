@@ -96,6 +96,12 @@ internal object ShardOutboundBuilder {
         if (mode.isNotEmpty() && !KNOWN_MODES.contains(mode.lowercase())) {
             return "mode" to "mode=$mode: unknown mode"
         }
+        // 3.5.60 item 1: an xhttp mode the editor never offers is one the core
+        // silently reads as its default, so it is refused by name here.
+        val xhttpMode = p.xhttpMode?.trim().orEmpty()
+        if (xhttpMode.isNotEmpty() && !XHTTP_MODES.contains(xhttpMode.lowercase())) {
+            return "xhttpMode" to "xhttpMode=$xhttpMode: unknown xhttp mode"
+        }
         val obfs = p.obfs?.trim().orEmpty()
         if (obfs.isNotEmpty() && !KNOWN_OBFS.contains(obfs.lowercase())) {
             return "obfs" to "obfs=$obfs: unknown obfuscation method"
@@ -163,6 +169,12 @@ internal object ShardOutboundBuilder {
 
     private val KNOWN_HEADERS = setOf("none", "http", "srtp", "utp", "wechat-video", "dtls", "wireguard", "dns")
     private val KNOWN_MODES = setOf("gun", "multi", "auto", "packet-up", "stream-up", "stream-one")
+    /**
+     * 3.5.60 item 1: the xhttp modes the reference's editor offers and the core
+     * reads, which are the same four (PattNG arrays.xml:171-176; the core's
+     * splithttp dialer treats every other value as its default, dialer.go:347-356).
+     */
+    private val XHTTP_MODES = setOf("auto", "packet-up", "stream-up", "stream-one")
     private val KNOWN_OBFS = setOf("none", "salamander", "gecko")
     private val KNOWN_NETWORKS = setOf("tcp", "raw", "ws", "httpupgrade", "xhttp", "splithttp", "h2", "http", "quic", "grpc", "kcp", "mkcp", "hysteria", "xdrive", "masque", "wireguard")
 
@@ -640,15 +652,36 @@ internal object ShardOutboundBuilder {
                 val k = JSONObject().apply {
                     p.kcpMtu?.let { put("mtu", it) }
                     p.kcpTti?.let { put("tti", it) }
-                    if (!p.seed.isNullOrBlank()) put("seed", p.seed)
-                    val header = JSONObject().put("type", p.headerType ?: "none")
-                    if (p.headerType == "dns") {
-                        header.put("domain", p.host.orEmpty())
-                        p.path?.takeIf { it.isNotBlank() }?.let { header.put("path", it) }
-                    }
-                    put("header", header)
                 }
                 stream.put("kcpSettings", k)
+                // 3.5.60 item 1: the pinned core reads none of kcpSettings.seed /
+                // kcpSettings.header (patterniha/xray-core infra/conf/transport_method.go
+                // KCPConfig.Build consumes mtu/tti/uplinkCapacity/downlinkCapacity/
+                // cwndMultiplier/maxSendingWindow only), so writing them there dropped
+                // the seed and the header in silence. The reference carries both as
+                // finalmask.udp masks of type "mkcp-legacy"
+                // (PattNG CoreOutboundBuilder.kt:747-789), the shape the core reads
+                // (patterniha infra/conf/transport_finalmask.go:810-843).
+                val udp = JSONArray()
+                if (p.seed.isNullOrEmpty()) {
+                    udp.put(JSONObject().put("type", "mkcp-legacy"))
+                } else {
+                    udp.put(JSONObject().apply {
+                        put("type", "mkcp-legacy")
+                        put("settings", JSONObject().put("value", p.seed))
+                    })
+                }
+                val headerType = p.headerType.orEmpty()
+                if (headerType.isNotEmpty() && headerType != "none") {
+                    val kcpHeader = if (headerType == "wechat-video") "wechat" else headerType
+                    val settings = JSONObject().put("header", kcpHeader)
+                    if (headerType == "dns" && !p.host.isNullOrEmpty()) settings.put("value", p.host)
+                    udp.put(JSONObject().apply {
+                        put("type", "mkcp-legacy")
+                        put("settings", settings)
+                    })
+                }
+                stream.put("finalmask", JSONObject().put("udp", udp))
             }
             ShardNetwork.HYSTERIA -> {
                 stream.put("hysteriaSettings", JSONObject().apply { put("version", 2); put("auth", p.password.orEmpty()) })

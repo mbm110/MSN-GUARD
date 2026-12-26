@@ -131,14 +131,17 @@ class V351Piece2FixTest {
     // ---- item 4: the check context is the real connect's config; one reason ----
 
     @Test fun theHelperCheckJudgesTheConfigTheConnectWillLoad() {
-        // fix 2 round 3: the helper check is a shell over the ONE build — the
-        // same ShardManager.checkAndBuild every connect runs. It no longer
-        // builds a config of its own, so the checked config IS the launched one
-        // by construction, on every path.
-        val text = File("src/main/java/com/msnguard/vpn/ShardConfigs.kt").readText()
-        val fn = text.substring(text.indexOf("fun echHelperProblem("), text.indexOf("fun appendEchOutbound("))
-        assertFalse("the check must not build a config of its own", fn.contains("tunnelConfig("))
-        assertTrue("the check must go through the one build", fn.contains("ShardManager.checkAndBuild("))
+        // 3.5.60 item 3: the helper-only shell (ShardConfigs.echHelperProblem) is
+        // gone; the single path is the ONE build every connect runs, so the
+        // checked config IS the launched one by construction, on every path.
+        val configs = File("src/main/java/com/msnguard/vpn/ShardConfigs.kt").readText()
+        assertFalse("no helper-only shell may remain", configs.contains("fun echHelperProblem("))
+        val mgr = File("src/main/java/com/msnguard/vpn/ShardManager.kt").readText()
+        val fn = mgr.substring(mgr.indexOf("fun checkAndBuild("), mgr.indexOf("private const val TAG"))
+        assertTrue("the one build builds the config", fn.contains("ShardConfigs.tunnelConfig("))
+        assertTrue("the one build asks the core about that same text",
+            fn.contains("ShardCoreCheck.configProblem(context, config, cancel)"))
+        assertTrue("the one build hands back the text it checked", fn.contains("Checked.Built(config)"))
         // and it must hand over the connect's own flags to that build
         for (flag in listOf("browserDnsTcp = browserDnsTcp", "useCustomIp = useCustomIp",
             "dialViaPort = dialViaPort", "reverseChain = reverseChain", "reverseUdp = reverseUdp")) {
@@ -153,7 +156,7 @@ class V351Piece2FixTest {
         // paths do not call the helper check at all; they run the one build,
         // whose answer is the core's own words
         for (src in listOf(mgr, warp)) {
-            assertFalse("no path may run the helper-only check beside the one build", src.contains("ShardConfigs.echHelperProblem("))
+            assertFalse("no path may run the helper-only check beside the one build", src.contains("singlePathProblem("))
             assertFalse("no path may prefix the answer", src.contains("lastError = \"echOutbound: "))
             assertTrue("the path runs the one build", src.contains("checkAndBuild("))
         }
@@ -173,17 +176,18 @@ class V351Piece2FixTest {
         ).first.single()
         // the single path's answer for this node (no core binary in JVM: the tag
         // rule runs, then the core check is reported as not checked)
-        val singleWhy = ShardConfigs.echHelperProblem(context, node, cancel = { false })
+        val singleWhy = singlePathProblem(context, node, cancel = { false })
         assertNotNull("without a core binary the check is reported, never silent", singleWhy)
-        // the production batch, built with the production tunnel check (the same
-        // echHelperProblem), remembers which port each node's check was given
+        // the production batch, built with the production tunnel check (3.5.60:
+        // the same one build — singlePathProblem), remembers which port each
+        // node's check was given
         val givenPorts = ArrayList<Int>()
         val batch = ShardConfigs.probeBatch(
             context = context, nodes = listOf(node, node), basePort = 40000,
             cancel = { false },
             tunnelCheck = { n, port ->
                 givenPorts.add(port)
-                ShardConfigs.echHelperProblem(context, n, cancel = { false })
+                singlePathProblem(context, n, cancel = { false })
             },
         )
         // 1. both nodes were built and each one's check was handed the port its
@@ -193,7 +197,8 @@ class V351Piece2FixTest {
         //    the single path gives, with no second "echOutbound:" in front
         assertEquals("the batch must carry the single path's reason verbatim", singleWhy, batch.buildErrors[0])
         assertEquals("the second node carries the same reason", singleWhy, batch.buildErrors[1])
-        assertEquals("no second prefix", 1, Regex("echOutbound:").findAll(batch.buildErrors[0]!!).count())
+        assertEquals("no prefix is added on the batch path", 0,
+            Regex("echOutbound:").findAll(batch.buildErrors[0]!!).count())
         // 3. a refused helper leaves its node out of the batch config
         assertEquals("a refused node gets no port", -1, batch.ports[0])
         // 4. the text pins: the batch does not wrap the tunnel check's answer
@@ -218,11 +223,11 @@ class V351Piece2FixTest {
         // fix 2 round 3: the candidate's own config is built ONCE by the one
         // build, the core is asked about that same text, and a refusal — definite
         // or unfinished — drops the candidate with the reason in lastError
-        assertTrue("Smart Split must go through the one build", split.contains("val splitConfig = checkAndBuild("))
+        assertTrue("Smart Split must go through the one build", split.contains("val checked = checkAndBuild("))
         assertTrue("the reason must land in lastError", split.contains("lastError = \"Smart Split"))
         assertFalse("an unfinished check is a refusal too", split.contains("!splitWhy.startsWith(\"not checked:\")"))
         // and the config it checks is the one it launches
-        val checkAt = split.indexOf("val splitConfig = checkAndBuild(")
+        val checkAt = split.indexOf("val checked = checkAndBuild(")
         val launchAt = split.indexOf("val splitFile = ShardConfigs.writeConfig(context, \"tunnel.json\", splitConfig)")
         assertTrue("the one build must come before the launch of the config it built", checkAt in 0 until launchAt)
     }

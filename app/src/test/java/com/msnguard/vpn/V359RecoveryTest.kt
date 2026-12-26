@@ -213,7 +213,7 @@ class V359RecoveryTest {
 
     @Test fun theWarpExitAndSmartSplitPathsPassTheUsersOwnAddress() {
         val warp = File("src/main/java/com/msnguard/vpn/WarpExitManager.kt").readText()
-        val warpCall = block(warp, "val config = ShardManager.checkAndBuild(", "if (cancelled())")
+        val warpCall = block(warp, "val checked = ShardManager.checkAndBuild(", "if (cancelled())")
         assertTrue("the WARP-exit build passes useCustomIp=false", warpCall.contains("useCustomIp = false"))
 
         val mgr = File("src/main/java/com/msnguard/vpn/ShardManager.kt").readText()

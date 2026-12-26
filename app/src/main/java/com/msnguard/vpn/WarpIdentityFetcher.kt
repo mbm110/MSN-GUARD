@@ -555,10 +555,12 @@ object WarpIdentityFetcher {
                 // fix 2, item 5: each node's config is built once and that same
                 // text is what the core is asked about
                 tunnelCheck = { node, port ->
-                    val config = ShardManager.checkAndBuild(
+                    val checked = ShardManager.checkAndBuild(
                         context, node, "127.0.0.1", port, "warning", cancel = { cancelled(token) },
                     )
-                    if (config == null) ShardManager.lastError else null
+                    // 3.5.60 item 4: the answer is this call's own value — the
+                    // text when the core loaded it, the core's own words when not.
+                    (checked as? ShardManager.Checked.Built)?.text ?: checked.problem
                 },
             )
             val ports = batch.ports
@@ -634,11 +636,11 @@ object WarpIdentityFetcher {
                     context, winner, "127.0.0.1", ShardManager.SOCKS_PORT, "warning",
                     cancel = { cancelled(token) },
                 )
-                if (checked == null) {
-                    ConnectionLog.record("Warp Identity: fast winner refused — " + ShardManager.lastError)
+                if (checked !is ShardManager.Checked.Built) {
+                    ConnectionLog.record("Warp Identity: fast winner refused — " + checked.problem.orEmpty())
                     return null
                 }
-                val f = ShardConfigs.writeConfig(context, "tunnel.json", checked)
+                val f = ShardConfigs.writeConfig(context, "tunnel.json", checked.text)
                 val bin = java.io.File(context.applicationInfo.nativeLibraryDir, "libxray.so")
                 if (!bin.exists()) {
                     ConnectionLog.record("Warp Identity: fast winner refused — core binary missing at " + bin.absolutePath)

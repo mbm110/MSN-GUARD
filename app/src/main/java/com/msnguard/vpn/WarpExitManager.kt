@@ -257,7 +257,7 @@ object WarpExitManager {
         // fix 2, item 5: one build — the config the core checked is the config
         // launched, with the connect's own dial flags (dial-via, reverse chain
         // and UDP included)
-        val config = ShardManager.checkAndBuild(
+        val checked = ShardManager.checkAndBuild(
             context, node, listenHost, port, logLevel,
             dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp,
             // 3.5.59 item 5: this node is the user's own exit config — its
@@ -270,11 +270,12 @@ object WarpExitManager {
             ConnectionLog.record("$TAG connect cancelled during the config check")
             return false
         }
-        if (config == null) {
-            lastError = ShardManager.lastError
+        if (checked !is ShardManager.Checked.Built) {
+            lastError = checked.problem.orEmpty()
             ConnectionLog.record("$TAG config refused: $lastError")
             return false
         }
+        val config = checked.text
         val configFile = ShardConfigs.writeConfig(context, "warpexit.json", config)
         if (cancelled()) {
             lastError = "connect cancelled"
@@ -328,6 +329,14 @@ object WarpExitManager {
                 ConnectionLog.record("$TAG reverse-chain TCP preflight passed")
             }
             return true
+        }
+        // 3.5.60 item 2: a cancel that landed while the listener was coming up is
+        // named as a cancel — the user's own stop, not an exit that failed.
+        if (cancelled()) {
+            stopIfOwned(epoch)
+            lastError = "connect cancelled"
+            ConnectionLog.record("$TAG connect cancelled while the listener was coming up")
+            return false
         }
         lastError = "listener $port never came up"
         ConnectionLog.record("$TAG port $port never opened")

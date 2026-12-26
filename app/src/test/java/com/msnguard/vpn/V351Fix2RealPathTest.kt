@@ -112,13 +112,14 @@ class V351Fix2RealPathTest {
         standInCore(dir, """echo "Configuration OK."
             exit 0""")
         val launched = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning", cancel = { false })
-        assertNotNull("an accepted config is launched: ${ShardManager.lastError}", launched)
+        assertTrue("an accepted config is launched: ${launched.problem}", launched is ShardManager.Checked.Built)
+        val text = (launched as ShardManager.Checked.Built).text
         // the launched text is the config the connect's own arguments build
         assertEquals(
             ShardConfigs.tunnelConfig(context, node(), "127.0.0.1", 21080, "warning"),
-            launched,
+            text,
         )
-        assertTrue("the helper rides inside the tunnel's own outbound", launched!!.contains("\"tag\":\"ech-h1\""))
+        assertTrue("the helper rides inside the tunnel's own outbound", text.contains("\"tag\":\"ech-h1\""))
     }
 
     @Test fun aRefusedConfigIsRefusedWithTheCoreWordsAndNeverLaunched() {
@@ -127,9 +128,12 @@ class V351Fix2RealPathTest {
         standInCore(dir, """echo "Failed to start: failed to load config files: [\$4]: failed to decode config: bad helper"
             exit 23""")
         val launched = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning", cancel = { false })
-        assertNull("a config the core refuses is never launched", launched)
-        // the core's own words, with no second prefix on top
-        assertEquals("the core refuses it: failed to decode config: bad helper", ShardManager.lastError)
+        assertTrue("a config the core refuses is never launched",
+            launched is ShardManager.Checked.Refused)
+        // 3.5.60 item 4: the core's own words, with no second prefix on top,
+        // come back as this call's own answer
+        assertEquals("the core refuses it: failed to decode config: bad helper",
+            (launched as ShardManager.Checked.Refused).reason)
     }
 
     @Test fun anUnfinishedCheckRefusesTooAndSaysWhy() {
@@ -140,8 +144,8 @@ class V351Fix2RealPathTest {
         File(dir, "geoip.dat").writeText("geoip")
         ShardCoreCheck.testPaths = ShardCoreCheck.Paths(File(dir, "missing-core"), dir, dir.absolutePath, dir.absolutePath)
         val launched = ShardManager.checkAndBuild(context, node(), "127.0.0.1", 21080, "warning", cancel = { false })
-        assertNull("an unchecked config is never launched", launched)
-        assertTrue("the reason is in lastError: ${ShardManager.lastError}",
-            ShardManager.lastError?.startsWith("not checked:") == true)
+        val why = (launched as? ShardManager.Checked.Refused)?.reason
+        assertNotNull("an unchecked config is never launched", why)
+        assertTrue("the reason names the unfinished check: $why", why!!.startsWith("not checked:"))
     }
 }

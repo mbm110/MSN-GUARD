@@ -149,10 +149,11 @@ object ShardRealDelayTester {
             // fix 2, item 5: each node's config is built once, the core is asked
             // about that same text (the whole configuration, every tag it carries)
             tunnelCheck = { node, port ->
-                val config = ShardManager.checkAndBuild(
+                val checked = ShardManager.checkAndBuild(
                     context, node, "127.0.0.1", port, "warning", cancel = { cancelFlag() },
                 )
-                if (config == null) ShardManager.lastError else null
+                // 3.5.60 item 4: the answer is this call's own value
+                (checked as? ShardManager.Checked.Built)?.text ?: checked.problem
             },
         )
         val runners = ArrayList<Triple<Int, ShardNode, Int>>(items.size)

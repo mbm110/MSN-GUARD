@@ -214,13 +214,10 @@ class CheckContextWiringTest(unittest.TestCase):
     def test_the_batch_has_a_tunnel_context_check(self):
         self.assertIn("tunnelCheck", block(self.configs, "fun probeBatch(", 1200))
 
-    def test_the_single_check_builds_the_tunnels_own_config(self):
-        body = block(self.configs, "fun echHelperProblem(", 2200)
-        # fix 2 round 3: the helper check is a shell over the ONE build — the
-        # same ShardManager.checkAndBuild every connect runs; it no longer
-        # builds a config of its own
-        self.assertIn("ShardManager.checkAndBuild(", body)
-        self.assertNotIn("tunnelConfig(", body)
+    def test_the_single_check_shell_is_gone(self):
+        # 3.5.60 item 3: the helper-only shell (echHelperProblem) is gone; the
+        # single path is the one build every connect runs
+        self.assertNotIn("fun echHelperProblem(", self.configs)
 
     def test_production_callers_pass_the_tunnel_check(self):
         for name in ("ShardRealDelayTester.kt", "WarpIdentityFetcher.kt"):
@@ -233,17 +230,14 @@ class CheckContextWiringTest(unittest.TestCase):
         # is kept verbatim; only the legacy helper seam's bare answer is prefixed
         self.assertIn("if (tunnelCheck != null || why.startsWith(\"echOutbound\")) why else \"echOutbound: $why\"", body,
                       "the tunnel check's answer must not be prefixed twice")
-        # the single path names the field once for every outcome
-        single = block(self.configs, "fun echHelperProblem(", 3200)
-        self.assertEqual(1, single.count("?.let { \"echOutbound: $it\" }"),
-                         "a helper the core loads must stay null (accepted), a refusal names the field once")
-        self.assertIn('"echOutbound: $it"', single)
+        # 3.5.60 item 3: the helper-only shell is gone; the single path is the one
+        # build, whose answer is the core's own words with nothing put in front
+        self.assertNotIn("fun echHelperProblem(", self.configs)
         # the builder's ECH refusals already start with the field name
         builder = read(SRC, "shard", "ShardOutboundBuilder.kt")
         for const in ("ECH_INVALID_JSON", "ECH_NEEDS_CONFIG_LIST", "ECH_INVALID_TAG"):
             self.assertRegex(builder, r'const val ' + const + r'\s*=\s*"echOutbound: ',
                              f"{const} must already carry the field name")
-        self.assertIn('return e.message ?: e.javaClass.simpleName', single)
         # and no caller puts a second prefix in front of it
         for src, name in ((read(SRC, "ShardManager.kt"), "ShardManager"), (read(SRC, "WarpExitManager.kt"), "WarpExitManager")):
             self.assertNotIn('"echOutbound: $echWhy"', src, f"{name} doubles the prefix")

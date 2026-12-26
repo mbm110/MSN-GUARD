@@ -202,7 +202,7 @@ class Item4NoProfileNeverDeletesTheHealthyOne(unittest.TestCase):
 class Item5TheUsersAddressIsNotReplaced(unittest.TestCase):
     def test_the_warp_exit_passes_the_users_own_address(self):
         warp = read("WarpExitManager.kt")
-        call = block(warp, "val config = ShardManager.checkAndBuild(", "if (cancelled())")
+        call = block(warp, "val checked = ShardManager.checkAndBuild(", "if (cancelled())")
         self.assertIn("useCustomIp = false", call)
 
     def test_the_smart_split_build_passes_the_users_own_address(self):

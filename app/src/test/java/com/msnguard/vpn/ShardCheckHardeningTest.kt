@@ -112,7 +112,7 @@ class ShardCheckHardeningTest {
         }
         assertEquals(ShardCoreCheck.CACHE_LIMIT, ShardCoreCheck.cacheSize())
         var probes = 0
-        val probe: (String) -> ShardCoreCheck.Verdict = {
+        val probe: () -> ShardCoreCheck.Verdict = {
             probes++
             ShardCoreCheck.Verdict.Accepted
         }
@@ -145,7 +145,7 @@ class ShardCheckHardeningTest {
         val bin = script("ok.sh", "echo 'Configuration OK.'\nexit 0")
         useStandInCore(bin, dir)
         val nodes = ShardConfigs.parseCounted(helperLink(helper)).first
-        val why = ShardConfigs.echHelperProblem(context(dir), nodes[0])
+        val why = singlePathProblem(context(dir), nodes[0])
         assertNotNull("without the geo databases the helper must not be judged", why)
         assertTrue(why!!, why.contains("geo assets are not ready"))
         assertEquals("an unchecked helper leaves nothing cached", 0, ShardCoreCheck.cacheSize())
@@ -159,7 +159,7 @@ class ShardCheckHardeningTest {
         val nodes = ShardConfigs.parseCounted(helperLink(helper)).first
         assertNull(
             "with the databases on disk the same helper is accepted",
-            ShardConfigs.echHelperProblem(context(dir), nodes[0]),
+            singlePathProblem(context(dir), nodes[0]),
         )
         assertEquals("an accepted helper is cached", 1, ShardCoreCheck.cacheSize())
     }

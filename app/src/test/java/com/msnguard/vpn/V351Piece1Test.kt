@@ -85,10 +85,16 @@ class V351Piece1Test {
         val node = ShardConfigs.parseCounted(
             helperLink(text = """{"tag":"in","protocol":"blackhole","settings":{}}""")
         ).first.single()
-        val single = ShardConfigs.echHelperProblem(context, node)
-        assertEquals("echOutbound: $core", single)
+        val single = singlePathProblem(context, node)
+        assertEquals("the one build refuses the helper with the tunnel's own words", core, single)
+        val productionBatch = ShardConfigs.probeBatch(
+            context, listOf(node), 20000,
+            tunnelCheck = { n, _ -> singlePathProblem(context, n) },
+        )
+        assertEquals("the production batch must say what the single path says",
+            single, productionBatch.buildErrors[0])
         val batch = ShardConfigs.probeBatch(context, listOf(node), 20000) { null }
-        assertEquals("the batch must say what the single path says", single, batch.buildErrors[0])
+        assertEquals("the legacy helper seam names the field once", "echOutbound: $core", batch.buildErrors[0])
         val thrown = try {
             ShardConfigs.tunnelConfig(context, node, "127.0.0.1", 10808, "warning")
             null
@@ -103,18 +109,18 @@ class V351Piece1Test {
             val node = ShardConfigs.parseCounted(
                 helperLink(text = """{"tag":"$tag","protocol":"blackhole","settings":{}}""")
             ).first.single()
-            val single = ShardConfigs.echHelperProblem(context, node)
+            val single = singlePathProblem(context, node)
             val batch = ShardConfigs.probeBatch(context, listOf(node), 20000) { null }
             assertNotNull("the single path must refuse helper tag $tag", single)
             if (tag != "proxy") {
                 assertEquals(
                     "the single path must refuse helper tag $tag",
-                    "echOutbound: ECH helper tag \"$tag\" is already a tunnel tag",
+                    "ECH helper tag \"$tag\" is already a tunnel tag",
                     single,
                 )
                 assertEquals(
                     "the batch must say what the single path says for helper tag $tag",
-                    single, batch.buildErrors[0],
+                    "echOutbound: $single", batch.buildErrors[0],
                 )
             } else {
                 // "proxy" is refused one step earlier by the builder's own ECH

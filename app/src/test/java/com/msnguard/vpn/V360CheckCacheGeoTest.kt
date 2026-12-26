@@ -80,7 +80,11 @@ class V360CheckCacheGeoTest {
         val checked = ShardManager.checkAndBuild(
             context, node(), "127.0.0.1", 21080, "warning", cancel = { false },
         )
-        assertNull("a refused config is never launched", checked)
+        assertTrue("a refused config is never launched", checked is ShardManager.Checked.Refused)
+        // 3.5.60 item 4: the answer is this call's own value, carrying the core's words
+        val why = (checked as ShardManager.Checked.Refused).reason
+        assertTrue("the refusal must carry the core's own words: $why",
+            why.startsWith("the core refuses it:"))
         assertEquals(
             "checkAndBuild must answer its caller, not write the shared field that every caller reads",
             before, ShardManager.lastError,

@@ -136,12 +136,12 @@ class V351Piece2Test {
         val ctx = ShardCoreCheck.tunnelContextOutbounds()
         val tags = (0 until ctx.length()).map { ctx.getJSONObject(it).optString("tag") }
         assertTrue("the check context must carry a direct-frag outbound: $tags", tags.contains("direct-frag"))
-        val single = ShardConfigs.echHelperProblem(
+        val single = singlePathProblem(
             context, helperNode("""{"tag":"direct-frag","protocol":"blackhole","settings":{}}"""),
         )
         assertEquals(
             "a helper named direct-frag must be refused as a tunnel tag",
-            "echOutbound: ECH helper tag \"direct-frag\" is already a tunnel tag",
+            "ECH helper tag \"direct-frag\" is already a tunnel tag",
             single,
         )
     }
@@ -168,7 +168,7 @@ class V351Piece2Test {
             exit 0
         """.trimIndent())
         ShardCoreCheck.testPaths = ShardCoreCheck.Paths(bin, dir, files.root.absolutePath, assets.absolutePath)
-        val verdict = ShardConfigs.echHelperProblem(
+        val verdict = singlePathProblem(
             context, helperNode("""{"tag":"ech-ctx2","protocol":"blackhole","settings":{}}"""),
         )
         assertNull("the core must load the helper inside the tunnel's own config: $verdict", verdict)
@@ -182,18 +182,18 @@ class V351Piece2Test {
 
     @Test fun theProxyHelperTagIsRefusedWithTheSameWordsOnEveryPath() {
         val node = helperNode("""{"tag":"proxy","protocol":"blackhole","settings":{}}""")
-        val single = ShardConfigs.echHelperProblem(context, node)
+        val single = singlePathProblem(context, node)
         assertNotNull("the single path must refuse helper tag proxy", single)
         assertTrue("single: $single", single!!.contains("needs a tag of its own"))
         // the production batch (tunnelCheck — the same single-path check), and
         // the legacy helper seam too: both carry the single path's words verbatim
         val batch = ShardConfigs.probeBatch(
             context, listOf(node), 20000,
-            tunnelCheck = { n, _ -> ShardConfigs.echHelperProblem(context, n) },
+            tunnelCheck = { n, _ -> singlePathProblem(context, n) },
         )
         assertEquals("the batch must say what the single path says", single, batch.buildErrors[0])
         val legacy = ShardConfigs.probeBatch(context, listOf(node), 20000) { _ ->
-            ShardConfigs.echHelperProblem(context, node)
+            singlePathProblem(context, node)
         }
         assertEquals("the legacy seam must not double the prefix either", single, legacy.buildErrors[0])
         val thrown = try {

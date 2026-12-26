@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -16,7 +17,7 @@ import java.net.URLEncoder
 /**
  * 3.5.49 item 32: the core check the pinned path (ShardManager) and the WARP
  * path (WarpExitManager) both call is exercised for real, through
- * ShardConfigs.echHelperProblem and a stand-in core — the same seam
+ * [singlePathProblem] (the one build) and a stand-in core — the same seam
  * ShardCoreCheckTest uses: real ProcessBuilder, real temp files, and a fake
  * Context built with Proxy (no Robolectric).
  */
@@ -81,18 +82,28 @@ class ShardCoreCheckPathsTest {
         ).first
         assertNull(
             "an accepted helper must pass the pinned/WARP path",
-            ShardConfigs.echHelperProblem(context, nodes[0]),
+            singlePathProblem(context, nodes[0]),
         )
         assertTrue("no temp file may remain", dir.listFiles()!!.none { it.name.startsWith("ech-") })
     }
 
     @Test fun aNodeWithoutAnEchHelperNeverRunsTheCore() {
+        // 3.5.60 item 3: the single path is the one build, which asks the core
+        // about every node's whole config; what still holds — and what this
+        // pins — is the batch's rule: a node with no helper body is never
+        // handed to the core as a helper check.
         val dir = files.newFolder("none")
         val marker = File(files.root, "ran.marker")
         val bin = script("boom.sh", "touch ${marker.absolutePath}\necho 'Configuration OK.'\nexit 0")
         useStandInCore(bin, dir)
         val nodes = ShardConfigs.parseCounted(plainLink()).first
-        assertNull(ShardConfigs.echHelperProblem(context, nodes[0]))
-        assertTrue("the core must not run for a node with no helper", !marker.exists())
+        var checks = 0
+        val batch = ShardConfigs.probeBatch(context, listOf(nodes[0]), 20000) { _ ->
+            checks++
+            null
+        }
+        assertEquals("the batch must not run a helper check for a node with no helper", 0, checks)
+        assertNull("a node with no helper stays in the batch: ${batch.buildErrors}", batch.buildErrors[0])
+        assertTrue("no core process may start for it", !marker.exists())
     }
 }

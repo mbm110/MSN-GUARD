@@ -49,12 +49,24 @@ object ShardManager {
      * port, log level and dial flags), the core is asked about that same text,
      * and that same text is what the connect launches.
      *
+     * 3.5.60 item 4: the answer is a value of its own ([Checked]) — the core's
+     * words come back to the caller that asked, so no caller reads a shared
+     * field and two callers can never overwrite each other's reason.
+     *
      * Reference PattNG EchOutbound.kt:72-111: the ECH outbound is judged inside
      * the whole final configuration, against every tag it carries.
-     *
-     * @return the config text, or null with [lastError] set when the core
-     * refused it (a check that could not finish refuses the same way).
      */
+    sealed class Checked {
+        /** The core loaded it; [text] is the config the connect launches. */
+        class Built(val text: String) : Checked()
+
+        /** The core refused it — or could not be asked; [reason] is the core's own words. */
+        data class Refused(val reason: String) : Checked()
+
+        /** The refusal's reason, or null when the config was accepted. */
+        val problem: String? get() = (this as? Refused)?.reason
+    }
+
     fun checkAndBuild(
         context: Context,
         node: ShardNode,
@@ -68,7 +80,7 @@ object ShardManager {
         browserDnsTcp: Boolean = false,
         useCustomIp: Boolean = true,
         cancel: () -> Boolean = { stopRequestedDuringStart },
-    ): String? {
+    ): Checked {
         val config = try {
             ShardConfigs.tunnelConfig(
                 context, node, listenHost, port, logLevel, smartSplit = smartSplit,
@@ -76,8 +88,7 @@ object ShardManager {
                 browserDnsTcp = browserDnsTcp, useCustomIp = useCustomIp,
             )
         } catch (e: Exception) {
-            lastError = e.message ?: e.javaClass.simpleName
-            return null
+            return Checked.Refused(e.message ?: e.javaClass.simpleName)
         }
         val why = try {
             ShardCoreCheck.configProblem(context, config, cancel)
@@ -86,10 +97,9 @@ object ShardManager {
         }
         if (why != null) {
             // the core's own words, verbatim: the same reason on every path
-            lastError = why
-            return null
+            return Checked.Refused(why)
         }
-        return config
+        return Checked.Built(config)
     }
 
 
@@ -399,12 +409,19 @@ object ShardManager {
         if (current == version && geosite.length() > 0 && geoip.length() > 0) return true
 
         for ((asset, target) in listOf("geosite.dat" to geosite, "geoip.dat" to geoip)) {
+            // 3.5.60 item 6: the database is unpacked beside its target and renamed
+            // over it — the reference replaces it the same way, download to a temp
+            // file then renameTo (PattNG UserAssetViewModel.kt:293-299) — so a
+            // failed or killed unpack leaves the database already on disk whole.
+            val temp = File(dir, "$asset.tmp")
             val copied = runCatching {
                 open(asset).use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
+                    temp.outputStream().use { output -> input.copyTo(output) }
                 }
+                if (!temp.renameTo(target)) throw java.io.IOException("could not replace $asset")
             }
             if (copied.isFailure) {
+                temp.delete()
                 ConnectionLog.record(
                     "$TAG could not unpack $asset: ${copied.exceptionOrNull()?.message}"
                 )
@@ -665,12 +682,15 @@ object ShardManager {
         // that never came up.
         // fix 2, item 5: one build — the config the core checked is the config
         // launched; a pinned config's address is the user's (no custom IP)
-        val config = checkAndBuild(
+        val checked = checkAndBuild(
             context, node, listenHost, port, logLevel, browserDnsTcp = true, useCustomIp = false,
-        ) ?: run {
+        )
+        if (checked !is Checked.Built) {
+            lastError = checked.problem.orEmpty()
             ConnectionLog.record("$TAG ${LogRedactor.nodeTag(node.key)} config refused: $lastError")
             return false
         }
+        val config = checked.text
         val configFile = ShardConfigs.writeConfig(context, "pinned.json", config)
         if (stopRequestedDuringStart) {
             lastError = "connect cancelled"
@@ -817,8 +837,12 @@ object ShardManager {
         // and the helper answer already carries its own "echOutbound:" prefix.
         // fix 2, item 5: one build — the config the core checked (the whole
         // final configuration) is the config launched
-        val config = checkAndBuild(context, node, listenHost, port, logLevel, browserDnsTcp = true)
-            ?: return false
+        val checked = checkAndBuild(context, node, listenHost, port, logLevel, browserDnsTcp = true)
+        if (checked !is Checked.Built) {
+            lastError = checked.problem.orEmpty()
+            return false
+        }
+        val config = checked.text
         val configFile = ShardConfigs.writeConfig(context, "tunnel.json", config)
         if (stopRequestedDuringStart) {
             lastError = "connect cancelled"
@@ -905,15 +929,16 @@ object ShardManager {
             // asked about that same text. A refusal — definite, or a check that
             // could not finish — drops the candidate, with the reason in
             // lastError as well as in the log.
-            val splitConfig = checkAndBuild(
+            val checked = checkAndBuild(
                 context, winner, listenHost, port, logLevel,
                 smartSplit = profile, browserDnsTcp = true, useCustomIp = false,
             )
-            if (splitConfig == null) {
-                lastError = "Smart Split ${profile.attempt}: $lastError"
+            if (checked !is Checked.Built) {
+                lastError = "Smart Split ${profile.attempt}: ${checked.problem.orEmpty()}"
                 ConnectionLog.record("$TAG Smart Split: ${profile.attempt}: $lastError")
                 continue
             }
+            val splitConfig = checked.text
             val splitFile = ShardConfigs.writeConfig(context, "tunnel.json", splitConfig)
             if (!launch(context, splitFile, TAG)) continue
             if (!awaitListener(port)) {

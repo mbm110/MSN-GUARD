@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -56,7 +57,7 @@ object ShardCoreCheck {
     /**
      * 3.5.48 test seam: explicit paths so a JVM test can run the REAL check
      * (real ProcessBuilder, real cache) through [probeBatch] and
-     * [ShardConfigs.echHelperProblem] without an Android Context. Null in the app.
+     * [ShardManager.checkAndBuild] without an Android Context. Null in the app.
      */
     internal class Paths(
         val bin: File?,
@@ -154,15 +155,28 @@ object ShardCoreCheck {
         context: Context,
         outbound: JSONObject,
         cancel: () -> Boolean = { false },
-    ): Verdict = checkCached(outbound.toString()) { text -> runProcess(context, text, cancel) }
+    ): Verdict = checkCached(digestKey("outbound:", outbound.toString())) {
+        runProcess(context, outbound.toString(), cancel)
+    }
+
+    /**
+     * 3.5.60 item 5: the cache key is a digest of the text being judged, never
+     * the text itself — a config carries its credentials (the uuid, the
+     * password), and a cache keyed on the text kept them in memory beside every
+     * verdict. The reference digests with SHA-256 (PattNG AetherCore.kt:425).
+     */
+    private fun digestKey(kind: String, text: String): String {
+        val sha = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+        return kind + sha.joinToString("") { "%02x".format(it) }
+    }
 
     /** The decision half, testable without a core binary or an Android Context. */
     internal fun checkCached(
         key: String,
-        probe: (String) -> Verdict,
+        probe: () -> Verdict,
     ): Verdict {
         cache[key]?.let { return if (it.problem == null) Verdict.Accepted else Verdict.Refused(it.problem) }
-        val v = probe(key)
+        val v = probe()
         when (v) {
             // 3.5.50 item 5: the cap is enforced on insert, and the newest answer
             // still gets cached — a full table is emptied rather than silently
@@ -427,7 +441,7 @@ object ShardCoreCheck {
         configText: String,
         cancel: () -> Boolean = { false },
     ): String? =
-        when (val v = checkCached("config:" + configText) { runConfig(context, configText, cancel) }) {
+        when (val v = checkCached(digestKey("config:", configText)) { runConfig(context, configText, cancel) }) {
             is Verdict.Accepted -> null
             is Verdict.Refused -> v.reason
             is Verdict.Unchecked -> "not checked: " + v.reason

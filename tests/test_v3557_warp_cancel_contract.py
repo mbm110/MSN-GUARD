@@ -50,7 +50,7 @@ class WarpCancelOwnership(unittest.TestCase):
     def test_start_ends_every_cancel_exit_through_the_ownership_check(self):
         self.assertNotIn("stopAndWait()", self.start)
         self.assertNotIn("\n            stop()", self.start)
-        self.assertEqual(5, self.start.count("stopIfOwned(epoch)"),
+        self.assertEqual(6, self.start.count("stopIfOwned(epoch)"),
                          "start() must end each cancelled exit through stopIfOwned(epoch)")
         self.assertEqual(self.start.count("lastError = \"connect cancelled\""),
                          self.start.count("stopIfOwned(epoch)"),
