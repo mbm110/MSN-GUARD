@@ -39,7 +39,10 @@ class Item27ReconnectKeepsPinnedConfig(unittest.TestCase):
     def test_connect_intent_pins_the_session_the_activity_sent(self):
         # 3.5.51 item 1: a fresh user start pins the tapped card's key, so a
         # reconnect starts that link instead of re-reading the selection.
-        body = fn_body(SVC, "ACTION_CONNECT -> intent.getStringExtra(EXTRA_CONFIG)", 800)
+        # 3.5.59 item 2: only a start carrying the session extra (the activity)
+        # may move the pin — the quick-settings tile sends none and keeps it.
+        body = fn_body(SVC, "ACTION_CONNECT -> intent.getStringExtra(EXTRA_CONFIG)", 1200)
+        self.assertIn("V2Session.connectMovesPin(intent.hasExtra(EXTRA_SAVED_V2_SESSION))", body)
         self.assertIn("pinnedV2Id = savedV2Session?.takeIf { it.isNotBlank() }", body)
 
     def test_stop_keeps_the_pin(self):

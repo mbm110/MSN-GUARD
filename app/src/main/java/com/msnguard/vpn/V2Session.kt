@@ -44,6 +44,27 @@ object V2Session {
      */
     fun pinAfterRefusal(pinned: String?, why: String): String? = pinned
 
+    /**
+     * 3.5.59 item 2: whether an ACTION_CONNECT may move the pin at all.
+     *
+     * MainActivity always puts the session extra (blank for a transport that is
+     * not V2); the quick-settings tile sends the same ACTION_CONNECT with no
+     * session extras. Reading a missing extra as "blank" wiped the pin while the
+     * session was still connecting, so only a start that carries the extra moves
+     * the pin and the saved session.
+     */
+    fun connectMovesPin(hasSessionExtra: Boolean): Boolean = hasSessionExtra
+
+    /**
+     * 3.5.59 item 3: the pin after the notification's Back following a refusal.
+     *
+     * [pinAfterRefusal] keeps the pin through the refusal itself; Back is the
+     * user's answer that ends it. The refused pin is dropped (null), so the next
+     * start reads the current selection again instead of replaying the refused
+     * link and meeting the same refusal.
+     */
+    fun pinAfterBack(): String? = null
+
     /** The session key a fresh start pins. The id first, its link after a colon. */
     fun key(id: String, link: String): String = id + ":" + link
 

@@ -260,6 +260,9 @@ object WarpExitManager {
         val config = ShardManager.checkAndBuild(
             context, node, listenHost, port, logLevel,
             dialViaPort = dialViaPort, reverseChain = reverseChain, reverseUdp = reverseUdp,
+            // 3.5.59 item 5: this node is the user's own exit config — its
+            // address is what they wrote, never the SHARD pool's custom IP.
+            useCustomIp = false,
             cancel = { cancelled() },
         )
         if (cancelled()) {

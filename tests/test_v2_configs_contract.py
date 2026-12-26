@@ -107,11 +107,13 @@ class SelectionAndDial(unittest.TestCase):
         self.assertIn("updateConnectionMode(Protocol.MASTERDNS)", fn)
         self.assertIn("pendingSettingsSession = null", fn)
 
-    def test_dns_and_settings_selection_clear_the_v2_one(self):
+    def test_dns_selection_clears_the_v2_one_and_the_settings_link_does_not(self):
         dns = block(MAIN, "private fun selectMasterDnsConfig(", "private fun buildMasterDnsBottomBar")
         self.assertIn("remove(V2Configs.SELECTED_KEY)", dns)
+        # 3.5.59 item 1: applying an aether link no longer clears the user's V2
+        # selection — it stays selected, so there is a way back to it.
         link = block(MAIN, "private fun selectSettingsLink(", "private fun onSettingsLinkDialTapped")
-        self.assertIn("remove(V2Configs.SELECTED_KEY)", link)
+        self.assertNotIn("remove(V2Configs.SELECTED_KEY)", link)
 
     def test_bar_has_the_v2_branch(self):
         fn = block(MAIN, "private fun renderMasterDnsBar()", "private fun onMasterDnsBarInfoTapped")

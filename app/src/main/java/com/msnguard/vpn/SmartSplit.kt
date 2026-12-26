@@ -266,6 +266,14 @@ object SmartSplit {
 
     /** Persist "fragmentation does not work on this network". */
     fun recordNoProfile(context: Context) {
+        // 3.5.59 item 4: never over a healthy profile already stored for this
+        // network. One failed connect (a launch hiccup, a transient outage) used
+        // to write NO_PROFILE over the healthy measurement, and the next connect
+        // then skipped Smart Split on a network where it demonstrably worked.
+        if (cachedProfile(context) != null) {
+            ConnectionLog.record("$TAG Smart Split: this network already has a healthy profile — not recorded as unavailable")
+            return
+        }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(PROFILE_PREFIX + networkKey(context), NO_PROFILE).apply()
     }

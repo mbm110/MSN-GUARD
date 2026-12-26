@@ -98,7 +98,7 @@ class Item3RefusalNotificationHasABack(unittest.TestCase):
     def test_the_refusal_is_remembered_after_the_pin_is_kept(self):
         start = block(self.service, "private fun startV2Tunnel()", "private fun startShardTunnel")
         gate = start.index("V2Configs.refusal(profile)")
-        tail = start[gate:gate + 600]
+        tail = start[gate:gate + 1500]
         self.assertIn("pinnedV2Id = V2Session.pinAfterRefusal(", tail)
         self.assertIn("v2RefusalReason = why", tail)
         pin = tail.index("pinnedV2Id = V2Session.pinAfterRefusal(")
@@ -106,11 +106,32 @@ class Item3RefusalNotificationHasABack(unittest.TestCase):
         self.assertLess(pin, why, "the pin is kept first, then the refusal is named for the notification")
         self.assertLess(why, tail.index("error(why)"))
 
+    def test_the_main_activity_always_sends_the_session_extra(self):
+        # the guard in item 2 must not cost MainActivity its pin: the activity
+        # puts both extras on every start (the tile is the only sender that does not)
+        main = read("MainActivity.kt")
+        start = block(main, "startForegroundService(Intent(this, MsnGuardVpnService::class.java)", "pendingSettingsSession = null")
+        self.assertIn(".putExtra(MsnGuardVpnService.EXTRA_SAVED_SETTINGS_SESSION, pendingSettingsSession)", start)
+        self.assertIn(".putExtra(MsnGuardVpnService.EXTRA_SAVED_V2_SESSION, pendingV2Session)", start)
+
+    def test_the_settings_link_click_is_wired_to_select_settings_link(self):
+        main = read("MainActivity.kt")
+        self.assertIn("setOnClickListener { selectSettingsLink(entry.id) }", main)
+
     def test_the_notification_offers_back_and_disconnect_on_a_refusal(self):
         notice = block(self.service, "private fun notification(): Notification {", "private fun prettyProtocol")
         self.assertIn("ACTION_V2_REFUSAL_BACK", notice)
         self.assertIn('Strings.t("Back")', notice)
-        self.assertIn("v2RefusalReason != null", notice)
+        self.assertIn("val refusal = v2RefusalReason", notice)
+        self.assertIn("refusal != null", notice)
+        # the Back button is actually added in the refusal branch, next to Disconnect
+        at = notice.index("if (refusal != null) {")
+        branch = notice[at:notice.index("} else {", at)]
+        self.assertIn('Strings.t("Back")', branch)
+        self.assertIn("backPendingIntent", branch)
+        self.assertIn("builder.addAction(", branch)
+        self.assertIn('Strings.t("Disconnect")', branch)
+        self.assertNotIn('Strings.t("Reconnect")', branch)
 
     def test_the_back_branch_drops_the_refused_pin_and_tells_the_ui(self):
         self.assertIn("ACTION_V2_REFUSAL_BACK ->", self.service)
@@ -127,6 +148,26 @@ class Item3RefusalNotificationHasABack(unittest.TestCase):
         fail = block(self.service, "private fun failAndStop(", "private fun stopPsiphonTunnel")
         self.assertIn("v2RefusalReason", fail)
         self.assertIn("repostNotification()", fail)
+        # the teardown decision itself: a refused start must not end the service
+        self.assertIn("teardownService = !sealing && refused == null", fail)
+        self.assertIn("val refused = v2RefusalReason", fail)
+
+    def test_the_refusal_tail_reposts_before_the_service_can_stop(self):
+        fail = block(self.service, "private fun failAndStop(", "private fun stopPsiphonTunnel")
+        tail_at = fail.index("if (refused != null) {")
+        tail = fail[tail_at:]
+        self.assertIn("repostNotification()", tail)
+        # the tail branch sits after the auto-reconnect branch and before the stop
+        self.assertGreater(tail_at, fail.rindex("if (mayRetry) {"))
+        self.assertLess(tail_at, fail.index("stopForeground(STOP_FOREGROUND_REMOVE)"))
+        body = tail[:tail.index("return")]
+        self.assertIn("repostNotification()", body)
+
+    def test_a_refused_quick_reconnect_also_reposts_the_back_row(self):
+        fail = block(self.service, "private fun failAndStop(", "private fun stopPsiphonTunnel")
+        rc = fail.index("reconnectRequested.compareAndSet(true, false)")
+        branch = fail[rc:]
+        self.assertIn("if (refused != null) repostNotification()", branch)
 
     def test_a_new_start_forgets_the_previous_refusal(self):
         start = block(self.service, "private fun startTunnel(", "currentProtocol = ")
@@ -146,8 +187,10 @@ class Item4NoProfileNeverDeletesTheHealthyOne(unittest.TestCase):
     def test_record_no_profile_asks_for_a_healthy_profile_first(self):
         fn = block(self.split, "fun recordNoProfile(context: Context)", "fun forgetMeasurements(")
         self.assertIn("cachedProfile(context) != null", fn)
+        write = ".putString(PROFILE_PREFIX + networkKey(context), NO_PROFILE)"
+        self.assertIn(write, fn)
         self.assertLess(
-            fn.index("cachedProfile(context) != null"), fn.index("NO_PROFILE"),
+            fn.index("cachedProfile(context) != null"), fn.index(write),
             "a stored healthy profile is kept; only a network without one is recorded as unavailable",
         )
 

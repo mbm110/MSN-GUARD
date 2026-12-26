@@ -350,6 +350,8 @@ object Strings {
         ),
         "Connection degraded" to Triple("Connection degraded", "اتصال ضعیف شده است", "连接质量下降"),
         "Connection failed" to Triple("Connection failed", "اتصال ناموفق بود", "连接失败"),
+        // 3.5.59 item 3: the notification's Back after a refused V2 start.
+        "Back" to Triple("Back", "بازگشت", "返回"),
         "Connection mode" to Triple("Connection mode", "حالت اتصال", "连接模式"),
         "Control saved MASQUE gateway discovery data" to Triple("Control saved MASQUE gateway discovery data", "مدیریت داده‌های ذخیره‌شده شناسایی درگاه‌های MASQUE", "管理已保存的 MASQUE 网关探测数据"),
         "Core" to Triple("Core", "هسته", "核心"),

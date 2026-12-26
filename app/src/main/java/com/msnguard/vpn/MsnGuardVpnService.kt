@@ -278,6 +278,12 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
     @Volatile private var pinnedV2Id: String? = null
 
     /**
+     * 3.5.59 item 3: why the last V2 start was refused, while the refusal row
+     * is up. Null on every other failure and at the start of every new start.
+     */
+    @Volatile private var v2RefusalReason: String? = null
+
+    /**
      * [storedConfig] without the exit pin, kept so retries can drop a dead pin.
      *
      * storedConfig carries the pin because that config is the one actually
@@ -959,6 +965,8 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         const val ACTION_CANCEL_CONNECT = "com.msnguard.vpn.CANCEL_CONNECT"
         const val ACTION_PAUSE = "com.msnguard.vpn.PAUSE"
         const val ACTION_RECONNECT = "com.msnguard.vpn.RECONNECT"
+        /** 3.5.59 item 3: the notification's Back after a refused V2 start. */
+        const val ACTION_V2_REFUSAL_BACK = "com.msnguard.vpn.V2_REFUSAL_BACK"
         const val ACTION_NOTIFICATION_HEALTH = "com.msnguard.vpn.NOTIFICATION_HEALTH"
         // The UI's verification gate reports its phase so the notification row
         // and the screen never disagree (the row must not say Connected while
@@ -2504,6 +2512,9 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         // and scheduleAutoReconnect's own CONNECTING is the honest report there. The
         // sealed branches below send their own terminal status when no retry is due.
         val sealing = armed || keepSeal
+        // 3.5.59 item 3: a refused V2 start keeps the service (and its row) up
+        // with a Back action — the refusal row must not be a dead end.
+        val refused = v2RefusalReason
         if (!(sealing && mayRetry)) {
             sendStatus(STATUS_FAILED, detail)
         }
@@ -2511,7 +2522,7 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         // Keeping the service alive is a precondition of the seal: stopSelf()
         // releases the blocking TUN's fd and the OS restores carrier networking,
         // which is the leak the switch exists to prevent.
-        stopTunnel(notify = false, teardownService = !sealing)
+        stopTunnel(notify = false, teardownService = !sealing && refused == null)
         // A quick reconnect owns the service: Psiphon, Tor, SHARD and the chain all
         // report a mid-teardown failure through here, and killing the service would
         // strand the restart the user just asked for — the same defect the native
@@ -2522,6 +2533,9 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         // leaving a dead session behind a live notification.
         if (reconnectRequested.compareAndSet(true, false)) {
             ConnectionLog.record("Failure during a quick reconnect; service kept alive")
+            // 3.5.59 item 3: a refused reconnect still gets the Back row instead
+            // of the stale Reconnect one it used to keep.
+            if (refused != null) repostNotification()
             return
         }
         // The seal goes up AFTER the teardown, never before, or stopTunnel's own
@@ -2574,6 +2588,14 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         if (mayRetry) {
             ConnectionLog.record("Auto-reconnect attempt failed; scheduling next retry")
             scheduleAutoReconnect(detail)
+            return
+        }
+        // 3.5.59 item 3: a refused V2 start re-posts its row with Back + Disconnect
+        // and keeps the service, so the notification is a way back instead of a
+        // dead end that can only replay the same refusal.
+        if (refused != null) {
+            ConnectionLog.record("V2 refused: the row keeps a Back action")
+            repostNotification()
             return
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -2937,12 +2959,19 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         }
         when (intent?.action) {
             ACTION_CONNECT -> intent.getStringExtra(EXTRA_CONFIG)?.let { config ->
-                savedSettingsSession = intent.getStringExtra(EXTRA_SAVED_SETTINGS_SESSION)
-                savedV2Session = intent.getStringExtra(EXTRA_SAVED_V2_SESSION)
-                // 3.5.51 item 1: a fresh user-initiated start pins the link the
-                // activity sent (the card the user tapped); a reconnect starts
-                // that same link.
-                pinnedV2Id = savedV2Session?.takeIf { it.isNotBlank() }
+                // 3.5.59 item 2: the quick-settings tile sends the same
+                // ACTION_CONNECT with no session extras; only the activity's
+                // own start may move the session or the pin it carries.
+                if (intent.hasExtra(EXTRA_SAVED_SETTINGS_SESSION)) {
+                    savedSettingsSession = intent.getStringExtra(EXTRA_SAVED_SETTINGS_SESSION)
+                }
+                if (V2Session.connectMovesPin(intent.hasExtra(EXTRA_SAVED_V2_SESSION))) {
+                    savedV2Session = intent.getStringExtra(EXTRA_SAVED_V2_SESSION)
+                    // 3.5.51 item 1: a fresh user-initiated start pins the link
+                    // the activity sent (the card the user tapped); a reconnect
+                    // starts that same link.
+                    pinnedV2Id = savedV2Session?.takeIf { it.isNotBlank() }
+                }
                 // A fresh user-initiated connect clears both the "user switched it
                 // off" latch and the backoff counter, so a manual retry always
                 // starts from the first, shortest delay.
@@ -2968,6 +2997,23 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                 stopRequested.set(true)
                 try { getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID) } catch (_: Exception) {}
                 stopTunnel()
+            }
+            ACTION_V2_REFUSAL_BACK -> {
+                // 3.5.59 item 3: the notification's Back after a refused V2 start.
+                // It drops the refused pin and returns to the state before the
+                // start — disconnected, no pin — so the next connect reads the
+                // current selection instead of replaying the refused link.
+                ConnectionLog.record("V2 refusal: Back — dropping the refused pin")
+                pinnedV2Id = V2Session.pinAfterBack()
+                savedV2Session = null
+                v2RefusalReason = null
+                userInitiatedStop.set(true)
+                paused.set(false)
+                reconnectRequested.set(false)
+                cancelAutoReconnect()
+                sendStatus(STATUS_DISCONNECTED)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
             }
             ACTION_DISCONNECT -> {
                 // 3.5.51 piece-two fix 2, item 1: a stop that is not the DNS
@@ -4210,7 +4256,10 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     // after a refusal (V2Session.pinAfterRefusal keeps it); the
                     // start ends here with no retry of its own (the catch below
                     // fails with allowAutoReconnect = false).
+                    // 3.5.59 item 3: the refusal is named too, so the notification
+                    // keeps a Back action instead of dead-ending on Reconnect.
                     pinnedV2Id = V2Session.pinAfterRefusal(pinnedV2Id, why)
+                    v2RefusalReason = why
                     error(why)
                 }
                 pinnedV2Id = V2Session.key(cardId.orEmpty(), link)
@@ -6396,6 +6445,8 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // Fresh diagnostics state for this session: establish time is re-stamped
         // when the new TUN lands, and the one-shot tunnel probe re-arms.
         TunnelDiagnostics.resetSession()
+        // 3.5.59 item 3: a new start supersedes the refusal row of the last one.
+        v2RefusalReason = null
         // A start supersedes any pending retry, whoever asked for it.
         reconnectTask?.cancel(false)
         reconnectTask = null
@@ -9233,7 +9284,15 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // lookup, or the service's own probe through the tunnel, so every
         // transport can name its exit even with the app closed.
         val method = prettyProtocol()
-        val subtitle = if (currentCountryIso.isNotBlank()) "$method-$currentCountryIso" else method
+        // 3.5.59 item 3: a refused V2 start names its refusal on the row, which
+        // keeps a Back action to drop the refused pin and return to the state
+        // before the start.
+        val refusal = v2RefusalReason
+        val subtitle = when {
+            refusal != null -> refusal
+            currentCountryIso.isNotBlank() -> "$method-$currentCountryIso"
+            else -> method
+        }
 
         // Proxy mode must not claim "VPN connected": nothing is tunnelled device-wide,
         // and a user who reads that and then finds Chrome on their real IP would be
@@ -9246,6 +9305,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
         // that cannot both be true. The state goes in the title, not just the
         // button, because a button caption is easy to miss.
         val title = when {
+            refusal != null -> Strings.t("Connection failed")
             isPaused -> Strings.t("Paused")
             proxyMode -> Strings.tf("SOCKS proxy on %s", CoreConfig.proxyListenPort(this))
             // 3.2.44: the row must not claim a tunnel the screen is still
@@ -9274,15 +9334,30 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             // content — the exact case the user is complaining about.
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
-            .addAction(android.R.drawable.ic_media_pause,
+
+        if (refusal != null) {
+            // 3.5.59 item 3: Back drops the refused pin and returns the app to
+            // the state before the start; there is no Reconnect that would only
+            // replay the same refusal.
+            val backIntent = Intent(this, MsnGuardVpnService::class.java).apply {
+                action = ACTION_V2_REFUSAL_BACK
+            }
+            val backPendingIntent = PendingIntent.getService(
+                this, 5, backIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(android.R.drawable.ic_menu_revert, Strings.t("Back"), backPendingIntent)
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, Strings.t("Disconnect"), disconnectPendingIntent)
+        } else {
+            builder.addAction(android.R.drawable.ic_media_pause,
                 if (isPaused) Strings.t("Reconnect") else Strings.t("Pause"),
                 pausePendingIntent)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, Strings.t("Disconnect"), disconnectPendingIntent)
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, Strings.t("Disconnect"), disconnectPendingIntent)
 
-        // While the tunnel is paused the Reconnect entry point is the Pause slot
-        // itself, so the separate Reconnect action is hidden rather than duplicated.
-        if (!isPaused) {
-            builder.addAction(android.R.drawable.ic_menu_revert, Strings.t("Reconnect"), reconnectPendingIntent)
+            // While the tunnel is paused the Reconnect entry point is the Pause slot
+            // itself, so the separate Reconnect action is hidden rather than duplicated.
+            if (!isPaused) {
+                builder.addAction(android.R.drawable.ic_menu_revert, Strings.t("Reconnect"), reconnectPendingIntent)
+            }
         }
 
         // The session timer, ticked by the system rather than by us.

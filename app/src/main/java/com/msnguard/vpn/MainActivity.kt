@@ -3149,9 +3149,11 @@ class MainActivity : Activity() {
         val entry = AetherLinkStore.all(this).firstOrNull { it.id == id } ?: return
         val settings = (AetherLink.parse(entry.link) as? AetherLink.Outcome.Ok)?.settings ?: return
         // Selecting is not applying: keep a running tunnel's configuration intact.
+        // 3.5.59 item 1: applying an aether link no longer clears the user's V2
+        // selection — it stays selected, so there is a way back to the config
+        // they had before this settings link.
         preferences().edit()
             .putString(SETTINGS_LINK_SELECTED, id)
-            .remove(V2Configs.SELECTED_KEY)
             .apply()
         if (!TunnelStatus.isActive() && visualState != OrbitDialView.State.CONNECTING) {
             // 3.5.32: card pick, card button and the main button all use the
@@ -3503,8 +3505,12 @@ class MainActivity : Activity() {
             // The DNS page's selected card decides what this transport is
             // called: a saved V2Ray-family config names its own type, and the
             // DNS engine's name is only for the DNS configs themselves.
-            selectedV2Config()?.let { entry ->
-                V2Configs.parseLine(entry.link)?.let { return V2Configs.typeLabel(it) }
+            // 3.5.59 item 1: a selected settings link owns the bar outright, and
+            // the V2 selection it no longer clears must not name this transport.
+            if (selectedSettingsLink() == null) {
+                selectedV2Config()?.let { entry ->
+                    V2Configs.parseLine(entry.link)?.let { return V2Configs.typeLabel(it) }
+                }
             }
             return activeDnsEngineLabel()
         }

@@ -240,6 +240,7 @@ internal object RussianStrings {
         "Auto reconnect" to "Автоподключение",
         "Automatic" to "Автоматически",
         "BACKUP" to "РЕЗЕРВНАЯ КОПИЯ",
+        "Back" to "Назад",
         "Back up settings" to "Создать резервную копию настроек",
         "Balanced" to "Сбалансированный",
         "Balanced — normal data usage, moderate speed" to "Сбалансированный — обычный расход трафика, средняя скорость",
