@@ -1375,7 +1375,10 @@ mod tests {
     /// HTTP/2 choice is the h2 lane alone and not one h3 candidate is built.
     #[tokio::test]
     async fn the_stored_rows_reach_the_mapping_with_their_chosen_flags() {
+        // The TLS option hold clears AETHER_MASQUE_HTTP2 (the carrier), so this
+        // test takes that hold too: upstream first, as the hold asks.
         let _setting = upstream::hold_setting().await;
+        let _options = crate::tls::hold_options().await;
         crate::settings::set("AETHER_MASQUE_HTTP2_CHOSEN", "1");
         crate::settings::set("AETHER_MASQUE_HTTP2", "1");
         crate::settings::set("AETHER_IP_CHOSEN", "1");
