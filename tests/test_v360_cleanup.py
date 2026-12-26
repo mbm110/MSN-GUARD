@@ -28,6 +28,11 @@ def block(text, start, end):
     return text[i:text.index(end, i)]
 
 
+def head(text, start, length):
+    i = text.index(start)
+    return text[i:i + length]
+
+
 class DeadPathsTest(unittest.TestCase):
     def setUp(self):
         self.configs = read("ShardConfigs.kt")
@@ -71,6 +76,43 @@ class IndependentResultTest(unittest.TestCase):
         # user-visible lastError it always was, then drops the candidate
         split = block(self.manager, "private fun startSmartSplit(", "private fun awaitListener(")
         self.assertIn('lastError = "Smart Split ${profile.attempt}: ', split)
+
+
+class CallSitesTest(unittest.TestCase):
+    """3.5.60 audit: the one build's real call sites are counted and each one is
+    pinned, so deleting a real call site — or its answer handling — turns this
+    suite red instead of passing quietly."""
+
+    def test_the_one_build_has_exactly_seven_real_call_sites(self):
+        total = 0
+        per_file = {}
+        for path in sorted(SRC.rglob("*.kt")):
+            text = path.read_text(encoding="utf-8")
+            n = text.count("checkAndBuild(") - text.count("fun checkAndBuild(")
+            if n:
+                per_file[path.name] = n
+            total += n
+        self.assertEqual(7, total, per_file)
+        self.assertEqual({"ShardManager.kt": 3, "WarpExitManager.kt": 1,
+                          "WarpIdentityFetcher.kt": 2, "ShardRealDelayTester.kt": 1}, per_file)
+
+    def test_every_call_site_takes_the_answer_as_its_own_value(self):
+        manager = read("ShardManager.kt")
+        self.assertIn("val checked = checkAndBuild(", head(manager, "fun startPinned(", 3000))
+        self.assertIn(
+            "val checked = checkAndBuild(context, node, listenHost, port, logLevel, browserDnsTcp = true)",
+            manager)
+        self.assertIn("val checked = checkAndBuild(", head(manager, "private fun startSmartSplit(", 6000))
+        self.assertEqual(3, manager.count("if (checked !is Checked.Built)"))
+        warp = read("WarpExitManager.kt")
+        self.assertIn("val checked = ShardManager.checkAndBuild(", warp)
+        self.assertIn("if (checked !is ShardManager.Checked.Built)", warp)
+        fetcher = read("WarpIdentityFetcher.kt")
+        self.assertEqual(2, fetcher.count("val checked = ShardManager.checkAndBuild("))
+        self.assertEqual(1, fetcher.count("if (checked !is ShardManager.Checked.Built)"))
+        self.assertEqual(1, fetcher.count("(checked as? ShardManager.Checked.Built)?.text ?: checked.problem"))
+        tester = read("ShardRealDelayTester.kt")
+        self.assertIn("(checked as? ShardManager.Checked.Built)?.text ?: checked.problem", tester)
 
 
 if __name__ == "__main__":
