@@ -615,6 +615,10 @@ pub(crate) async fn run_gool_tunnel(
             outer: true,
             startup: masque_startup_timeout(),
             label: "outer",
+            min_path_mtu: 0,
+            candidate: false,
+            opener: None,
+            fingerprint: None,
         },
     );
     let mut outer = nat64_stage(strict, "outer", outer).await?;

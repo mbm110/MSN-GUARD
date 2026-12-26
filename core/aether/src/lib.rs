@@ -17,6 +17,8 @@ pub mod https;
 pub mod lastconn;
 pub mod masque;
 pub mod masque_h2;
+pub mod masque_race;
+pub mod masque_settings;
 mod modes;
 pub mod nat64;
 pub mod netstack;

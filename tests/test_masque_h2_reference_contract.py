@@ -45,7 +45,9 @@ def test_new_masque_identity_enables_warp_before_save():
 
 def test_h2_applies_fingerprint_to_context_and_connection_options():
     block = (ROOT / "core/aether/src/masque_h2.rs").read_text(encoding="utf-8")
-    assert "let fingerprint = tls::Fingerprint::configured();" in block
+    # One snapshot per connect: the race hands every candidate the same
+    # fingerprint, and a tunnel with none reads the options once, here.
+    assert "unwrap_or_else(tls::Fingerprint::configured)" in block
     assert "fingerprint.apply(&mut builder, H2_ALPN)?;" in block
 
 

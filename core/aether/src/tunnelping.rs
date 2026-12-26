@@ -152,6 +152,8 @@ pub async fn masque_http_ping(p: &MasquePingParams, timeout: Duration) -> Result
                 expected_pins: crate::consts::MASQUE_PINS,
                 ech_config_list: p.ech_config_list.clone(),
                 wire: Some(std::sync::Arc::new(crate::fragment::WireStats::default())),
+                accept_on_connect: false,
+                fingerprint: None,
             };
             AbortGuard(tokio::spawn(masque_h2::run(
                 h2cfg,
@@ -173,6 +175,8 @@ pub async fn masque_http_ping(p: &MasquePingParams, timeout: Duration) -> Result
                 quiet: true,
                 max_datagram: quic::MAX_DATAGRAM_SIZE,
                 opener: p.opener,
+                min_path_mtu: 0,
+                fingerprint: None,
             };
             AbortGuard(tokio::spawn(quic::run(
                 cfg,

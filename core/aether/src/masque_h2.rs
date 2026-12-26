@@ -103,6 +103,13 @@ pub struct H2TunnelConfig {
     /// them: the keepalive's proof is then a line in the log that says how many
     /// bytes left and how many came back around the PING, instead of a claim.
     pub wire: Option<std::sync::Arc<crate::fragment::WireStats>>,
+    /// A race candidate is ready when the connect request is accepted — the
+    /// handshake, the pin and the 200 — without waiting for a probe round-trip.
+    pub accept_on_connect: bool,
+    /// The TLS fingerprint snapshot this tunnel uses: a race candidate carries
+    /// the one snapshot of its round, so the h2 candidates send the same
+    /// ClientHello shape as the h3 ones; `None` reads the options fresh.
+    pub fingerprint: Option<tls::Fingerprint>,
 }
 
 fn log_or_debug(quiet: bool, msg: String) {
@@ -164,8 +171,12 @@ fn build_tls(cfg: &H2TunnelConfig) -> Result<boring::ssl::ConnectConfiguration> 
     let mut builder =
         SslConnector::builder(SslMethod::tls()).map_err(|e| AetherError::Tls(e.to_string()))?;
 
-    // The core's TLS fingerprint, with what the TLS options change of it.
-    let fingerprint = tls::Fingerprint::configured();
+    // The core's TLS fingerprint, with what the TLS options change of it: the
+    // snapshot the round pinned, or the options read fresh here.
+    let fingerprint = cfg
+        .fingerprint
+        .clone()
+        .unwrap_or_else(tls::Fingerprint::configured);
     fingerprint.apply(&mut builder, H2_ALPN)?;
 
     let cert = X509::from_pem(&cfg.cert_pem).map_err(|e| AetherError::Tls(e.to_string()))?;
@@ -626,7 +637,7 @@ pub async fn run(
 ) -> Result<()> {
     let (outbound_rx, inbound_tx, mut ctrl_rx) = internals.into_parts();
     let quiet = cfg.quiet;
-    let data_check = masque::data_check_enabled();
+    let data_check = masque::data_check_enabled() && !cfg.accept_on_connect;
     let mut ready_tx = ready_tx;
     let mut ready_fired = false;
     let mut validate_successes: u32 = 0;

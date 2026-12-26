@@ -564,6 +564,7 @@ object IdentityProvisioner {
             appendLine("organization = " + quoted(account?.optString("organization").orEmpty()))
             appendLine("gateway_proxy = " + quoted(services?.optString("http_proxy").orEmpty()))
             appendLine("assigned_endpoint = " + quoted(endpoint))
+            appendLine("account_type = " + quoted(account?.optString("account_type").orEmpty()))
         }
     }
 

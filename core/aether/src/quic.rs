@@ -79,6 +79,39 @@ pub struct TunnelConfig {
     pub quiet: bool,
     pub max_datagram: usize,
     pub opener: Opener,
+    /// Minimum path capacity the tunnel must report before it is called ready.
+    /// Zero means no check; the race's h3 candidates ask for 1280 bytes.
+    pub min_path_mtu: usize,
+    /// The TLS fingerprint snapshot this tunnel uses. A race candidate carries
+    /// the one snapshot of its round, so every candidate of that round sends
+    /// the same ClientHello shape; `None` reads the options fresh.
+    pub fingerprint: Option<crate::tls::Fingerprint>,
+}
+
+/// The last checks before a race candidate is called ready. A normal tunnel
+/// (minimum zero) skips both: its readiness keeps its own rule.
+fn candidate_ready_error(
+    conn: &mut quiche::Connection,
+    h3_conn: Option<&h3::Connection>,
+    minimum: usize,
+) -> Option<AetherError> {
+    if minimum == 0 {
+        return None;
+    }
+    if !h3_conn.is_some_and(|h3| h3.dgram_enabled_by_peer(conn)) {
+        let _ = conn.close(true, 0x101, b"datagram not enabled by peer");
+        return Some(AetherError::Masque(
+            "the peer did not enable http/3 datagrams".to_string(),
+        ));
+    }
+    let capacity = conn.max_send_udp_payload_size();
+    if capacity < minimum {
+        let _ = conn.close(true, 0x100, b"path capacity below minimum");
+        return Some(AetherError::Masque(format!(
+            "path capacity {capacity} bytes is below the {minimum}-byte minimum"
+        )));
+    }
+    None
 }
 
 impl TunnelConfig {
@@ -156,11 +189,12 @@ fn connect(
     peer: SocketAddr,
     config: &mut quiche::Config,
     ech: Option<&[u8]>,
+    fingerprint: &tls::Fingerprint,
 ) -> Result<quiche::Connection> {
     let scid_bytes = random_scid();
     let scid = quiche::ConnectionId::from_ref(&scid_bytes);
     let mut conn = quiche::connect(Some(sni), &scid, local, peer, config)?;
-    tls::prepare_quic(&mut conn)?;
+    tls::prepare_quic_with(&mut conn, fingerprint)?;
     if let Some(ech) = ech {
         tls::inject_ech(&mut conn, ech)?;
     }
@@ -315,7 +349,9 @@ pub async fn run(
 ) -> Result<()> {
     let peer = cfg.peer;
     let quiet = cfg.quiet;
-    let data_check = masque::data_check_enabled();
+    // A race candidate (minimum > 0) is ready at CONNECT acceptance, on the
+    // peer's datagram support and the path's own capacity — not on a probe.
+    let data_check = masque::data_check_enabled() && cfg.min_path_mtu == 0;
     let mut ready_tx = ready_tx;
     let mut ready_fired = false;
     let mut validate_deadline: Option<Instant> = None;
@@ -339,11 +375,18 @@ pub async fn run(
     let mut readers = ReaderGuard::default();
     readers.push(spawn_reader(init_sock, local, net_tx.clone()));
 
+    // One snapshot for this whole tunnel: a race candidate carries the
+    // snapshot of its round, every other tunnel reads the options here, once.
+    let fingerprint = cfg
+        .fingerprint
+        .clone()
+        .unwrap_or_else(tls::Fingerprint::configured);
     let mut config = tls::build_config(&TlsParams {
         cert_pem: &cfg.cert_pem,
         key_pem: &cfg.key_pem,
         pin_endpoint: true,
         expected_pins: consts::MASQUE_PINS,
+        fingerprint: Some(fingerprint.clone()),
     })?;
 
     let datagram = cfg.datagram_budget();
@@ -352,7 +395,7 @@ pub async fn run(
 
     let mut current_ech = cfg.ech_config_list.clone();
 
-    let mut conn = connect(&cfg.sni, local, peer, &mut config, current_ech.as_deref())?;
+    let mut conn = connect(&cfg.sni, local, peer, &mut config, current_ech.as_deref(), &fingerprint)?;
     if let Some(ref ech) = current_ech {
         log::info!("ech config injected ({} bytes)", ech.len());
     }
@@ -518,6 +561,9 @@ pub async fn run(
                     "[*] validating masque data-plane before exposing socks5".to_string(),
                 );
             } else if !ready_fired {
+                if let Some(error) = candidate_ready_error(&mut conn, h3_conn.as_ref(), cfg.min_path_mtu) {
+                    return Err(error);
+                }
                 ready_fired = true;
                 if let Some(tx) = ready_tx.take() {
                     let _ = tx.send(());
@@ -554,6 +600,9 @@ pub async fn run(
                 masque::DATA_PROBE_REQUIRED_SUCCESSES
             );
             if validate_successes >= masque::DATA_PROBE_REQUIRED_SUCCESSES {
+                if let Some(error) = candidate_ready_error(&mut conn, h3_conn.as_ref(), cfg.min_path_mtu) {
+                    return Err(error);
+                }
                 ready_fired = true;
                 validate_deadline = None;
                 if let Some(tx) = ready_tx.take() {
@@ -589,7 +638,7 @@ pub async fn run(
                 ech_retried = true;
                 current_ech = Some(retry);
 
-                conn = connect(&cfg.sni, local, peer, &mut config, current_ech.as_deref())?;
+                conn = connect(&cfg.sni, local, peer, &mut config, current_ech.as_deref(), &fingerprint)?;
 
                 h3_conn = None;
                 req_stream = None;
@@ -908,11 +957,13 @@ pub async fn verify_masque(p: &VerifyParams) -> Result<Duration> {
     sock.connect(crate::upstream::relay_target(local, p.peer))
         .await?;
 
+    let fingerprint = tls::Fingerprint::configured();
     let mut config = tls::build_config(&TlsParams {
         cert_pem: &p.cert_pem,
         key_pem: &p.key_pem,
         pin_endpoint: true,
         expected_pins: consts::MASQUE_PINS,
+        fingerprint: Some(fingerprint.clone()),
     })?;
 
     // A key that cannot be set fails the check: left aside, the name would go in the clear.
@@ -922,6 +973,7 @@ pub async fn verify_masque(p: &VerifyParams) -> Result<Duration> {
         p.peer,
         &mut config,
         p.ech_config_list.as_deref(),
+        &fingerprint,
     )?;
     let mut ech_retried = false;
 
@@ -1075,7 +1127,7 @@ pub async fn verify_masque(p: &VerifyParams) -> Result<Duration> {
                 );
                 tls::adopt_ech_retry(&retry);
                 ech_retried = true;
-                conn = connect(&p.sni, local, p.peer, &mut config, Some(retry.as_slice()))?;
+                conn = connect(&p.sni, local, p.peer, &mut config, Some(retry.as_slice()), &fingerprint)?;
                 h3_conn = None;
                 req_stream = None;
                 flush_connected(&mut conn, &sock).await?;

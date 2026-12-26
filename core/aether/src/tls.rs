@@ -1169,8 +1169,15 @@ const ALPN_H3_WIRE: &[u8] = b"\x02h3";
 /// Gives `conn`, a QUIC connection, before its first packet, what the fingerprint sets on each
 /// connection, see `Fingerprint::prepare`; `build_config` set up the rest.
 pub fn prepare_quic(conn: &mut quiche::Connection) -> Result<()> {
+    prepare_quic_with(conn, &Fingerprint::configured())
+}
+
+/// The same, with the fingerprint the caller pinned for this round: every
+/// candidate of a race uses this one snapshot instead of reading the options
+/// again for each of them.
+pub fn prepare_quic_with(conn: &mut quiche::Connection, fingerprint: &Fingerprint) -> Result<()> {
     let ssl: &mut SslRef = conn.as_mut();
-    Fingerprint::configured().prepare(ssl, ALPN_H3_WIRE)
+    fingerprint.prepare(ssl, ALPN_H3_WIRE)
 }
 
 /// The variables of the options the handshakes are made with: those of the fingerprint, and
@@ -1241,6 +1248,21 @@ pub struct TlsParams<'a> {
     /// This allows the TLS handshake to succeed even when SNI is spoofed for DPI bypass,
     /// while still preventing MITM attacks.
     pub expected_pins: &'a [consts::Pin],
+    /// The fingerprint this handshake must use, when the caller pinned one for
+    /// a whole round (a race candidate does: one snapshot, every candidate).
+    /// `None` reads the options fresh, as before.
+    pub fingerprint: Option<Fingerprint>,
+}
+
+impl TlsParams<'_> {
+    /// The one fingerprint this handshake is built with: the pinned snapshot
+    /// when there is one, the options read fresh otherwise.
+    pub(crate) fn fingerprint(&self) -> Fingerprint {
+        match &self.fingerprint {
+            Some(snapshot) => snapshot.clone(),
+            None => Fingerprint::configured(),
+        }
+    }
 }
 
 pub(crate) fn verify_enabled() -> bool {
@@ -1324,6 +1346,7 @@ fn install_pins(builder: &mut SslContextBuilder, expected_pins: &[consts::Pin]) 
                 Ok(())
             }
             None => {
+                PIN_REJECTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 warn_unpinned(&hash);
                 Err(SslVerifyError::Invalid(
                     boring::ssl::SslAlert::CERTIFICATE_UNKNOWN,
@@ -1331,6 +1354,15 @@ fn install_pins(builder: &mut SslContextBuilder, expected_pins: &[consts::Pin]) 
             }
         }
     });
+}
+
+static PIN_REJECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times this process has rejected a key against the pinned set.
+/// The race reads it before and after a candidate so that a rejection the
+/// handshake only logs still counts as a pin mismatch for that candidate.
+pub(crate) fn pin_rejections() -> u64 {
+    PIN_REJECTIONS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 fn warn_unpinned(key: &[u8; 32]) {
@@ -1362,7 +1394,7 @@ pub fn build_config(params: &TlsParams) -> Result<quiche::Config> {
     let mut alpn = Vec::with_capacity(consts::ALPN_H3.len() + 1);
     alpn.push(consts::ALPN_H3.len() as u8);
     alpn.extend_from_slice(consts::ALPN_H3);
-    Fingerprint::configured().apply(&mut builder, &alpn)?;
+    params.fingerprint().apply(&mut builder, &alpn)?;
     // QUIC carries TLS 1.3 alone, so the TLS 1.2 suites of --tls-ciphers never show here.
     builder
         .set_min_proto_version(Some(SslVersion::TLS1_3))
@@ -2143,6 +2175,50 @@ mod tests {
                  the clear"
             )
         );
+    }
+
+    /// One snapshot for the whole round: a handshake built with the pinned
+    /// fingerprint sends that one shape even when the options change under it,
+    /// and one built with none reads the options fresh, as before.
+    #[tokio::test]
+    async fn a_pinned_fingerprint_is_the_one_every_candidate_of_the_round_uses() {
+        let _options = hold_options().await;
+        crate::settings::remove("AETHER_TLS_GROUPS");
+        crate::settings::remove("AETHER_DISABLE_GREASE");
+        let snapshot = Fingerprint::configured();
+        crate::settings::set("AETHER_TLS_GROUPS", "X25519:P-256");
+        crate::settings::set("AETHER_DISABLE_GREASE", "1");
+        let pinned = TlsParams {
+            cert_pem: b"",
+            key_pem: b"",
+            pin_endpoint: false,
+            expected_pins: &[],
+            fingerprint: Some(snapshot.clone()),
+        };
+        assert_eq!(
+            pinned.fingerprint(),
+            snapshot,
+            "the round's one snapshot, whatever the options say now"
+        );
+        let fresh = TlsParams {
+            cert_pem: b"",
+            key_pem: b"",
+            pin_endpoint: false,
+            expected_pins: &[],
+            fingerprint: None,
+        };
+        assert_eq!(
+            fresh.fingerprint(),
+            Fingerprint::configured(),
+            "no snapshot: the options, as before"
+        );
+        assert_ne!(
+            fresh.fingerprint(),
+            snapshot,
+            "the options really did change under the snapshot"
+        );
+        crate::settings::remove("AETHER_TLS_GROUPS");
+        crate::settings::remove("AETHER_DISABLE_GREASE");
     }
 
     #[tokio::test]

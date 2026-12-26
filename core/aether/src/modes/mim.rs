@@ -173,6 +173,10 @@ async fn run_masque_in_masque(
             outer: true,
             startup: masque_startup_timeout(),
             label: "outer",
+            min_path_mtu: 0,
+            candidate: false,
+            opener: None,
+            fingerprint: None,
         },
     )
     .await?;
@@ -214,6 +218,10 @@ async fn run_masque_in_masque(
                 outer: false,
                 startup: mim_inner_startup(),
                 label: "inner",
+                min_path_mtu: 0,
+                candidate: false,
+                opener: None,
+                fingerprint: None,
             },
         )
         .await

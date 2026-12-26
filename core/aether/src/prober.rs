@@ -976,6 +976,8 @@ fn h2_config(
         // the socket: the keepalive then dates the frame itself instead of
         // assuming it left.
         wire: Some(std::sync::Arc::new(crate::fragment::WireStats::default())),
+        accept_on_connect: false,
+        fingerprint: None,
     }
 }
 

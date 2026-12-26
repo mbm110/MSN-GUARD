@@ -485,6 +485,8 @@ async fn open_carrier(cfg: &TunnelConfig) -> Result<Carrier> {
         quiet: true,
         max_datagram: cfg.max_datagram,
         opener: cfg.opener,
+        min_path_mtu: 0,
+        fingerprint: cfg.fingerprint.clone(),
     };
     let stack = crate::netstack::spawn(
         &format!("{}/32", cfg.local_ipv4),
@@ -626,6 +628,8 @@ async fn open_bootstrap_h2(cfg: &TunnelConfig, via: &Via) -> Result<BootstrapH2>
             ech_config_list: cfg.ech_config_list.clone(),
             // The assisted handshake does not prove a keepalive here.
             wire: None,
+            accept_on_connect: false,
+            fingerprint: cfg.fingerprint.clone(),
         };
         let task = tokio::spawn(crate::upstream::through(
             upstream.clone(),
@@ -897,11 +901,16 @@ async fn run_with_bootstrap(
     let inner_port: u16 = 40_000 + (rand::rng().random::<u16>() % 20_000);
     let logical_local = SocketAddr::V4(SocketAddrV4::new(cfg.local_ipv4, inner_port));
 
+    let fingerprint = cfg
+        .fingerprint
+        .clone()
+        .unwrap_or_else(tls::Fingerprint::configured);
     let mut config = tls::build_config(&TlsParams {
         cert_pem: &cfg.cert_pem,
         key_pem: &cfg.key_pem,
         pin_endpoint: true,
         expected_pins: consts::MASQUE_PINS,
+        fingerprint: Some(fingerprint.clone()),
     })?;
     let datagram = cfg.datagram_budget();
     config.set_max_send_udp_payload_size(datagram);
@@ -917,7 +926,7 @@ async fn run_with_bootstrap(
             rand::rng().fill_bytes(&mut scid_bytes);
             let scid = quiche::ConnectionId::from_ref(&scid_bytes);
             let mut c = quiche::connect(Some(&cfg.sni), &scid, logical_local, peer, config)?;
-            tls::prepare_quic(&mut c)?;
+            tls::prepare_quic_with(&mut c, &fingerprint)?;
             if let Some(e) = ech {
                 tls::inject_ech(&mut c, e)?;
             }

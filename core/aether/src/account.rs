@@ -154,6 +154,9 @@ pub struct Identity {
     pub organization: String,
     pub gateway_proxy: String,
     pub assigned_endpoint: String,
+    /// The account type the registration reported ("free", "plus", ...). Empty
+    /// when nothing ever reported it: the race then counts as free and says so.
+    pub account_type: String,
     pub refused: bool,
 }
 
@@ -266,6 +269,7 @@ pub(crate) fn handshake_identity() -> Identity {
         organization: String::new(),
         gateway_proxy: String::new(),
         assigned_endpoint: String::new(),
+        account_type: String::new(),
         refused: false,
     }
 }
@@ -1109,6 +1113,7 @@ pub async fn refresh_profile(identity: Identity) -> Identity {
     let organization = reg.account.organization.trim().to_string();
     let gateway_proxy = reg.config.services.http_proxy.trim().to_string();
     let assigned_endpoint = endpoint_from(&reg);
+    let account_type = reg.account.account_type.trim().to_string();
 
     if !ipv4.is_empty() && ipv4 != identity.ipv4 {
         log::info!(
@@ -1134,6 +1139,7 @@ pub async fn refresh_profile(identity: Identity) -> Identity {
         organization,
         gateway_proxy,
         assigned_endpoint,
+        account_type,
         refused: false,
         ..identity
     }
@@ -1190,6 +1196,7 @@ fn finish_provision(reg: AccountData, wg_private: [u8; 32]) -> Result<Identity> 
         organization,
         gateway_proxy,
         assigned_endpoint,
+        account_type: reg.account.account_type.trim().to_string(),
         refused: false,
     })
 }
@@ -1410,6 +1417,7 @@ mod tests {
             organization: String::new(),
             gateway_proxy: String::new(),
             assigned_endpoint: String::new(),
+            account_type: String::new(),
             refused: false,
         }
     }

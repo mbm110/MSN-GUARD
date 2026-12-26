@@ -60,6 +60,8 @@ pub struct PersistedIdentity {
     pub gateway_proxy: String,
     #[serde(default)]
     pub assigned_endpoint: String,
+    #[serde(default)]
+    pub account_type: String,
 }
 
 impl From<&Identity> for PersistedIdentity {
@@ -77,6 +79,7 @@ impl From<&Identity> for PersistedIdentity {
                 .encode(id.wg_peer_public_key),
             client_id: base64::engine::general_purpose::STANDARD.encode(id.client_id),
             organization: id.organization.clone(),
+            account_type: id.account_type.clone(),
             gateway_proxy: id.gateway_proxy.clone(),
             assigned_endpoint: id.assigned_endpoint.clone(),
         }
@@ -133,6 +136,7 @@ impl TryFrom<PersistedIdentity> for Identity {
             organization: p.organization,
             gateway_proxy: p.gateway_proxy,
             assigned_endpoint: p.assigned_endpoint,
+            account_type: p.account_type,
             refused: false,
         })
     }
@@ -434,6 +438,7 @@ mod tests {
             organization: "example-team".to_string(),
             gateway_proxy: "172.16.0.1:2480".to_string(),
             assigned_endpoint: "162.159.197.2".to_string(),
+            account_type: String::new(),
             refused: false,
         }
     }

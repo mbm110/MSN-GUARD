@@ -12,7 +12,8 @@ use crate::opener::Opener;
 use crate::prompt::{select_ip_version, select_scan_mode_str, want_quick_reconnect};
 use crate::relay::TaskGuard;
 use crate::{
-    account, consts, dns, exitloc, lastconn, masque_h2, netstack, noize, prober, quic, tls,
+    account, consts, dns, exitloc, lastconn, masque_h2, masque_race, masque_settings, netstack,
+    noize, prober, quic, tls,
 };
 
 pub(crate) async fn resolve_ech() -> Result<Option<Vec<u8>>> {
@@ -178,6 +179,8 @@ async fn verify_name(
             // A verify dial counts its bytes too, so the scan's verdict and the
             // live tunnel's keepalive are measured the same way.
             wire: Some(std::sync::Arc::new(crate::fragment::WireStats::default())),
+            accept_on_connect: false,
+            fingerprint: None,
         };
         return masque_h2::verify_h2(&cfg, std::time::Duration::from_secs(5))
             .await
@@ -212,6 +215,28 @@ pub(crate) async fn run_masque(
     // what makes the saved-gateway check able to see it — a v4 gateway from the
     // previous run must not satisfy a v6 run just because it still answers.
     let requested_ip = scan_settings_from_env().1;
+
+    // The plain direct connect races: fixed anycast pools, both carriers, both
+    // families. Everything else keeps its own path below, and says why.
+    let assigned = if forced.is_none() {
+        team_endpoint().filter(crate::handoff::takes)
+    } else {
+        None
+    };
+    let h2_peer_pinned = crate::settings::var("AETHER_MASQUE_H2_PEER")
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false);
+    match race_exclusion(
+        forced.is_some(),
+        assigned.is_some(),
+        gool_inner.is_some(),
+        h2_peer_pinned,
+        crate::handoff::via().is_some(),
+        crate::upstream::configured().is_some(),
+    ) {
+        Some(reason) => log::info!("[-] MASQUE race not used: {reason}"),
+        None => return run_masque_race(identity, listeners, lastconn_path).await,
+    }
 
     let mut quick_peer: Option<SocketAddr> = None;
 
@@ -573,6 +598,21 @@ pub(crate) struct Hop<'a> {
     pub(crate) outer: bool,
     pub(crate) startup: std::time::Duration,
     pub(crate) label: &'a str,
+    /// Zero unless the caller is a race candidate that must see a path of at
+    /// least this many bytes before it is called ready.
+    pub(crate) min_path_mtu: usize,
+    /// True only for a race candidate: the HTTP/2 face is then won at the
+    /// accepted CONNECT (no data probe), and the HTTP/3 face carries the
+    /// minimum above. Every other dial keeps the behaviour it always had.
+    pub(crate) candidate: bool,
+    /// The opener this hop uses, when the caller pinned one for the round. A
+    /// race candidate pins it: the h3 lane gets the round's one opener, the h2
+    /// lane gets none. `None` reads the stored opener, as before.
+    pub(crate) opener: Option<Opener>,
+    /// The TLS fingerprint snapshot this hop uses. A race candidate carries the
+    /// one snapshot of its round, so every candidate of that round — h3 and h2
+    /// alike — sends the same ClientHello shape. `None` reads the options.
+    pub(crate) fingerprint: Option<tls::Fingerprint>,
 }
 
 pub(crate) async fn establish_masque(
@@ -612,6 +652,10 @@ async fn establish_name(
         outer,
         startup,
         label,
+        min_path_mtu,
+        candidate,
+        opener,
+        fingerprint,
     } = hop;
     let (chans, internals) = quic::channels();
     let quic::Channels {
@@ -657,6 +701,10 @@ async fn establish_name(
             // The live tunnel counts its own socket bytes, so its keepalive log
             // says what left and what came back instead of asserting it.
             wire: Some(std::sync::Arc::new(crate::fragment::WireStats::default())),
+            // A race candidate is won at the accepted request; an ordinary
+            // dial still proves the data plane first.
+            accept_on_connect: candidate,
+            fingerprint: fingerprint.clone(),
         };
         log::info!("[+] [{label}] MASQUE transport: HTTP/2 (TCP) to {peer} (inner mtu {mtu})");
         tokio::spawn(masque_h2::run(
@@ -678,11 +726,19 @@ async fn establish_name(
             local_ipv4: parse_local_v4(&identity.ipv4),
             quiet: false,
             max_datagram: datagram,
+            min_path_mtu,
+            // The opener is an h3 thing alone: this branch is the h3 lane, and
+            // the h2 lane above has no opener field at all. A round that pinned
+            // its opener hands every h3 candidate that one value.
             opener: if outer {
-                crate::opener::current()?
+                match opener {
+                    Some(pinned) => pinned,
+                    None => crate::opener::current()?,
+                }
             } else {
                 Opener::NONE
             },
+            fingerprint: fingerprint.clone(),
         };
         match crate::handoff::via().filter(|_| crate::handoff::enabled_for_hop(outer)) {
             Some(via) => {
@@ -749,6 +805,464 @@ async fn establish_name(
     })
 }
 
+
+/// Why this connect must not race: every reason here is a combination the race
+/// does not model yet, so its behaviour stays exactly what it was before.
+fn race_exclusion(
+    forced: bool,
+    assigned: bool,
+    gool_inner: bool,
+    h2_peer: bool,
+    assisted: bool,
+    upstream: bool,
+) -> Option<&'static str> {
+    if forced {
+        return Some("a manual gateway is pinned");
+    }
+    if assigned {
+        return Some("the organization assigned an endpoint");
+    }
+    if gool_inner {
+        return Some("MASQUE is only the inner hop of a Gool/WarpInWarp run");
+    }
+    if h2_peer {
+        return Some("the HTTP/2 peer is pinned to one endpoint");
+    }
+    if assisted {
+        return Some("the handshake is assisted (foreign IP or a chained hop)");
+    }
+    if upstream {
+        return Some("an upstream proxy carries this run (a chained or custom exit)");
+    }
+    None
+}
+
+/// The stored MASQUE choices, read as the mapping module expects them. The app
+/// marks a stored choice with `_CHOSEN=1`; an untouched row keeps the app's own
+/// default env value, which the mapping never mistakes for a choice.
+fn race_choices(identity: &account::Identity) -> masque_settings::Choices {
+    let var = |key: &str| crate::settings::var(key).unwrap_or_default();
+    masque_settings::Choices::resolve(
+        var("AETHER_MASQUE_HTTP2_CHOSEN").trim() == "1",
+        &var("AETHER_MASQUE_HTTP2"),
+        var("AETHER_IP_CHOSEN").trim() == "1",
+        &var("AETHER_IP"),
+        &identity.account_type,
+        consts::QUIC_PORT,
+    )
+}
+
+/// The winner of one race: a connection that passed its lane's ready rule.
+struct RaceWin {
+    hop: MasqueHop,
+    lane: masque_race::Lane,
+    endpoint: SocketAddr,
+    sni: String,
+}
+
+#[derive(Debug)]
+enum RaceEnd {
+    PinMismatch,
+    NetworkChanged,
+    Exhausted,
+    Setup(String),
+}
+
+/// Turn one failed candidate into the class the race tracks. The pin counter is
+/// read around the attempt, so a handshake that only logs a pin rejection is
+/// still counted as one.
+fn race_failure(error: &AetherError, pin_before: u64) -> masque_race::Failure {
+    if tls::pin_rejections() > pin_before {
+        return masque_race::Failure::PinMismatch;
+    }
+    match error {
+        AetherError::Masque(message)
+            if message.contains("path capacity") || message.contains("datagrams") =>
+        {
+            masque_race::Failure::PathMtu
+        }
+        AetherError::Tunnel(TunnelError::StartupTimeout { .. }) => masque_race::Failure::Timeout,
+        _ => masque_race::Failure::Other,
+    }
+}
+
+/// A loser that came back ready in the drain: shut it down for real instead of
+/// leaving its socket and permit open behind a dropped handle.
+async fn shutdown_late(mut hop: MasqueHop) {
+    hop.exit.abort();
+    let _ = hop.exit.await;
+}
+
+/// The opener is an h3 thing alone: the h2 lane is built with none, so no
+/// stun request and no quic-v2 bait is sent for it and nothing in the log
+/// claims one. The h3 lane uses the round's one opener.
+fn lane_opener(lane: masque_race::Lane, opener: Opener) -> Opener {
+    match lane {
+        masque_race::Lane::H3 => opener,
+        masque_race::Lane::H2 => Opener::NONE,
+    }
+}
+
+/// One race: every candidate is one task in a JoinSet, so a dropped future (the
+/// user pressed stop) aborts all of them at once and no winner is ever
+/// announced afterwards.
+type RaceTask = (
+    u64,
+    masque_race::Lane,
+    SocketAddr,
+    String,
+    Option<(Result<MasqueHop>, u64)>,
+);
+
+async fn race_once(
+    identity: &account::Identity,
+    plan: masque_race::Plan,
+    names: &[String],
+    generation: u64,
+    opener: Opener,
+    fingerprint: &tls::Fingerprint,
+) -> std::result::Result<RaceWin, RaceEnd> {
+    use futures::FutureExt;
+    use std::panic::AssertUnwindSafe;
+    use tokio::task::JoinSet;
+
+    if names.is_empty() {
+        return Err(RaceEnd::Setup("no server name is available".to_owned()));
+    }
+    let started = Instant::now();
+    let mut race = masque_race::Race::new(plan, generation, 0);
+    let mut tasks: JoinSet<RaceTask> = JoinSet::new();
+    let mut next_name = 0usize;
+    let mut admitted = 0usize;
+    let mut pin_rejected = 0usize;
+    let mut won: Option<RaceWin> = None;
+
+    loop {
+        let now = started.elapsed().as_millis() as u64;
+        if masque_race::network_generation() != generation {
+            race.terminate(masque_race::End::NetworkChanged);
+        }
+        race.tick(now);
+        for admission in race.admit(now) {
+            // Names rotate across admitted candidates in list order: one
+            // attempt per candidate, never a queue of names behind one peer.
+            let name = names[next_name % names.len()].clone();
+            next_name = next_name.wrapping_add(1);
+            admitted = admitted.wrapping_add(1);
+            let id = admission.id;
+            let lane = admission.lane;
+            let endpoint = admission.target.endpoint;
+            let delay = admission.target.delay_ms;
+            let budget = std::time::Duration::from_millis(lane.deadline_ms());
+            let label = lane.label();
+            let hop = Hop {
+                peer: endpoint,
+                ech: tls::session_ech(),
+                noize: noize_config(),
+                h2: lane == masque_race::Lane::H2,
+                mtu: masque_tunnel_mtu(),
+                datagram: quic::MAX_DATAGRAM_SIZE,
+                outer: true,
+                startup: masque_startup_timeout(),
+                label,
+                min_path_mtu: if lane == masque_race::Lane::H3 {
+                    masque_race::H3_MIN_PATH_MTU
+                } else {
+                    0
+                },
+                candidate: true,
+                opener: Some(lane_opener(lane, opener)),
+                fingerprint: Some((*fingerprint).clone()),
+            };
+            let identity = identity.clone();
+            let name_for_task = name.clone();
+            tasks.spawn(async move {
+                let body = AssertUnwindSafe(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    let before = tls::pin_rejections();
+                    let result = match tokio::time::timeout(
+                        budget,
+                        establish_name(&identity, hop, name_for_task),
+                    )
+                    .await
+                    {
+                        Ok(result) => result,
+                        Err(_) => Err(AetherError::from(TunnelError::StartupTimeout {
+                            label: label.to_string(),
+                            after: budget,
+                        })),
+                    };
+                    (result, before)
+                });
+                let outcome = match body.catch_unwind().await {
+                    Ok(outcome) => Some(outcome),
+                    Err(_) => None,
+                };
+                (id, lane, endpoint, name, outcome)
+            });
+        }
+        if race.is_finished() {
+            break;
+        }
+        let wake = race.wake(now);
+        if tasks.is_empty() {
+            match wake {
+                Some(at) => {
+                    let delay = std::time::Duration::from_millis(at.saturating_sub(now));
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                None => {
+                    race.terminate(masque_race::End::Exhausted);
+                    break;
+                }
+            }
+        }
+        let joined = match wake {
+            Some(at) => {
+                let delay = std::time::Duration::from_millis(at.saturating_sub(now));
+                tokio::select! {
+                    biased;
+                    joined = tasks.join_next() => Some(joined),
+                    _ = tokio::time::sleep(delay) => None,
+                }
+            }
+            None => Some(tasks.join_next().await),
+        };
+        let Some(Some(joined)) = joined else { continue };
+        match joined {
+            Ok((id, lane, endpoint, name, outcome)) => match outcome {
+                Some((Ok(hop), _)) => {
+                    race.complete(id, lane, None);
+                    log::info!("[+] race candidate [{lane}] MASQUE SNI {name} ready at {endpoint}");
+                    won = Some(RaceWin {
+                        hop,
+                        lane,
+                        endpoint,
+                        sni: name,
+                    });
+                    break;
+                }
+                Some((Err(error), before)) => {
+                    let failure = race_failure(&error, before);
+                    if failure == masque_race::Failure::PinMismatch {
+                        pin_rejected = pin_rejected.wrapping_add(1);
+                        log::warn!(
+                            "[-] race candidate [{lane}] MASQUE SNI {name} rejected at {endpoint}: pin mismatch"
+                        );
+                    } else {
+                        log::warn!(
+                            "[-] race candidate [{lane}] MASQUE SNI {name} failed at {endpoint}: {error}"
+                        );
+                    }
+                    race.complete(id, lane, Some(failure));
+                }
+                None => {
+                    log::warn!(
+                        "[-] race candidate [{lane}] MASQUE SNI {name} at {endpoint} ended without an answer"
+                    );
+                    race.complete(id, lane, Some(masque_race::Failure::Other));
+                }
+            },
+            Err(error) => {
+                log::warn!("[-] a race candidate task ended abnormally: {error}");
+            }
+        }
+    }
+
+    // Losers are cancelled and collected. A loser that came back ready after
+    // the race was decided is shut down explicitly, not merely dropped.
+    tasks.abort_all();
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok((_, lane, endpoint, name, Some((Ok(hop), _)))) = joined {
+            log::info!(
+                "[*] race loser [{lane}] MASQUE SNI {name} came back ready at {endpoint} after the race was decided; shutting it down"
+            );
+            shutdown_late(hop).await;
+        }
+    }
+
+    let ready_ms = started.elapsed().as_millis() as u64;
+    match won {
+        Some(win) => {
+            log::info!(
+                "[+] MASQUE race won: lane {} family {} server name {} edge {} ready {} ms; {} candidates admitted, {} rejected on pin mismatch",
+                win.lane.label(),
+                lastconn::family_label(&win.endpoint),
+                win.sni,
+                win.endpoint,
+                ready_ms,
+                admitted,
+                pin_rejected
+            );
+            Ok(win)
+        }
+        None => {
+            let end = match race.terminal {
+                Some(masque_race::End::NetworkChanged) => RaceEnd::NetworkChanged,
+                _ => match race.exhausted_failure() {
+                    masque_race::Failure::PinMismatch => RaceEnd::PinMismatch,
+                    _ => RaceEnd::Exhausted,
+                },
+            };
+            log::warn!(
+                "[-] MASQUE race ended with no winner after {} ms: {} candidates admitted, {} rejected on pin mismatch, end {:?}",
+                ready_ms,
+                admitted,
+                pin_rejected,
+                end
+            );
+            Err(end)
+        }
+    }
+}
+
+/// One race round: the stored choices, the plan, the names, the race. The
+/// opener and the fingerprint come from the caller: one of each per connect,
+/// not one per candidate.
+async fn race_round(
+    identity: &account::Identity,
+    opener: Opener,
+    fingerprint: &tls::Fingerprint,
+) -> std::result::Result<RaceWin, RaceEnd> {
+    let choices = race_choices(identity);
+    log::info!("[+] {}", choices.summary());
+    log::info!(
+        "[*] the scanner setting does not narrow the MASQUE race: its candidate pools are the fixed anycast hosts"
+    );
+    if crate::settings::var("AETHER_SCAN").is_ok() {
+        log::info!(
+            "[*] AETHER_SCAN is set and is ignored by the MASQUE race: the race pool only replaces the ordinary MASQUE pool"
+        );
+    }
+    let mut draw = || rand::random::<u64>();
+    let plan = masque_race::plan(choices.policy(), &mut draw).map_err(RaceEnd::Setup)?;
+    let names = crate::sni::candidates().map_err(|error| RaceEnd::Setup(error.to_string()))?;
+    log::info!(
+        "[*] MASQUE race plan: {} h3 candidate(s), {} h2 candidate(s); server names rotate across admitted candidates in list order: {}",
+        plan.h3.len(),
+        plan.h2.len(),
+        names.join(", ")
+    );
+    log::info!(
+        "[*] one TLS fingerprint and one opener for this whole connect: every candidate of this race uses the same fingerprint, the h3 candidates use the {opener} opener, the h2 candidates have none"
+    );
+    race_once(
+        identity,
+        plan,
+        &names,
+        masque_race::network_generation(),
+        opener,
+        fingerprint,
+    )
+    .await
+}
+
+/// The race, plus the one authenticated refresh and one full rerun that a final
+/// pin failure asks for, bounded by the sixty second deadline.
+async fn race_with_one_refresh(identity: &account::Identity) -> std::result::Result<RaceWin, RaceEnd> {
+    // Read once per connect, before any candidate exists: the app draws a
+    // random fingerprint once per connect, and this snapshot is that one draw
+    // for every candidate — in the first round and in the rerun alike.
+    let fingerprint = tls::Fingerprint::configured();
+    let opener =
+        crate::opener::current().map_err(|error| RaceEnd::Setup(error.to_string()))?;
+    match race_round(identity, opener, &fingerprint).await {
+        Err(RaceEnd::PinMismatch) => {
+            log::warn!(
+                "[-] the MASQUE race ended on pin mismatches; refreshing the identity and rerunning the race once ({} s deadline)",
+                masque_race::PIN_REFRESH_MS / 1_000
+            );
+            let refreshed = account::refresh_profile(identity.clone()).await;
+            let refreshed = match account::ensure_masque_enrolled(&refreshed).await {
+                Ok(enrollment) => account::Identity {
+                    cert_pem: enrollment.cert_pem,
+                    key_pem: enrollment.key_pem,
+                    cert_issued_at: enrollment.issued_at,
+                    ..refreshed
+                },
+                Err(error) => {
+                    log::warn!(
+                        "[-] the authenticated refresh could not re-enroll the MASQUE key: {error}"
+                    );
+                    refreshed
+                }
+            };
+            let deadline = std::time::Duration::from_millis(masque_race::PIN_REFRESH_MS);
+            match tokio::time::timeout(deadline, race_round(&refreshed, opener, &fingerprint)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    log::warn!(
+                        "[-] the rerun after the refresh did not finish within {} s",
+                        masque_race::PIN_REFRESH_MS / 1_000
+                    );
+                    Err(RaceEnd::Exhausted)
+                }
+            }
+        }
+        other => other,
+    }
+}
+
+/// The plain direct MASQUE connect: every attempt races fresh, the winner
+/// carries the tunnel, and no winning address is remembered for the next
+/// connect. What the app already saves (the server name, the opener, the last
+/// gateway for its own log) is saved exactly as before.
+async fn run_masque_race(
+    identity: account::Identity,
+    listeners: Listeners,
+    lastconn_path: String,
+) -> Result<()> {
+    if let Some(cached) = lastconn::load(&lastconn_path) {
+        crate::sni::adopt(&cached.sni);
+        crate::opener::adopt_named(&cached.opener);
+    }
+    loop {
+        match race_with_one_refresh(&identity).await {
+            Ok(win) => {
+                log::info!(
+                    "[+] using cloudflare edge {} ({}) — live family {}",
+                    win.endpoint,
+                    win.lane.label(),
+                    lastconn::family_label(&win.endpoint)
+                );
+                crate::sni::in_use(&win.sni);
+                let opener = crate::opener::current()
+                    .map(|opener| opener.to_string())
+                    .unwrap_or_default();
+                lastconn::save_masque(
+                    &lastconn_path,
+                    &win.endpoint.to_string(),
+                    &noize_profile(),
+                    if win.lane == masque_race::Lane::H2 {
+                        lastconn::CARRIER_MASQUE_H2
+                    } else {
+                        lastconn::CARRIER_MASQUE_H3
+                    },
+                    &win.sni,
+                    &opener,
+                );
+                let ended = run_established_tunnel(win.hop, &listeners).await;
+                if ended.is_err() && !matches!(ended, Err(AetherError::ExitLocation(_))) {
+                    crate::sni::defer_failed();
+                }
+                match ended {
+                    Ok(()) => log::warn!("[-] MASQUE tunnel closed; reconnecting"),
+                    Err(error) => log::warn!("[-] MASQUE tunnel ended: {error}; reconnecting"),
+                }
+            }
+            Err(RaceEnd::Setup(reason)) => {
+                log::warn!("[-] the MASQUE race could not be built: {reason}; retrying shortly");
+            }
+            Err(end) => {
+                log::warn!("[-] no MASQUE candidate won ({end:?}); retrying shortly");
+            }
+        }
+        tokio::time::sleep(masque_reconnect_delay()).await;
+    }
+}
+
+
 pub(crate) async fn run_masque_tunnel(
     identity: &account::Identity,
     peer: SocketAddr,
@@ -771,10 +1285,23 @@ pub(crate) async fn run_masque_tunnel(
             outer: true,
             startup: masque_startup_timeout(),
             label: "masque",
+            min_path_mtu: 0,
+            candidate: false,
+            opener: None,
+            fingerprint: None,
         },
     )
     .await?;
 
+    run_established_tunnel(hop, listeners).await
+}
+
+/// The shared tail of every MASQUE tunnel, raced or scanned: settle the exit
+/// policy, serve the stack, and report how the tunnel ended.
+pub(crate) async fn run_established_tunnel(
+    mut hop: MasqueHop,
+    listeners: &Listeners,
+) -> Result<()> {
     let policy = exitloc::Policy::from_env();
     exitloc::settle(&hop.stack, &policy, "masque").await?;
 
@@ -798,6 +1325,91 @@ mod tests {
     use crate::upstream;
 
     const SOON: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// The opener is an h3 thing alone: the h2 lane is built with none, and the
+    /// h3 lane uses the round's one opener.
+    #[test]
+    fn the_opener_belongs_to_the_h3_lane_alone() {
+        let opener = Opener {
+            stun: true,
+            quic_v2: true,
+        };
+        assert_eq!(lane_opener(masque_race::Lane::H3, opener), opener);
+        assert_eq!(
+            lane_opener(masque_race::Lane::H2, opener),
+            Opener::NONE,
+            "the h2 lane is built with no opener at all"
+        );
+        assert_eq!(
+            lane_opener(masque_race::Lane::H2, Opener::NONE),
+            Opener::NONE
+        );
+    }
+
+    /// Only the plain direct connect races: a pinned gateway, an assigned
+    /// endpoint, an inner hop, a pinned h2 peer, an assisted handshake or an
+    /// upstream proxy each keep the path they had, with a reason in the log.
+    #[test]
+    fn only_the_plain_direct_connect_races() {
+        assert_eq!(
+            race_exclusion(false, false, false, false, false, false),
+            None,
+            "a plain direct connect races"
+        );
+        let pinned = race_exclusion(true, false, false, false, false, false);
+        let assigned = race_exclusion(false, true, false, false, false, false);
+        let inner = race_exclusion(false, false, true, false, false, false);
+        let h2_peer = race_exclusion(false, false, false, true, false, false);
+        let assisted = race_exclusion(false, false, false, false, true, false);
+        let upstream = race_exclusion(false, false, false, false, false, true);
+        for reason in [pinned, assigned, inner, h2_peer, assisted, upstream] {
+            let reason = reason.expect("a reason to keep the old path");
+            assert!(!reason.is_empty());
+        }
+        assert_ne!(pinned, assigned);
+        assert_ne!(assisted, upstream);
+        assert_ne!(inner, h2_peer);
+    }
+
+    /// The stored rows reach the mapping with their `_CHOSEN` flags: a stored
+    /// HTTP/2 choice is the h2 lane alone and not one h3 candidate is built.
+    #[tokio::test]
+    async fn the_stored_rows_reach_the_mapping_with_their_chosen_flags() {
+        let _setting = upstream::hold_setting().await;
+        crate::settings::set("AETHER_MASQUE_HTTP2_CHOSEN", "1");
+        crate::settings::set("AETHER_MASQUE_HTTP2", "1");
+        crate::settings::set("AETHER_IP_CHOSEN", "1");
+        crate::settings::set("AETHER_IP", "v6");
+        let identity = account::handshake_identity();
+        let choices = race_choices(&identity);
+        assert!(
+            choices.lanes.h2_only(),
+            "HTTP/2 chosen by the user: the h2 lane alone"
+        );
+        assert_eq!(choices.family, masque_settings::FamilyChoice::V6);
+        assert_eq!(choices.policy().h3_count(), 0, "no h3 candidate is built");
+        assert_eq!(choices.account, masque_settings::AccountKind::Unknown);
+        assert_eq!(choices.pool(), masque_race::Pool::Free);
+        assert!(choices.summary().contains("h2 lane only"));
+
+        // No stored choice at all: both lanes, both families.
+        crate::settings::remove("AETHER_MASQUE_HTTP2_CHOSEN");
+        crate::settings::remove("AETHER_IP_CHOSEN");
+        let open = race_choices(&identity);
+        assert!(!open.lanes.h2_only());
+        assert_eq!(open.family, masque_settings::FamilyChoice::Unset);
+        assert!(open.policy().udp && open.policy().tcp);
+        assert!(open.policy().ipv4 && open.policy().ipv6);
+        assert!(!open.policy().prefer_v4);
+        for variable in [
+            "AETHER_MASQUE_HTTP2_CHOSEN",
+            "AETHER_MASQUE_HTTP2",
+            "AETHER_IP_CHOSEN",
+            "AETHER_IP",
+        ] {
+            crate::settings::remove(variable);
+        }
+    }
 
     #[test]
     fn a_masque_gateway_is_left_once_its_tunnel_ended_twice_in_a_row() {
@@ -1009,6 +1621,10 @@ mod tests {
                                     outer: false,
                                     startup,
                                     label: "test",
+                                    min_path_mtu: 0,
+                                    candidate: false,
+                                    opener: None,
+                                    fingerprint: None,
                                 },
                             );
                             let _ = hop.await;
@@ -1124,6 +1740,10 @@ mod tests {
                     outer: false,
                     startup,
                     label: "test",
+                    min_path_mtu: 0,
+                    candidate: false,
+                    opener: None,
+                    fingerprint: None,
                 },
             );
             let _ = hop.await;
