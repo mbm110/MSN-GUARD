@@ -36,6 +36,8 @@ class V350Item15Test {
         }
     }
 
+    @Test fun tcpRotates() = cycle("tcp")
+    @Test fun wsRotates() = cycle("ws")
     @Test fun kcpRotates() = cycle("kcp")
     @Test fun grpcRotates() = cycle("grpc")
     @Test fun xhttpRotates() = cycle("xhttp")

@@ -383,7 +383,11 @@ object ShardManager {
      *
      * @return true when both files are present and non-empty.
      */
-    internal fun ensureGeoAssets(context: Context, dir: File): Boolean {
+    internal fun ensureGeoAssets(
+        context: Context,
+        dir: File,
+        open: (String) -> java.io.InputStream = { name -> context.assets.open(name) },
+    ): Boolean {
         val geosite = File(dir, "geosite.dat")
         val geoip = File(dir, "geoip.dat")
         val stamp = File(dir, "geo-version")
@@ -396,7 +400,7 @@ object ShardManager {
 
         for ((asset, target) in listOf("geosite.dat" to geosite, "geoip.dat" to geoip)) {
             val copied = runCatching {
-                context.assets.open(asset).use { input ->
+                open(asset).use { input ->
                     target.outputStream().use { output -> input.copyTo(output) }
                 }
             }

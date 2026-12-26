@@ -182,6 +182,9 @@ object ShardCoreCheck {
     /** Test seam: forget every cached verdict. */
     internal fun clearCache() = cache.clear()
 
+    /** Test seam: the keys the cache holds right now. */
+    internal fun cacheKeys(): List<String> = cache.keys.toList()
+
     /** Test seam: how many definite verdicts the cache holds (bounded by [CACHE_LIMIT]). */
     internal fun cacheSize(): Int = cache.size
 
