@@ -158,7 +158,8 @@ class V351Fix2SameConfigTest {
 
     private fun tunnelCheckOf(): (ShardNode, Int) -> String? = { node, port ->
         val checked = ShardManager.checkAndBuild(context, node, "127.0.0.1", port, "warning", cancel = { false })
-        (checked as? ShardManager.Checked.Built)?.text ?: checked.problem
+        // 3.5.60 item 4: null when the core loaded it, its own words when not
+        if (checked is ShardManager.Checked.Built) null else checked.problem
     }
 
     @Test fun aHelperNodeIsCheckedWithItsOwnTunnelConfigAndThePortItListensOn() {

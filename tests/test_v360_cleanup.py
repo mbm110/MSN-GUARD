@@ -110,9 +110,13 @@ class CallSitesTest(unittest.TestCase):
         fetcher = read("WarpIdentityFetcher.kt")
         self.assertEqual(2, fetcher.count("val checked = ShardManager.checkAndBuild("))
         self.assertEqual(1, fetcher.count("if (checked !is ShardManager.Checked.Built)"))
-        self.assertEqual(1, fetcher.count("(checked as? ShardManager.Checked.Built)?.text ?: checked.problem"))
+        self.assertEqual(1, fetcher.count("if (checked is ShardManager.Checked.Built) null else checked.problem"))
         tester = read("ShardRealDelayTester.kt")
-        self.assertIn("(checked as? ShardManager.Checked.Built)?.text ?: checked.problem", tester)
+        self.assertIn("if (checked is ShardManager.Checked.Built) null else checked.problem", tester)
+        for name in ("WarpIdentityFetcher.kt", "ShardRealDelayTester.kt"):
+            self.assertNotIn(
+                "?.text ?: checked.problem", read(name),
+                f"{name}: a tunnelCheck answer is the refusal reason (null = loaded), not the config text")
 
 
 if __name__ == "__main__":

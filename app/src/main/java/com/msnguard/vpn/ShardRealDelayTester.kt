@@ -152,8 +152,9 @@ object ShardRealDelayTester {
                 val checked = ShardManager.checkAndBuild(
                     context, node, "127.0.0.1", port, "warning", cancel = { cancelFlag() },
                 )
-                // 3.5.60 item 4: the answer is this call's own value
-                (checked as? ShardManager.Checked.Built)?.text ?: checked.problem
+                // 3.5.60 item 4: the answer is this call's own value — null when
+                // the core loaded it, the core's own words when it did not
+                if (checked is ShardManager.Checked.Built) null else checked.problem
             },
         )
         val runners = ArrayList<Triple<Int, ShardNode, Int>>(items.size)

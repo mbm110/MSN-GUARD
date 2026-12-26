@@ -60,12 +60,14 @@ class V360AetherLinkTest {
         val plan = AetherLinkSettings.plan(settings)
         assertNotNull("the plan must carry the transport", plan.transport)
         AetherLinkSettings.write(context, plan)
-        assertEquals("h2", prefs.store[AetherLinkSettings.TRANSPORT_PREF])
-        assertEquals("v6", prefs.store[AetherLinkSettings.IP_PREF])
-        assertEquals("thorough", prefs.store[AetherLinkSettings.SCAN_PREF])
-        assertEquals("firefox", prefs.store[AetherLinkSettings.FINGERPRINT_PREF])
-        assertEquals("a.example", prefs.store[AetherLinkSettings.SNI_PREF])
-        assertEquals("1.1.1.1", prefs.store[AetherLinkSettings.DNS_PREF])
+        // the engine reads through context.profiled() (keys land under p0_…)
+        val read = context.profiled()
+        assertEquals("h2", read.getString(AetherLinkSettings.TRANSPORT_PREF, null))
+        assertEquals("v6", read.getString(AetherLinkSettings.IP_PREF, null))
+        assertEquals("thorough", read.getString(AetherLinkSettings.SCAN_PREF, null))
+        assertEquals("firefox", read.getString(AetherLinkSettings.FINGERPRINT_PREF, null))
+        assertEquals("a.example", read.getString(AetherLinkSettings.SNI_PREF, null))
+        assertEquals("1.1.1.1", read.getString(AetherLinkSettings.DNS_PREF, null))
     }
 
     @Test fun applyingALinkKeepsTheUsersV2ConfigSelected() {

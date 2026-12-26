@@ -198,7 +198,7 @@ class V3557WarpCancelTest {
         )
         assertEquals(
             "every cancelled exit of start() must end through the ownership check",
-            5,
+            6,
             count(startFn, "stopIfOwned(epoch)"),
         )
         val attach = block(warp, "fun attachToWarp(", "private fun binary(")

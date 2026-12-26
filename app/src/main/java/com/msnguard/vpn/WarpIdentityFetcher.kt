@@ -558,9 +558,9 @@ object WarpIdentityFetcher {
                     val checked = ShardManager.checkAndBuild(
                         context, node, "127.0.0.1", port, "warning", cancel = { cancelled(token) },
                     )
-                    // 3.5.60 item 4: the answer is this call's own value — the
-                    // text when the core loaded it, the core's own words when not.
-                    (checked as? ShardManager.Checked.Built)?.text ?: checked.problem
+                    // 3.5.60 item 4: the answer is this call's own value — null
+                    // when the core loaded it, the core's own words when not.
+                    if (checked is ShardManager.Checked.Built) null else checked.problem
                 },
             )
             val ports = batch.ports

@@ -14,5 +14,7 @@ internal fun singlePathProblem(
     node: ShardNode,
     cancel: () -> Boolean = { false },
 ): String? = ShardManager.checkAndBuild(
-    context, node, "127.0.0.1", 10808, "warning", cancel = cancel,
+    // the defaults the deleted shell had: listenHost 0.0.0.0 (so the config
+    // carries its in-http inbound too), port 10808, logLevel warning
+    context, node, "0.0.0.0", 10808, "warning", cancel = cancel,
 ).problem
