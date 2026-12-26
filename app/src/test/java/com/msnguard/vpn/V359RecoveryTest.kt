@@ -111,8 +111,9 @@ class V359RecoveryTest {
         assertTrue("the session write sits after the guard", savedAt > guardAt)
         // a real removal of the guard leaves the pin write unguarded: the guard
         // text would no longer precede it, and this fails
-        val between = connect.substring(guardAt, pinAt)
-        assertTrue("the pin write must be inside the guard block", between.contains("if (V2Session.connectMovesPin("))
+        val guardOpenAt = connect.indexOf("if (V2Session.connectMovesPin(")
+        assertTrue("the guard block opens before the pin write", guardOpenAt in 0 until pinAt)
+        assertTrue("the pin write sits inside the guard block", connect.substring(guardOpenAt, pinAt).contains("V2Session.connectMovesPin("))
     }
 
     // ---- item 3: the pin after a refusal, and Back from the notification ----

@@ -83,10 +83,11 @@ class V351Fix2Round3Test {
     @Test fun everyCallerThatWritesThePinIsNamedAndNoPathClearsIt() {
         val body = java.io.File("src/main/java/com/msnguard/vpn/MsnGuardVpnService.kt").readText()
         val writes = Regex("pinnedV2Id\\s*=\\s*[^=]").findAll(body).map { body.substring(it.range.first, it.range.first + 90).lineSequence().first() }.toList()
-        assertEquals("the pin has exactly three writers", 3, writes.size)
+        assertEquals("the pin has exactly four writers", 4, writes.size)
         assertTrue(writes[0].contains("savedV2Session"))           // ACTION_CONNECT: a saved session
-        assertTrue(writes[1].contains("V2Session.pinAfterRefusal(")) // after a refusal
-        assertTrue(writes[2].contains("V2Session.key("))            // a successful start
+        assertTrue(writes[1].contains("V2Session.pinAfterBack("))  // 3.5.59 item 3: Back from the refusal row drops it
+        assertTrue(writes[2].contains("V2Session.pinAfterRefusal(")) // after a refusal
+        assertTrue(writes[3].contains("V2Session.key("))            // a successful start
         // no path clears the pin
         assertFalse("no path sets the pin to null", Regex("pinnedV2Id\\s*=\\s*null").containsMatchIn(body))
         assertFalse("no path clears it with a blank", Regex("pinnedV2Id\\s*=\\s*\"\"").containsMatchIn(body))
