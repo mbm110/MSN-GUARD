@@ -51,7 +51,9 @@ class V360AetherLinkTest {
         assertFalse("the preview must show what would change", plan.empty)
         assertEquals("masque", plan.method)
         assertEquals("h2", plan.transport)
-        assertEquals("v6", plan.ip)
+        // 3.5.55: the family is not a choice — the plan applies none and says so.
+        assertNull(plan.ip)
+        assertTrue("the skipped family is reported", plan.skipped.contains("ip"))
         assertEquals("thorough", plan.scan)
         assertEquals("firefox", plan.fingerprint)
         assertTrue("nothing may be written before the user confirms: ${prefs.store}", prefs.store.isEmpty())
