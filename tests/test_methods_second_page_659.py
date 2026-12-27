@@ -55,7 +55,10 @@ def contract(f):
     # ---- pager: two pages side by side, horizontal swipe, programmatic switch
     assert "class MethodPager(" in pager, "MethodPager missing"
     assert "pages.forEachIndexed { index, child ->" in pager
-    assert "child.layout(index * w, 0, index * w + w, h)" in pager, \
+    # 3.5.58: the offset is the geometry object's, so the layout pass and the
+    # settle target are one arithmetic (see test_home_fixes_660.py).
+    assert "val pageLeft = MethodPageGeometry.left(index, w)" in pager
+    assert "child.layout(pageLeft, 0, pageLeft + w, h)" in pager, \
         "pages must sit side by side at physical index * width"
     assert "val pageCount: Int get() = pages.size" in pager
     assert "fun showPage(index: Int, animate: Boolean)" in pager
@@ -73,7 +76,7 @@ def contract(f):
             assert line.startswith(("import android.", "import java.", "import kotlin.")), line
 
     # ---- home wiring: the rail is page one, page two is the reserved slot
-    assert "methodPager = MethodPager(this, listOf(transportRail, methodPageTwo))" in main
+    assert "methodPager = MethodPager(this, listOf(transportRail, protonRail))" in main
     assert "addView(methodPager, LinearLayout.LayoutParams(" in main, \
         "the pager must be the view added to the console"
     pager_add = main.split("addView(methodPager, LinearLayout.LayoutParams(")[1].split(".apply", 1)[0]
@@ -94,14 +97,18 @@ def contract(f):
     assert "physicalColumnFor(index)" in views
     assert "layoutDirection == LAYOUT_DIRECTION_RTL" in views
 
-    # page two is empty and inert — no connection path may exist here
-    ph = main[main.index("methodPageTwo = FrameLayout(this).apply {"):]
-    ph = ph[:ph.index("\n        }")]
+    # page two is inert — no connection path may exist here (3.5.58: it is the
+    # same eight-cell frame as page one, one named cell, an empty pick handler)
+    at = main.find("protonRail = TransportRail(")
+    assert at >= 0, "page two's grid is not wired"
+    ph = main[at:main.find("\n", at)]
     for forbidden in (
         "setOnClickListener", "toggleTunnel", "updateConnectionMode", "startService",
         "MsnGuardVpnService", "putString(",
     ):
         assert forbidden not in ph, f"page two must not wire {forbidden}"
+    assert ph.strip().endswith("initialSelection = -1) { }"), \
+        "page two's pick handler stays empty: a pick starts nothing"
 
     # ---- dots under the grid
     assert "class PageDots(" in pager
@@ -132,11 +139,13 @@ def contract(f):
     assert "onPrevious = { methodPager.showPage(0, animate = true) }" in main
     assert "onNext = { methodPager.showPage(1, animate = true) }" in main
 
-    # glowing green gradient button, brighter on press, lightweight vector only
+    # glowing gradient button, brighter on press, lightweight vector only
+    # 3.5.58: the green is gone — the arrows are light turquoise (FLOW_TURQUOISE)
     arrow = pager[pager.index("class GlowArrowButton("):pager.index("class PageDots(")]
-    assert "RadialGradient(" in arrow, "green halo needs a radial gradient"
+    assert "RadialGradient(" in arrow, "the halo still needs a radial gradient"
     assert "LinearGradient(" in arrow, "the button face needs a gradient"
-    assert "palette.connected" in arrow, "the glow is the palette's green"
+    assert "FLOW_TURQUOISE" in arrow, "the glow is the light turquoise"
+    assert "palette.connected" not in arrow, "the green must not come back"
     assert "isPressed" in arrow, "press must brighten the button"
     assert "context.getDrawable(iconRes)" in arrow
     assert "setTint(" in arrow
@@ -190,8 +199,9 @@ def contract(f):
     # ---- gap 2: the connected lock covers pager and arrows too
     mode = fn_body(main, "private fun setModeEnabled(enabled: Boolean)")
     assert ("if (modeControlsEnabled == enabled && transportRail.isEnabled == enabled &&\n"
-            "            methodPager.isEnabled == enabled) return") in mode
+            "            methodPager.isEnabled == enabled && protonRail.isEnabled == enabled) return") in mode
     assert "methodPager.isEnabled = enabled" in mode
+    assert "protonRail.isEnabled = enabled" in mode
     assert "methodPageBar.isEnabled = enabled" in mode
 
     # ---- gap 3: arrow labels in every locale catalog
@@ -215,8 +225,8 @@ class MethodsSecondPageContract(unittest.TestCase):
         base = load()
         mutations = [
             ("pager wiring", "main",
-             "methodPager = MethodPager(this, listOf(transportRail, methodPageTwo))",
-             "methodPager = MethodPager(this, listOf(methodPageTwo))"),
+             "methodPager = MethodPager(this, listOf(transportRail, protonRail))",
+             "methodPager = MethodPager(this, listOf(protonRail))"),
             ("pager addView", "main",
              "addView(methodPager, LinearLayout.LayoutParams(",
              "addView(placeholderHolder, LinearLayout.LayoutParams("),
@@ -243,7 +253,8 @@ class MethodsSecondPageContract(unittest.TestCase):
             ("swipe keeps scroll out", "pager",
              "requestDisallowInterceptTouchEvent(true)", "requestDisallowInterceptTouchEvent(false)"),
             ("lock guard", "main",
-             "methodPager.isEnabled == enabled) return", "transportRail.isEnabled == enabled) return"),
+             "methodPager.isEnabled == enabled && protonRail.isEnabled == enabled) return",
+             "methodPager.isEnabled == enabled) return"),
         ]
         for name, key, old, new in mutations:
             with self.subTest(mutation=name):
