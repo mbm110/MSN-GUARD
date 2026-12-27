@@ -7,6 +7,7 @@ import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -63,7 +64,9 @@ class V360AetherLinkTest {
         // the engine reads through context.profiled() (keys land under p0_…)
         val read = context.profiled()
         assertEquals("h2", read.getString(AetherLinkSettings.TRANSPORT_PREF, null))
-        assertEquals("v6", read.getString(AetherLinkSettings.IP_PREF, null))
+        // 3.5.55: the family is not a choice any more — a link that names one
+        // applies nothing to the removed key.
+        assertNull(read.getString(CoreConfig.WARP_IP_VERSION_PREF, null))
         assertEquals("thorough", read.getString(AetherLinkSettings.SCAN_PREF, null))
         assertEquals("firefox", read.getString(AetherLinkSettings.FINGERPRINT_PREF, null))
         assertEquals("a.example", read.getString(AetherLinkSettings.SNI_PREF, null))
