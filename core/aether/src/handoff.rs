@@ -282,6 +282,20 @@ pub(crate) fn forget() {
     *LAST_BOOTSTRAP.lock() = None;
 }
 
+/// The FOREIGN IP state's one second round: the next handshake attempt starts
+/// with the backoff cleared instead of inheriting the failures of the round
+/// that just ran out of time.
+///
+/// Without this the second round is a round that never dials: the backoff
+/// grows 5 s -> 10 s -> 20 s -> 40 s -> 60 s per failed attempt while every
+/// candidate of a race is given the 8 s h3 deadline, so after one full round
+/// every candidate would sleep through its whole budget in
+/// `wait_before_retry` and time out without sending a packet. Called only by
+/// the assisted shape's second round in `modes::masque`.
+pub(crate) fn begin_round() {
+    forget();
+}
+
 pub(crate) async fn exit_refused() {
     if via().is_some() {
         let before = BEFORE_THE_MOVE.load(Ordering::Relaxed);

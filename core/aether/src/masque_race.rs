@@ -601,6 +601,12 @@ pub(crate) struct Race {
     pub winner: Option<u64>,
     pub pin_rejected: bool,
     pub path_mtu_rejected: bool,
+    /// How many candidates came back failed, and how many of those failed by
+    /// running out of time. `exhausted_failure` reports a timeout only when
+    /// every failure of the round was one: a round that also saw a closed or
+    /// unrelated failure is not "the handshake ran out of time".
+    failed: usize,
+    timed_out: usize,
 }
 
 impl Race {
@@ -629,6 +635,8 @@ impl Race {
             winner: None,
             pin_rejected: false,
             path_mtu_rejected: false,
+            failed: 0,
+            timed_out: 0,
         }
     }
 
@@ -751,7 +759,12 @@ impl Race {
             }
             Some(Failure::PinMismatch) => self.pin_rejected = true,
             Some(Failure::PathMtu) => self.path_mtu_rejected = true,
-            _ => {}
+            Some(failure) => {
+                self.failed = self.failed.saturating_add(1);
+                if failure == Failure::Timeout {
+                    self.timed_out = self.timed_out.saturating_add(1);
+                }
+            }
         }
     }
 
@@ -762,6 +775,8 @@ impl Race {
             Failure::PinMismatch
         } else if self.path_mtu_rejected {
             Failure::PathMtu
+        } else if self.failed > 0 && self.timed_out == self.failed {
+            Failure::Timeout
         } else {
             Failure::Closed
         }
@@ -1302,6 +1317,35 @@ mod tests {
         assert_eq!(race.terminal, Some(End::Exhausted));
         assert_eq!(race.exhausted_failure(), Failure::PinMismatch);
         assert_eq!(PIN_REFRESH_MS, 60_000);
+    }
+
+    #[test]
+    fn a_round_whose_every_failure_ran_out_of_time_reports_the_timeout() {
+        let mut race = synthetic(2, 0);
+        let admissions = race.admit(0);
+        race.tick(0);
+        race.complete(admissions[0].id, Lane::H3, Some(Failure::Timeout));
+        race.complete(admissions[1].id, Lane::H3, Some(Failure::Timeout));
+        race.tick(0);
+        assert_eq!(race.terminal, Some(End::Exhausted));
+        assert_eq!(race.exhausted_failure(), Failure::Timeout);
+    }
+
+    #[test]
+    fn a_round_with_one_unrelated_failure_is_not_a_timeout() {
+        let mut race = synthetic(2, 0);
+        let admissions = race.admit(0);
+        race.tick(0);
+        race.complete(admissions[0].id, Lane::H3, Some(Failure::Timeout));
+        race.complete(admissions[1].id, Lane::H3, Some(Failure::Other));
+        race.tick(0);
+        assert_eq!(race.exhausted_failure(), Failure::Closed);
+    }
+
+    #[test]
+    fn a_round_with_no_failure_recorded_stays_closed() {
+        let race = synthetic(2, 0);
+        assert_eq!(race.exhausted_failure(), Failure::Closed);
     }
 
     #[test]

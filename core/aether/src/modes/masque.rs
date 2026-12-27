@@ -683,6 +683,11 @@ pub(crate) enum RaceEnd {
     PinMismatch,
     NetworkChanged,
     Exhausted,
+    /// Every candidate of the round ran out of time. Kept apart from
+    /// [RaceEnd::Exhausted] because the FOREIGN IP state alone earns one
+    /// immediate second round for a timeout, and a round that failed for any
+    /// other reason must not spend it.
+    TimedOut,
     Setup(String),
 }
 
@@ -710,6 +715,17 @@ fn race_failure(error: &AetherError, pin_before: u64) -> masque_race::Failure {
 /// down, not handed out.
 fn winner_is_accepted(alive: bool, network_changed: bool, terminal: bool) -> bool {
     !terminal && alive && !network_changed
+}
+
+/// Whether a finished round earns the FOREIGN IP state its one second round.
+///
+/// The second chance belongs to the assisted handshake alone (`shape.assisted`,
+/// i.e. `AETHER_HANDSHAKE_VIA` set), it is earned only by a round that ran out
+/// of time, and it is spent once: the caller passes whether the second round
+/// already ran. Every other shape, and an assisted round that failed for any
+/// other reason, keeps the ordinary reconnect loop it always had.
+fn second_round_earned(assisted: bool, already_ran: bool, end: &RaceEnd) -> bool {
+    assisted && !already_ran && matches!(end, RaceEnd::TimedOut)
 }
 
 /// A loser that came back ready in the drain: shut it down for real instead of
@@ -1050,6 +1066,7 @@ async fn race_once(
                 Some(masque_race::End::NetworkChanged) => RaceEnd::NetworkChanged,
                 _ => match race.exhausted_failure() {
                     masque_race::Failure::PinMismatch => RaceEnd::PinMismatch,
+                    masque_race::Failure::Timeout => RaceEnd::TimedOut,
                     _ => RaceEnd::Exhausted,
                 },
             };
@@ -1232,6 +1249,9 @@ async fn run_masque_race(
         crate::sni::adopt(&cached.sni);
         crate::opener::adopt_named(&cached.opener);
     }
+    // Spent by the FOREIGN IP state's one immediate second round; a won
+    // tunnel arms it again for the next cycle.
+    let mut second_round = false;
     loop {
         match race_with_one_refresh(
             &identity,
@@ -1244,6 +1264,7 @@ async fn run_masque_race(
         .await
         {
             Ok(win) => {
+                second_round = false;
                 log::info!(
                     "[+] using cloudflare edge {} ({}) — live family {}",
                     win.endpoint,
@@ -1297,6 +1318,19 @@ async fn run_masque_race(
                 log::warn!("[-] the MASQUE race could not be built: {reason}; retrying shortly");
             }
             Err(end) => {
+                // FOREIGN IP only: a round whose handshakes all ran out of
+                // time gets one immediate second round with fresh candidates
+                // (new fingerprint, new opener, new name rotation) and the
+                // handoff backoff cleared, so the user does not have to press
+                // connect again. The flag makes it one round, never a loop.
+                if second_round_earned(shape.assisted, second_round, &end) {
+                    second_round = true;
+                    log::warn!(
+                        "[*] FOREIGN IP: the first handshake round ran out of time; starting a second round with fresh candidates"
+                    );
+                    crate::handoff::begin_round();
+                    continue;
+                }
                 log::warn!("[-] no MASQUE candidate won ({end:?}); retrying shortly");
             }
         }
@@ -1369,6 +1403,16 @@ mod tests {
     use crate::upstream;
 
     const SOON: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// 3.5.56: the FOREIGN IP state alone earns one immediate second round,
+    /// and only when the round it follows ran out of time.
+    #[test]
+    fn masque_race_foreign_second_round_runs_once_after_a_timeout() {
+        assert!(second_round_earned(true, false, &RaceEnd::TimedOut));
+        assert!(!second_round_earned(true, true, &RaceEnd::TimedOut));
+        assert!(!second_round_earned(false, false, &RaceEnd::TimedOut));
+        assert!(!second_round_earned(true, false, &RaceEnd::Exhausted));
+    }
 
     /// The opener is an h3 thing alone: the h2 lane is built with none, and the
     /// h3 lane uses the round's one opener.
