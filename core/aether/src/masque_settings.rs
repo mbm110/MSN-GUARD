@@ -6,8 +6,9 @@
 //!
 //! The mapping, rule for rule:
 //!
-//! * transport: no stored choice and HTTP/3 both mean the full two-lane race;
-//!   HTTP/2 alone means the h2 lane only (cap 10) and not one h3 candidate.
+//! * transport: no stored choice means the automatic race, both lanes; HTTP/3
+//!   alone means the h3 lane only (cap 8) and not one h2 candidate; HTTP/2
+//!   alone means the h2 lane only (cap 10) and not one h3 candidate.
 //! * family: no stored choice means both families with IPv6 preferred; `v4`
 //!   only IPv4; `v6` only IPv6; `both` both families, IPv6 preferred and the
 //!   second family 250 ms behind.
@@ -20,26 +21,35 @@ use crate::masque_race::{Family, Pool, Policy};
 /// What the transport row asks the race for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LaneChoice {
-    /// Both lanes: h3 from zero, h2 from +250 ms.
+    /// Both lanes: h3 from zero, h2 from +250 ms (the automatic race).
     Both,
-    /// HTTP/2 was picked by the user: the h2 lane alone, no h3 candidate.
+    /// HTTP/3 was picked: the h3 lane alone, no h2 candidate.
+    H3Only,
+    /// HTTP/2 was picked: the h2 lane alone, no h3 candidate.
     H2Only,
 }
 
 impl LaneChoice {
     /// `chosen` is false when the user never touched the transport row. The
-    /// app's own default (h2) then means "no choice", which is the full race;
-    /// only a stored HTTP/2 choice narrows it.
+    /// app's own default then means "no choice", which is the full race; a
+    /// stored choice narrows it to the lane that was picked, h3 or h2.
     pub(crate) fn parse(chosen: bool, h2_env: &str) -> LaneChoice {
-        if chosen && h2_env.trim() == "1" {
+        if !chosen {
+            return LaneChoice::Both;
+        }
+        if h2_env.trim() == "1" {
             LaneChoice::H2Only
         } else {
-            LaneChoice::Both
+            LaneChoice::H3Only
         }
     }
 
     pub(crate) fn h2_only(self) -> bool {
         matches!(self, LaneChoice::H2Only)
+    }
+
+    pub(crate) fn h3_only(self) -> bool {
+        matches!(self, LaneChoice::H3Only)
     }
 }
 
@@ -132,12 +142,16 @@ impl Choices {
     }
 
     pub(crate) fn policy(&self) -> Policy {
-        Policy::new(
+        let policy = Policy::new(
             pool_for(self.account),
             self.port,
             self.family.family(),
             self.lanes.h2_only(),
-        )
+        );
+        match self.lanes {
+            LaneChoice::H3Only => policy.h3_only(),
+            _ => policy,
+        }
     }
 
     pub(crate) fn pool(&self) -> Pool {
@@ -147,11 +161,14 @@ impl Choices {
     /// One readable line for the log: what the race is about to do, and why.
     pub(crate) fn summary(&self) -> String {
         let lanes = match self.lanes {
+            LaneChoice::H3Only => {
+                "h3 lane only (cap 8, no h2 candidate is built): HTTP/3 was chosen"
+            }
             LaneChoice::H2Only => {
-                "h2 lane only (cap 10, no h3 candidate is built): HTTP/2 was chosen by the user"
+                "h2 lane only (cap 10, no h3 candidate is built): HTTP/2 was chosen"
             }
             LaneChoice::Both => {
-                "both lanes (h3 from 0 ms, h2 from +250 ms): no stored transport choice or HTTP/3 chosen"
+                "both lanes (h3 from 0 ms, h2 from +250 ms): no stored transport choice (automatic)"
             }
         };
         let family = match self.family {
@@ -197,13 +214,19 @@ mod tests {
     }
 
     #[test]
-    fn a_chosen_http3_option_runs_the_full_race_too() {
+    fn a_chosen_http3_option_builds_no_h2_candidate_at_all() {
         let choices = resolve(true, "0", false, "v4", "free");
-        assert_eq!(choices.lanes, LaneChoice::Both);
+        assert_eq!(choices.lanes, LaneChoice::H3Only);
+        assert!(choices.lanes.h3_only());
         let policy = choices.policy();
         assert!(policy.udp, "the h3 lane is what the option means first");
+        assert!(!policy.tcp, "no h2 candidate is built for a chosen HTTP/3");
         assert_eq!(policy.h3_count(), 8);
-        assert!(choices.summary().contains("both lanes"));
+        assert_eq!(policy.h2_count(), 0, "not one h2 candidate is built");
+        let line = choices.summary();
+        assert!(line.contains("h3 lane only"), "{line}");
+        assert!(line.contains("HTTP/3 was chosen"), "{line}");
+        assert!(!line.contains("HTTP/2 was chosen"), "{line}");
     }
 
     #[test]
@@ -217,7 +240,7 @@ mod tests {
         // The h2 lane's own cap is ten and the total cap fourteen governs it.
         assert!(crate::masque_race::H2_LIMIT == 10 && TOTAL_LIMIT == 14);
         assert!(choices.summary().contains("h2 lane only"));
-        assert!(choices.summary().contains("HTTP/2 was chosen by the user"));
+        assert!(choices.summary().contains("HTTP/2 was chosen"));
     }
 
     #[test]

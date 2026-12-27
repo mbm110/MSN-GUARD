@@ -564,7 +564,7 @@ internal object RussianStrings {
         "Psiphon starting..." to "Запуск Psiphon…",
         "Psiphon tries this country first. If it will not connect, all countries are tried." to "Psiphon сначала пытается подключиться через эту страну. Если подключиться не удастся, будут проверены все страны.",
         "Public nodes, auto-selected; no setup" to "Общедоступные узлы, выбираются автоматически; настройка не требуется",
-        "QUIC first; falls back to HTTP/2 if UDP is blocked" to "Сначала QUIC; при блокировке UDP используется HTTP/2",
+        "QUIC only; pick HTTP/2 where UDP is blocked" to "Только QUIC; при блокировке UDP выберите HTTP/2",
         "QUIC; best on healthy UDP networks" to "QUIC; лучше всего работает в стабильных сетях UDP",
         "Quiet, patient probing" to "Тихое, терпеливое зондирование",
         "RETRY" to "Повторить",

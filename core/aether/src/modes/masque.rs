@@ -704,6 +704,14 @@ fn race_failure(error: &AetherError, pin_before: u64) -> masque_race::Failure {
     }
 }
 
+/// The reference's acceptance rule for a finished race: the winner is taken
+/// only while it is alive, on the network generation the race started on, and
+/// with no terminal end recorded for the race itself. A dead winner is shut
+/// down, not handed out.
+fn winner_is_accepted(alive: bool, network_changed: bool, terminal: bool) -> bool {
+    !terminal && alive && !network_changed
+}
+
 /// A loser that came back ready in the drain: shut it down for real instead of
 /// leaving its socket and permit open behind a dropped handle.
 async fn shutdown_late(hop: MasqueHop) {
@@ -989,6 +997,36 @@ async fn race_once(
                 "[*] race loser [{lane}] MASQUE SNI {name} came back ready at {endpoint} after the race was decided; shutting it down"
             );
             shutdown_late(hop).await;
+        }
+    }
+
+    // The race is decided: the winner is accepted only while it is alive and
+    // the network it was won on is still the generation this race started on.
+    // A winner that died during the drain, or a race whose network changed, is
+    // shut down here instead of being handed to the tunnel.
+    if let Some(win) = won.take() {
+        let alive = !win.hop.exit.is_finished();
+        let changed = masque_race::network_generation() != generation;
+        if winner_is_accepted(alive, changed, race.terminal.is_some()) {
+            won = Some(win);
+        } else {
+            log::warn!(
+                "[*] the race winner [{0}] MASQUE SNI {1} at {2} is shut down before it is accepted: {3}",
+                win.lane.label(),
+                win.sni,
+                win.endpoint,
+                if changed {
+                    "the network changed before the race was decided"
+                } else if !alive {
+                    "the winner ended before the race was decided"
+                } else {
+                    "the race ended on its own generation"
+                }
+            );
+            shutdown_late(win.hop).await;
+            if changed {
+                race.terminate(masque_race::End::NetworkChanged);
+            }
         }
     }
 
@@ -1492,6 +1530,35 @@ mod tests {
         ] {
             crate::settings::remove(variable);
         }
+    }
+
+    /// The reference's winner rule: after the race is decided, a dead winner,
+    /// a changed network generation, or a terminal end shuts the winner down
+    /// instead of handing it to the tunnel.
+    #[test]
+    fn a_dead_winner_or_a_changed_network_is_shut_down_not_handed_out() {
+        assert!(winner_is_accepted(true, false, false));
+        assert!(
+            !winner_is_accepted(false, false, false),
+            "a winner that ended during the drain is not accepted"
+        );
+        assert!(
+            !winner_is_accepted(true, true, false),
+            "a winner won on a network that changed is not accepted"
+        );
+        assert!(
+            !winner_is_accepted(true, false, true),
+            "a race that ended with a terminal error hands out no winner"
+        );
+        // The generation is read again at decision time, not only at the top
+        // of the loop: a bump made while the race was draining still loses the
+        // winner.
+        let started = masque_race::network_generation();
+        let _ = masque_race::note_network_change();
+        assert!(
+            !winner_is_accepted(true, masque_race::network_generation() != started, false),
+            "the network generation is re-read after the race"
+        );
     }
 
     #[test]

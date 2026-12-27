@@ -19575,7 +19575,7 @@ class MainActivity : Activity() {
         val coreName: String,
         val enDescription: String,
     ) {
-        H3("HTTP/3", "h3", "QUIC first; falls back to HTTP/2 if UDP is blocked"),
+        H3("HTTP/3", "h3", "QUIC only; pick HTTP/2 where UDP is blocked"),
         H2("HTTP/2", "h2", "TCP with TLS fragmentation; use on restricted networks");
 
         val label: String get() = Strings.t(enLabel)

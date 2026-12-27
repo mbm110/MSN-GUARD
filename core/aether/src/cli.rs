@@ -694,10 +694,29 @@ pub fn parse_args(args: Vec<String>) -> crate::error::Result<Parsed> {
             "--quick-reconnect" => set("AETHER_QUICK_RECONNECT", "1"),
             "--no-quick-reconnect" => set("AETHER_QUICK_RECONNECT", "0"),
 
-            "-4" => set("AETHER_IP", "v4"),
-            "-6" => set("AETHER_IP", "v6"),
-            "--dual" => set("AETHER_IP", "both"),
-            "--ip" => set("AETHER_IP", next_value!()),
+            "-4" => {
+                set("AETHER_IP_CHOSEN", "1");
+                set("AETHER_IP", "v4")
+            }
+            "-6" => {
+                set("AETHER_IP_CHOSEN", "1");
+                set("AETHER_IP", "v6")
+            }
+            "--dual" => {
+                set("AETHER_IP_CHOSEN", "1");
+                set("AETHER_IP", "both")
+            }
+            "--ip" => {
+                let value = next_value!().clone();
+                set("AETHER_IP", &value);
+                // A value the race cannot read is no choice: it stays the
+                // automatic race instead of a v4 pin the flag never asked for.
+                if crate::masque_settings::FamilyChoice::parse(true, &value)
+                    != crate::masque_settings::FamilyChoice::Unset
+                {
+                    set("AETHER_IP_CHOSEN", "1");
+                }
+            }
 
             "--peer" => set("AETHER_PEER", next_value!()),
             "--wg-peer" => set("AETHER_WG_PEER", next_value!()),
@@ -739,8 +758,14 @@ pub fn parse_args(args: Vec<String>) -> crate::error::Result<Parsed> {
 
             "--noize" => set("AETHER_NOIZE", next_value!()),
 
-            "--h2" | "--http2" => set("AETHER_MASQUE_HTTP2", "1"),
-            "--h3" | "--quic" => set("AETHER_MASQUE_HTTP2", "0"),
+            "--h2" | "--http2" => {
+                set("AETHER_MASQUE_HTTP2", "1");
+                set("AETHER_MASQUE_HTTP2_CHOSEN", "1")
+            }
+            "--h3" | "--quic" => {
+                set("AETHER_MASQUE_HTTP2", "0");
+                set("AETHER_MASQUE_HTTP2_CHOSEN", "1")
+            }
             "--handshake-via" => set("AETHER_HANDSHAKE_VIA", next_value!()),
             "--opener" => set("AETHER_OPENER", next_value!()),
             "--no-quic-v2" => set("AETHER_QUIC_V2", "0"),

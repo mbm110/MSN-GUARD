@@ -642,7 +642,7 @@ object Strings {
         "Psiphon starting..." to Triple("Psiphon starting...", "Psiphon در حال راه‌اندازی…", "赛风正在启动…"),
         "Psiphon tries this country first. If it will not connect, all countries are tried." to Triple("Psiphon tries this country first. If it will not connect, all countries are tried.", "ابتدا اتصال به این کشور را امتحان می‌کند. در صورت عدم اتصال، همه کشورها بررسی می‌شوند.", "Psiphon 将优先连接此国家/地区。若连接失败，将自动尝试其他地区。"),
         "Public nodes, auto-selected; no setup" to Triple("Public nodes, auto-selected; no setup", "نودهای عمومی، انتخاب خودکار؛ بدون نیاز به تنظیمات", "公共节点，自动选择，即插即用"),
-        "QUIC first; falls back to HTTP/2 if UDP is blocked" to Triple("QUIC first; falls back to HTTP/2 if UDP is blocked", "اول QUIC؛ اگر UDP بلاک بود به HTTP/2 برمی‌گردد", "QUIC 优先；UDP 被封时回退 HTTP/2"),
+        "QUIC only; pick HTTP/2 where UDP is blocked" to Triple("QUIC only; pick HTTP/2 where UDP is blocked", "فقط QUIC؛ اگر UDP بلاک بود HTTP/2 را انتخاب کنید", "仅 QUIC；UDP 被封时请选择 HTTP/2"),
         "QUIC; best on healthy UDP networks" to Triple("QUIC; best on healthy UDP networks", "QUIC؛ بهترین روی شبکه‌های UDP سالم", "QUIC；在 UDP 正常的网络上最佳"),
         "Quiet, patient probing" to Triple("Quiet, patient probing", "بررسی آرام و کم‌صدا", "低频耐心探测，降低被审查风险"),
         "RETRY" to Triple("RETRY", "تلاش مجدد", "重试"),

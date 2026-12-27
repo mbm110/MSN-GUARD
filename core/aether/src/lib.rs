@@ -238,6 +238,7 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
             );
             crate::settings::set("AETHER_UPSTREAM", carrier_upstream("tor", socks)?);
             crate::settings::set("AETHER_MASQUE_HTTP2", "1");
+            crate::settings::set("AETHER_MASQUE_HTTP2_CHOSEN", "1");
             log::info!("[+] the tunnel is dialled through tor on the http/2 carrier");
         }
         tor::Mode::Only | tor::Mode::Off => {}
@@ -273,6 +274,7 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
             );
             crate::settings::set("AETHER_UPSTREAM", carrier_upstream("psiphon", socks)?);
             crate::settings::set("AETHER_MASQUE_HTTP2", "1");
+            crate::settings::set("AETHER_MASQUE_HTTP2_CHOSEN", "1");
             log::info!("[+] the tunnel is dialled through psiphon on the http/2 carrier");
         }
         psiphon::Mode::Only | psiphon::Mode::Off => {}
