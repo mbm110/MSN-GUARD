@@ -24,6 +24,9 @@ FILES = {
     "race": SRC / "masque_race.rs",
     "settings": SRC / "masque_settings.rs",
     "handoff": SRC / "handoff.rs",
+    "lib": SRC / "lib.rs",
+    "api": SRC / "api.rs",
+    "prompt": SRC / "prompt.rs",
     "core_config": APP / "CoreConfig.kt",
     "warp": APP / "WarpParams.kt",
     "main": APP / "MainActivity.kt",
@@ -216,7 +219,34 @@ def check_refresh(f):
          "the rerun is bounded by the refresh deadline")
 
 
+# Every place the core enters a MASQUE tunnel, and the race call it must make.
+# The verification probe (quick_verify_masque_peer), the handoff bootstrap and
+# the tunnel ping are not tunnels and are not in this list.
+ENTRY_POINTS = [
+    ("lib", "Protocol::Masque", "run_masque(identity, listeners, lastconn_path, None).await"),
+    ("lib", "WireGuard over MASQUE", "run_masque(identity, listeners, lastconn_path, Some(inner_path)).await"),
+    ("lib", "MASQUE over MASQUE", "run_mim(primary, secondary, listeners).await"),
+    ("api", "the library tunnel", "crate::modes::masque::run_masque_tunnel("),
+    ("masque", "the direct connect", "run_masque_race(identity, listeners, lastconn_path, shape).await"),
+    ("masque", "the race driver", "race_with_one_refresh("),
+    ("masque", "the winner carrying WireGuard", "crate::modes::gool::run_gool_on_hop("),
+    ("mim", "the outer hop", "race_direct(&primary, &outer_shape, &avoid_inner).await"),
+    ("mim", "the inner hop", "match race_through("),
+    ("masque", "the library tunnel body", "race_with_one_refresh(\n        identity,"),
+]
+
+
+def check_entry_points(f):
+    for key, what, call in ENTRY_POINTS:
+        need(f[key], call, f"{what} ({key}) must make its race call")
+    # The prompt's own h2 answer is a choice too: without the flag the race
+    # would read the row as untouched and run both lanes.
+    need(f["prompt"], 'crate::settings::set("AETHER_MASQUE_HTTP2_CHOSEN", "1");',
+         "a carrier picked at the prompt is a choice the race honours")
+
+
 CHECKS = {
+    "entry_points": check_entry_points,
     "scope": check_scope,
     "pins_are_policy": check_pins_are_policy,
     "assigned_rounds": check_assigned_rounds,
@@ -279,6 +309,20 @@ MUTANTS = [
     ("no_scanner_pool", "masque",
      "the scanner setting does not narrow the MASQUE race",
      "the scanner setting narrows the MASQUE race"),
+    ("entry_points", "lib",
+     "run_masque(identity, listeners, lastconn_path, None).await", ""),
+    ("entry_points", "lib",
+     "run_mim(primary, secondary, listeners).await", ""),
+    ("entry_points", "api",
+     "crate::modes::masque::run_masque_tunnel(", ""),
+    ("entry_points", "masque",
+     "run_masque_race(identity, listeners, lastconn_path, shape).await", ""),
+    ("entry_points", "masque",
+     "crate::modes::gool::run_gool_on_hop(", ""),
+    ("entry_points", "mim",
+     "match race_through(", "match Ok::<RaceWin, RaceEnd>(unreachable!()) {"),
+    ("entry_points", "prompt",
+     'crate::settings::set("AETHER_MASQUE_HTTP2_CHOSEN", "1");', ""),
     ("refresh", "masque",
      "Err(RaceEnd::PinMismatch) => {",
      "Err(RaceEnd::Setup(_)) => {"),

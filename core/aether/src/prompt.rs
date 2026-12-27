@@ -290,6 +290,10 @@ pub(crate) async fn select_masque_transport() {
     .await;
 
     if matches!(answer.as_deref(), Some("2")) {
+        // The answer is a choice the user made, not a default the frontend
+        // wrote: the race reads the flag, and without it the row would be
+        // taken as untouched and both lanes would race.
+        crate::settings::set("AETHER_MASQUE_HTTP2_CHOSEN", "1");
         crate::settings::set("AETHER_MASQUE_HTTP2", "1");
     }
 }
