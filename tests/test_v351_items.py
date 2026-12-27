@@ -67,7 +67,7 @@ class Item4ImportReasons(unittest.TestCase):
         fn = block(v2, "fun importText(context: Context, text: String)", "private fun schemeLines(")
         self.assertIn("val problem = inputProblem(profile)", fn)
         self.assertIn('ConnectionLog.record("V2 import refused: $why")', fn)
-        # 3.5.56: the reason is named by parseWithReason, never by the link text.
+        # 3.5.57: the reason is named by parseWithReason, never by the link text.
         self.assertIn("val parsed = parseWithReason(line)", fn)
         self.assertIn("val why = parsed.why ?: \"unreadable link\"", fn)
         self.assertNotIn("line.take(64)", fn)
@@ -77,7 +77,7 @@ class Item4ImportReasons(unittest.TestCase):
         self.assertIn("fun inputProblem(p: ShardProfile): Pair<String, String>?", builder)
         self.assertIn('inputProblem(p)?.let { (_, why) -> throw Unsupported("$why; connect refused") }', builder)
         v2 = src("V2Configs.kt")
-        # 3.5.56: only a corrupt size text blocks the import; the unknown values
+        # 3.5.57: only a corrupt size text blocks the import; the unknown values
         # and socks4 are the connect's to refuse (ShardOutboundBuilder.inputProblem).
         self.assertIn("com.msnguard.vpn.shard.ShardOutboundBuilder.sizeTextProblem(p)?.let { return it }", v2)
         self.assertNotIn("com.msnguard.vpn.shard.ShardOutboundBuilder.inputProblem(p)?.let { return it }", v2)
@@ -85,7 +85,7 @@ class Item4ImportReasons(unittest.TestCase):
     def test_the_screen_shows_every_reason(self):
         main = src("MainActivity.kt")
         fn = block(main, "private fun importV2Links(text: String)", "private fun v2FieldLabel(")
-        # 3.5.56: a toast showed only the first reason; the dialog lists them all.
+        # 3.5.57: a toast showed only the first reason; the dialog lists them all.
         self.assertIn("showV2ImportReasons(result.reasons)", fn)
         self.assertNotIn("result.reasons.firstOrNull()?.let { toastShort(it) }", fn)
         self.assertIn("private fun showV2ImportReasons(reasons: List<String>)", fn)

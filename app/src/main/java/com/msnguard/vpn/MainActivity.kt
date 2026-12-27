@@ -136,7 +136,13 @@ class MainActivity : Activity() {
      * `transportRail.select(...)` call must resolve against the same list.
      */
     private lateinit var railProtocols: List<Protocol>
-    private lateinit var footerWave: OrbitFooterWave
+    /**
+     * 3.5.57: the home methods pager. Page one is the eight-cell rail, page two
+     * is the reserved slot for the next change's dedicated method button.
+     */
+    private lateinit var methodPager: MethodPager
+    private lateinit var methodPageBar: MethodPageBar
+    private lateinit var methodPageTwo: FrameLayout
     private lateinit var statusLed: View
     private lateinit var mainRoot: FrameLayout
     private lateinit var pageHost: FrameLayout
@@ -864,11 +870,23 @@ class MainActivity : Activity() {
             (if (localizedTypography) dp(34) else dp(38))
         transportRail.select(railProtocols.indexOf(selectedProtocol), animate = false)
         renderChainCard()
-        // The dead space under the action bar looked like a rendering bug. It is
-        // now a thin signal trace that idles flat and grey, and ripples in the
-        // connected accent once traffic is flowing. One 48-point path repainted at
-        // 20fps only while connected — no bitmaps, no extra APK weight.
-        footerWave = OrbitFooterWave(this, palette, Strings.t("SECURED BY MSN-GUARD"))
+        // 3.5.57: the eight-method grid is page one of a two-page pager. Page two
+        // is an empty reserved slot for the dedicated method button wired in the
+        // next change; nothing here starts, offers or changes a connection.
+        methodPageTwo = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        methodPager = MethodPager(this, listOf(transportRail, methodPageTwo))
+        methodPageBar = MethodPageBar(
+            this, palette,
+            onPrevious = { methodPager.showPage(0, animate = true) },
+            onNext = { methodPager.showPage(1, animate = true) },
+        )
+        methodPager.onPageChanged = { page -> methodPageBar.render(page, methodPager.pageCount) }
+        methodPageBar.render(0, methodPager.pageCount)
         statusLed = View(this).apply {
             background = Sculpt.sculptedBackground(
                 resources.displayMetrics.density,
@@ -9092,10 +9110,19 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(12) })
 
-        addView(transportRail, LinearLayout.LayoutParams(
+        // 3.5.57: the grid and the reserved second page share the rail's height.
+        addView(methodPager, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             transportRailHeight,
         ).apply { topMargin = dp(12) })
+
+        // Page dots under the grid plus the two glowing arrow buttons. 42dp in
+        // total (40 + 2 top margin) against the removed 52dp footer strip, so
+        // the console is 10dp shorter and the dial keeps its room.
+        addView(methodPageBar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(40),
+        ).apply { topMargin = dp(2) })
 
         // Below the rail, not on it: the rail picks the transport, this wraps the
         // Psiphon one in WARP. Same dp(56) as the action bar so every full-width
@@ -9152,12 +9179,6 @@ class MainActivity : Activity() {
         // duplicated as a Settings row, SCAN MODE only applies to MASQUE and
         // WireGuard, and LOG is where you go after something has gone wrong.
 
-        // Fills the gap that used to sit between the action bar and the bottom
-        // inset. Weight is one Path; it only animates while connected.
-        addView(footerWave, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(44),
-        ).apply { topMargin = dp(8) })
     }
 
     private fun refreshPublicIp(resetRetry: Boolean = true) {
@@ -17327,6 +17348,10 @@ class MainActivity : Activity() {
         // display for a transport that has no cell. DO NOT coerce -1 to 0:
         // that would paint MASQUE as selected while MasterDNS connects.
         transportRail.select(railProtocols.indexOf(protocol), animate = true)
+        val railIndex = railProtocols.indexOf(protocol)
+        // 3.5.57: a selection that came from elsewhere must land on the rail's
+        // own page, or its highlight would move on the page the user cannot see.
+        if (railIndex >= 0) methodPager.showPage(0, animate = true)
         chipProtocol.animate().cancel()
         chipProtocol.animate().alpha(0f).setDuration(80)
             .setInterpolator(DecelerateInterpolator())
@@ -18233,7 +18258,6 @@ class MainActivity : Activity() {
         connectionTitle.setTextColor(PRIMARY_TEXT)
         connectionTitle.text = title
         connectionDetail.text = detail
-        footerWave.setLit(false)
         setModeEnabled(false)
     }
 
@@ -18288,7 +18312,6 @@ class MainActivity : Activity() {
         // engine's scan settles; cached here because nothing else rewrites it
         // while the session stays connected.
         connectedDetailText = connectionDetail.text?.toString()
-        footerWave.setLit(true)
         chipLatency.text = Strings.t("Latency …")
         startSessionTimer(restored)
         setModeEnabled(false)
@@ -18310,7 +18333,6 @@ class MainActivity : Activity() {
         connectionTitle.setTextColor(AMBER_TEXT)
         connectionTitle.text = Strings.t("Connection degraded")
         connectionDetail.text = Strings.t("Tunnel is active; HTTP health check failed")
-        footerWave.setLit(false)
         chipLatency.text = Strings.t("Latency n/a")
     }
 
@@ -18328,7 +18350,6 @@ class MainActivity : Activity() {
         stopSessionTimer()
         connectionTitle.setTextColor(ERROR_TEXT)
         connectionTitle.text = Strings.t("Connection failed")
-        footerWave.setLit(false)
         connectionDetail.text = detail ?: Strings.t("Check the server and try again")
         setModeEnabled(true)
         // 3.4.82 (work 2): no session, no counts.
@@ -18351,7 +18372,6 @@ class MainActivity : Activity() {
         resetMetrics()
         connectionTitle.setTextColor(INK)
         connectionTitle.text = Strings.t("Not connected")
-        footerWave.setLit(false)
         connectionDetail.text = detail
         setModeEnabled(true)
         // 3.4.82 (work 2): a dash, never the count the last session left.
@@ -18453,8 +18473,11 @@ class MainActivity : Activity() {
         // The rail is asked as well as the flag: it is the one control whose enabled
         // state can be out of step with [modeControlsEnabled] after a page rebuild,
         // and a return that left it wrong would lock or unlock it for good.
-        if (modeControlsEnabled == enabled && transportRail.isEnabled == enabled) return
+        if (modeControlsEnabled == enabled && transportRail.isEnabled == enabled &&
+            methodPager.isEnabled == enabled) return
         transportRail.isEnabled = enabled
+        methodPager.isEnabled = enabled
+        methodPageBar.isEnabled = enabled
         // Arming or disarming mid-session would leave the running tunnel and the
         // card disagreeing, and the change only takes effect on the next connect
         // anyway. Locked while connected, like the rail.

@@ -1,4 +1,4 @@
-"""3.5.56 — FOREIGN IP: one second handshake round, in that state alone.
+"""3.5.57 — FOREIGN IP: one second handshake round, in that state alone.
 
 The order: in the MASQUE Foreign IP state only, when the first round of the
 handshake runs out of time, the connect itself must start a second round with

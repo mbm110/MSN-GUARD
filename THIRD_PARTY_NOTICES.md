@@ -18,6 +18,13 @@ MSN-GUARD remains the sole owner of Android's VpnService and device TUN.
 - Build toolchain: Go 1.26.10
 - License: BSD 3-Clause; see [licenses/GO-BSD-3-CLAUSE.txt](licenses/GO-BSD-3-CLAUSE.txt).
 
+## Pictogrammers Material Design Icons
+
+- Project: https://pictogrammers.com/library/mdi/
+- Package: `@mdi/svg` 7.4.47
+- License: Apache-2.0
+- Icons: `transfer-left` (`ic_transfer_left.xml`), `transfer-right` (`ic_transfer_right.xml`)
+
 ## Dependency compliance
 
 Radiance brings its own transitive Go dependencies. Their versions are pinned

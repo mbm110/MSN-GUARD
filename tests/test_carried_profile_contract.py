@@ -218,8 +218,8 @@ class Scanner(unittest.TestCase):
 class Version(unittest.TestCase):
 
     def test_gradle_carries_this_build(self):
-        self.assertIn("versionCode = 658", GRADLE)
-        self.assertIn('versionName = "3.5.56"', GRADLE)
+        self.assertIn("versionCode = 659", GRADLE)
+        self.assertIn('versionName = "3.5.57"', GRADLE)
 
 
 if __name__ == "__main__":
