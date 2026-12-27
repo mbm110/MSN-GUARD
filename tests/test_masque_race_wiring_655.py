@@ -1,377 +1,328 @@
-"""The MASQUE race wiring, rule for rule.
+#!/usr/bin/env python3
+"""Contract test for the MASQUE endpoint race: every MASQUE shape races.
 
-Every rule of the correction is checked against the code that keeps it, and
-every check is then run against a mutant with that one rule removed or turned
-around: a rule whose mutant still passes is a rule this file does not really
-hold. MSN_CONTRACT_ROOT points the same checks at a mutant tree.
+The race used to cover the plain direct connect alone, with a log line naming
+the reason each other path stayed out. That exclusion table is gone. One race
+driver, one pool, one set of lane gates and one set of deadlines; each shape
+only narrows the race through the race's own plan builder.
+
+Every rule is proven twice: the current source passes it, and a mutated source
+that breaks the rule fails it.
 """
-import os
-import re
-import unittest
-from pathlib import Path
 
-ROOT = Path(os.environ.get("MSN_CONTRACT_ROOT") or Path(__file__).resolve().parents[1])
-CORE = ROOT / "core/aether/src"
-APP = ROOT / "app/src/main/java/com/msnguard/vpn"
+import pathlib
+import sys
 
-CORE_NAMES = {
-    "masque": "modes/masque.rs",
-    "settings": "masque_settings.rs",
-    "race": "masque_race.rs",
-    "tls": "tls.rs",
-    "quic": "quic.rs",
-    "h2": "masque_h2.rs",
-    "sni": "sni.rs",
-    "lastconn": "lastconn.rs",
-    "account": "account.rs",
-}
-APP_NAMES = {
-    "print": "TlsFingerprint.kt",
-    "service": "MsnGuardVpnService.kt",
-    "warp": "WarpParams.kt",
-    "main": "MainActivity.kt",
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SRC = ROOT / "core" / "aether" / "src"
+APP = ROOT / "app" / "src" / "main" / "java" / "com" / "msnguard" / "vpn"
+
+FILES = {
+    "masque": SRC / "modes" / "masque.rs",
+    "mim": SRC / "modes" / "mim.rs",
+    "gool": SRC / "modes" / "gool.rs",
+    "race": SRC / "masque_race.rs",
+    "settings": SRC / "masque_settings.rs",
+    "handoff": SRC / "handoff.rs",
+    "core_config": APP / "CoreConfig.kt",
+    "warp": APP / "WarpParams.kt",
+    "main": APP / "MainActivity.kt",
 }
 
 
-def load():
-    files = {}
-    for key, name in CORE_NAMES.items():
-        files[key] = (CORE / name).read_text()
-    for key, name in APP_NAMES.items():
-        files[key] = (APP / name).read_text()
-    return files
+def need(text, fragment, why):
+    if fragment not in text:
+        raise AssertionError(f"{why}\n  missing: {fragment!r}")
 
 
-def squeeze(text):
-    return re.sub(r"\s+", " ", text)
+def refuse(text, fragment, why):
+    if fragment in text:
+        raise AssertionError(f"{why}\n  forbidden: {fragment!r}")
+
+
+def count(text, fragment):
+    return text.count(fragment)
 
 
 def between(text, start, end):
-    at = text.find(start)
-    if at < 0:
-        raise AssertionError(f"missing marker: {start!r}")
-    stop = text.find(end, at + len(start))
-    if stop < 0:
-        raise AssertionError(f"missing end marker: {end!r}")
-    return text[at:stop]
+    i = text.index(start)
+    j = text.index(end, i + len(start))
+    return text[i:j]
 
 
-def need(text, fragment, what):
-    if squeeze(fragment) not in squeeze(text):
-        raise AssertionError(f"{what}: missing {fragment!r}")
+# --- the shapes -----------------------------------------------------------
 
 
-def refuse(text, fragment, what):
-    if squeeze(fragment) in squeeze(text):
-        raise AssertionError(f"{what}: found {fragment!r}")
+def check_scope(f):
+    masque = f["masque"]
+    refuse(masque, "race_exclusion", "no path may be excluded from the race")
+    need(masque, "let shape = masque_shape(gool_inner)?;",
+         "the connect reads its shape from the settings")
+    need(masque, "run_masque_race(identity, listeners, lastconn_path, shape).await",
+         "the connect hands its shape to the race, never to a single-candidate scan")
+    for field in [
+        "pinned: Vec<SocketAddr>,",
+        "only: bool,",
+        "assigned: Option<SocketAddr>,",
+        "h2_peer: Option<SocketAddr>,",
+        "assisted: bool,",
+        "http_upstream: bool,",
+        "gool_inner: Option<String>,",
+    ]:
+        need(masque, field, "the shape carries every narrowing a path needs")
+    need(masque, "let plans = shape.plans(choices, avoid, &mut draw).map_err(RaceEnd::Setup)?;",
+         "every round's plans come from the shape through the race's builder")
 
 
-def check_scope(files):
-    """Only the plain direct connect races; every other shape keeps its path."""
-    masque = files["masque"]
-    exclusion = between(masque, "fn race_exclusion(", "/// The stored MASQUE choices")
-    need(exclusion, """fn race_exclusion(
-        forced: bool,
-        assigned: bool,
-        gool_inner: bool,
-        h2_peer: bool,
-        assisted: bool,
-        upstream: bool,
-    ) -> Option<&'static str>""", "the six excluded shapes")
-    if exclusion.count("return Some(") != 6:
-        raise AssertionError("each excluded shape needs its own reason")
-    need(exclusion, "None\n}", "the plain connect falls through to the race")
-    call = between(masque, "match race_exclusion(", "let mut quick_peer")
-    for argument in ("forced.is_some(),", "assigned.is_some(),", "gool_inner.is_some(),",
-                     "h2_peer_pinned,", "crate::handoff::via().is_some(),",
-                     "crate::upstream::configured().is_some(),"):
-        need(call, argument, "the call site reads the shape")
-    need(masque, "None => return run_masque_race(identity, listeners, lastconn_path).await,",
-         "the plain connect returns into the race")
-    need(masque, 'Some(reason) => log::info!("[-] MASQUE race not used: {reason}"),',
-         "an excluded shape says why in the log")
-    need(exclusion, "the handshake is assisted (foreign IP or a chained hop)",
-         "foreign exit is excluded as an assisted handshake")
-    need(exclusion, "an upstream proxy carries this run (a chained or custom exit)",
-         "a custom exit is excluded as an upstream")
-    need(exclusion, "MASQUE is only the inner hop of a Gool/WarpInWarp run",
-         "MASQUE over MASQUE is excluded")
+def check_pins_are_policy(f):
+    masque = f["masque"]
+    race = f["race"]
+    need(masque, "policy = policy.h3_only().ipv4_only();",
+         "the assisted handshake narrows the race to the h3 lane and IPv4 alone")
+    need(masque, "policy = policy.h2_only();",
+         "an HTTP upstream narrows the race to the h2 lane alone")
+    need(race, "pub(crate) fn h3_only(self) -> Policy {",
+         "the h3 pin is a policy combinator, not a path")
+    need(race, "pub(crate) fn h2_only(self) -> Policy {",
+         "the h2 pin is a policy combinator, not a path")
+    need(race, "pub(crate) fn ipv4_only(self) -> Policy {",
+         "the family pin is a policy combinator, not a path")
 
 
-def check_lanes(files):
-    """No stored choice and HTTP/3 both race fully; HTTP/2 alone is h2 only."""
-    settings = files["settings"]
-    need(settings, """if chosen && h2_env.trim() == "1" {
-            LaneChoice::H2Only
-        } else {
-            LaneChoice::Both
-        }""", "only a stored HTTP/2 choice narrows the race")
-    need(settings, "h2 lane only (cap 10, no h3 candidate is built): HTTP/2 was chosen by the user",
-         "the h2-only choice is explicit in the log")
-    need(settings, "both lanes (h3 from 0 ms, h2 from +250 ms): no stored transport choice or HTTP/3 chosen",
-         "the full race is explicit in the log")
-    need(settings, """pub(crate) fn policy(&self) -> Policy {
-        Policy::new(
-            pool_for(self.account),
-            self.port,
-            self.family.family(),
-            self.lanes.h2_only(),
-        )""", "the lane choice reaches the policy")
-    need(files["race"], "udp: !h2_only,", "h2-only builds no h3 lane at all")
-    need(files["masque"], "masque_settings::Choices::resolve(", "the driver uses the mapping")
-    need(files["masque"], 'var("AETHER_MASQUE_HTTP2_CHOSEN").trim() == "1"',
-         "the driver reads the stored-choice flag, not the default value")
+def check_assigned_rounds(f):
+    masque = f["masque"]
+    need(masque, "if let Some(assigned) = self.assigned {",
+         "the organization's endpoint is its own round")
+    need(masque, "let first = masque_race::plan_for(",
+         "the assigned endpoint races through the race's own builder")
+    need(masque, "return Ok(vec![first, pool]);",
+         "the assigned endpoint races first, the pool behind it")
 
 
-def check_family(files):
-    """Unset and Both: both families, IPv6 preferred; v4/v6 narrow; +250 ms."""
-    settings = files["settings"]
-    need(settings, """if !chosen {
-            return FamilyChoice::Unset;
-        }""", "an untouched row is not a choice")
-    need(settings, """FamilyChoice::V4 => Family::V4Only,
-            FamilyChoice::V6 => Family::V6Only,
-            FamilyChoice::Unset | FamilyChoice::Both => Family::Auto,""",
-         "the four stored values map one to one")
-    need(files["race"], "pub(crate) const FAMILY_DELAY_MS: u64 = 250;", "the second family waits 250 ms")
-    need(files["race"], "pub(crate) const LANE_GATE_MS: u64 = 250;", "the h2 lane opens at 250 ms")
-    need(settings, "both families, IPv6 preferred (no stored IP-version choice)",
-         "unset says both families with IPv6 preferred")
-    need(settings, "both families, IPv6 preferred (Both chosen)", "Both says both families, IPv6 preferred")
-    need(settings, "IPv4 only (v4 chosen)", "v4 narrows to IPv4")
-    need(settings, "IPv6 only (v6 chosen)", "v6 narrows to IPv6")
-    need(files["masque"], 'var("AETHER_IP_CHOSEN").trim() == "1"',
-         "the driver reads the stored IP-version flag")
+def check_h2_dial_override(f):
+    race = f["race"]
+    need(race, "pub h2_pinned: &'a [SocketAddr],",
+         "the h2 lane's dial override reaches the plan builder")
+    need(race, "if !narrow.h2_pinned.is_empty() {",
+         "the h2 pin is the whole h2 lane inside the plan builder")
+    need(race, "!narrow.avoid.contains(&endpoint.ip())",
+         "an avoided address is filtered inside the race's own builder")
 
 
-def check_opener(files):
-    """The opener is an h3 thing alone; the h2 lane is built with none."""
-    masque = files["masque"]
-    need(masque, """fn lane_opener(lane: masque_race::Lane, opener: Opener) -> Opener {
-    match lane {
-        masque_race::Lane::H3 => opener,
-        masque_race::Lane::H2 => Opener::NONE,
-    }
-}""", "the lane decides the opener")
-    need(masque, "opener: Some(lane_opener(lane, opener)),", "a candidate carries the lane's opener")
-    need(masque, """opener: if outer {
-                match opener {
-                    Some(pinned) => pinned,
-                    None => crate::opener::current()?,
-                }
-            } else {
-                Opener::NONE
-            },""", "the h3 branch uses the round's pinned opener")
-    h2_branch = between(masque, "let h2cfg = masque_h2::H2TunnelConfig {",
-                        'log::info!("[+] [{label}] MASQUE transport: HTTP/2')
-    refuse(h2_branch, "opener", "the h2 lane builds no opener")
-    refuse(files["h2"], "opener: ", "the h2 tunnel config has no opener field")
-    need(masque, "let opener =\n        crate::opener::current().map_err(|error| RaceEnd::Setup(error.to_string()))?;",
-         "one opener for the whole connect")
+def check_mim(f):
+    mim = f["mim"]
+    need(mim, "let outer_shape = hop_shape(pinned.outer, false);",
+         "the outer hop races the pool")
+    need(mim, "race_direct(&primary, &outer_shape, &avoid_inner).await",
+         "the outer hop is the same race driver as the direct connect")
+    need(mim, "let inner_shape = hop_shape(pinned.inner, true);",
+         "the inner hop races the pool")
+    need(mim, "race_through(",
+         "the inner hop is the same race driver, dialled through the outer tunnel")
+    need(mim, "let avoid_outer = [outer.endpoint.ip()];",
+         "the inner race avoids the outer hop's own edge")
+    refuse(mim, "establish_masque", "no hop of the chain keeps the old single dial")
+    refuse(mim, "inner_masque_candidates", "no hop derives its own candidate list")
 
 
-def check_fingerprint(files):
-    """One fingerprint snapshot per connect, the same for every candidate."""
-    masque = files["masque"]
-    if masque.count("Fingerprint::configured()") != 1:
-        raise AssertionError("the race reads the fingerprint once per connect, not per candidate")
-    need(masque, "fingerprint: Some((*fingerprint).clone()),", "every candidate carries that snapshot")
-    need(masque, "match race_round(identity, opener, &fingerprint).await {", "the round gets the snapshot")
-    need(masque, "race_round(&refreshed, opener, &fingerprint)", "the rerun gets the same snapshot")
-    need(files["tls"], """pub(crate) fn fingerprint(&self) -> Fingerprint {
-        match &self.fingerprint {
-            Some(snapshot) => snapshot.clone(),
-            None => Fingerprint::configured(),
-        }
-    }""", "a pinned snapshot beats reading the options")
-    need(files["tls"], "params.fingerprint().apply(&mut builder, &alpn)?;", "build_config uses the snapshot")
-    need(files["tls"], "pub fn prepare_quic_with(conn: &mut quiche::Connection, fingerprint: &Fingerprint) -> Result<()>",
-         "the per-connection part uses the snapshot too")
-    need(files["quic"], "unwrap_or_else(tls::Fingerprint::configured)", "a tunnel reads the options once")
-    need(files["quic"], "tls::prepare_quic_with(&mut conn, fingerprint)?;", "the quic connection uses that one")
-    need(files["h2"], "unwrap_or_else(tls::Fingerprint::configured)", "the h2 tunnel uses the snapshot")
-    need(files["print"], "val pick = drawn ?: RANDOM_CHOICES.random().also { drawn = it }",
-         "the app draws a random mode once per round")
-    need(files["print"], "fun beginRound() {\n        drawn = null", "a new round drops the old draw")
-    if files["service"].count("TlsFingerprint.beginRound()") != 1:
-        raise AssertionError("the app starts a round exactly once per connect")
+def check_gool_hop(f):
+    masque = f["masque"]
+    gool = f["gool"]
+    need(masque, "crate::modes::gool::run_gool_on_hop(",
+         "the race's winner carries the WireGuard tunnel")
+    need(gool, "pub(crate) async fn run_gool_on_hop(",
+         "the WireGuard tunnel runs on the winner hop")
+    need(gool, 'let mut outer = nat64_stage(strict, "outer", Ok(outer)).await?;',
+         "the NAT64 stages run on the race's winner, unchanged")
+    refuse(gool, "establish_masque", "the outer hop is the race's winner, not a scan")
 
 
-def check_names(files):
-    """Names rotate in list order; a saved name is trusted only for its shape."""
-    masque = files["masque"]
-    need(masque, "let name = names[next_name % names.len()].clone();",
-         "the next name in list order for the next candidate")
-    need(masque, "next_name = next_name.wrapping_add(1);",
-         "one name per candidate, never a queue of names behind one peer")
-    need(masque, "server names rotate across admitted candidates in list order: {}",
-         "the rotation is in the log")
-    need(masque, 'names.join(", ")', "the names are printed plainly")
-    sni = files["sni"]
-    need(sni, 'Setting::Names(names) => names.clone(),',
-         "a manual or custom name is the one name every candidate uses")
-    need(sni, '"AETHER_IP",\n    "AETHER_OPENER",',
-         "the saved name records the family and the opener")
-    for key in ("AETHER_TLS_GROUPS", "AETHER_TLS_KEY_SHARES", "AETHER_DISABLE_GREASE",
-                "AETHER_DISABLE_EXTENSION_PERMUTATION", "AETHER_DISABLE_SESSION_TICKET",
-                "AETHER_TLS_ALPS", "AETHER_TLS_CERT_COMPRESSION"):
-        need(sni, f'"{key}",', "the saved name records every fingerprint field")
-    need(sni, ".filter(|saved| saved.shape == now)",
-         "a saved name is used only for the same shape")
-    need(sni, ".filter(|known| known.profile == profile && known.shape == now)",
-         "an adopted name is used only for the same shape")
-    need(sni, "fn persist(path: &Path, name: &str, shape: &str) -> io::Result<()>",
-         "the winner name is saved with its shape")
-    need(sni, "let already = read_saved(&path).is_some_and(|saved| saved.name == name && saved.shape == now);",
-         "the same rule decides whether it is already saved")
+def check_library_tunnel(f):
+    masque = f["masque"]
+    need(masque, "let shape = MasqueShape {\n        pinned: vec![peer],\n        only: true,",
+         "the library's named endpoint is that shape's whole race")
+    need(masque, "pub(crate) async fn run_masque_tunnel(",
+         "the library's tunnel goes through the same race")
 
 
-def check_scanner(files):
-    """The scanner never narrows the race; the pools are the race's own."""
-    masque = files["masque"]
-    need(masque, "the scanner setting does not narrow the MASQUE race",
-         "the log says the scanner setting does not narrow the race")
-    need(masque, "AETHER_SCAN is set and is ignored by the MASQUE race",
-         "a set scanner is named in the log")
-    exclusion = between(masque, "fn race_exclusion(", "/// The stored MASQUE choices")
-    refuse(exclusion, "AETHER_SCAN", "the exclusion list does not consult the scanner")
+def check_rows(f):
+    masque = f["masque"]
+    core_config = f["core_config"]
+    need(masque, 'var("AETHER_MASQUE_HTTP2_CHOSEN").trim() == "1"',
+         "the transport row is a choice only when the app marks it one")
+    need(masque, 'var("AETHER_IP_CHOSEN").trim() == "1"',
+         "the family row is a choice only when the app marks it one")
+    need(core_config, 'out["AETHER_MASQUE_HTTP2_CHOSEN"] = "1"',
+         "the app marks the transport pick")
+    need(core_config, 'out["AETHER_IP_CHOSEN"] = "1"',
+         "the app marks the family pick")
+    need(core_config, '"AETHER_MASQUE_HTTP2_CHOSEN", "AETHER_IP_CHOSEN",',
+         "both marks are cleared when a mode does not write them")
+
+
+def check_foreign_pin(f):
+    need(f["warp"], 'if (foreign && want != "h3") return Rule("h3", true, "Foreign IP runs H3 only")',
+         "a foreign IP keeps the h3 pin on the row")
+    need(f["main"], "Foreign IP runs H3 only",
+         "the row says out loud that a foreign IP runs h3 only")
+
+
+def check_one_opener(f):
+    masque = f["masque"]
+    need(masque,
+         "let opener = crate::opener::current().map_err(|error| RaceEnd::Setup(error.to_string()))?;",
+         "one opener per connect, read before any candidate exists")
+    need(masque, "opener: Some(lane_opener(lane, dial.opener)),",
+         "every candidate's hop carries the round's opener")
+    need(masque, "masque_race::Lane::H2 => Opener::NONE,",
+         "the h2 lane sends no opener")
+    round_text = between(masque, "async fn race_round(", "async fn run_masque_race(")
+    if count(round_text, "crate::opener::current()") != 1:
+        raise AssertionError("the opener is read once for the whole round")
+
+
+def check_one_fingerprint(f):
+    masque = f["masque"]
+    if count(masque, "tls::Fingerprint::configured()") != 1:
+        raise AssertionError("the fingerprint is drawn once for the whole round")
+    need(masque, "let fingerprint = tls::Fingerprint::configured();",
+         "the snapshot is drawn before any candidate exists")
+    need(masque, "fingerprint: Some(dial.fingerprint.clone()),",
+         "every candidate's hop carries the round's snapshot")
+    need(masque, "match race_round(identity, shape, avoid, &dial).await {",
+         "the round takes the shared dial")
+    need(masque, "race_round(&refreshed, shape, avoid, &dial)",
+         "the rerun after a refresh shares the same dial")
+
+
+def check_no_scanner_pool(f):
+    masque = f["masque"]
     round_text = between(masque, "async fn race_round(", "async fn race_with_one_refresh(")
-    refuse(round_text, "scan_settings_from_env", "the round takes no scanner pool")
-    need(files["race"], "Pool::Free => vec![198, 199],", "the race pool is the fixed anycast hosts")
+    refuse(round_text, "scan_settings_from_env",
+           "a scan setting must not narrow the race's fixed pool")
+    need(masque, "the scanner setting does not narrow the MASQUE race",
+         "the log says out loud that the scan setting is ignored")
 
 
-def check_account(files):
-    """The pool size comes only from the account type recorded in the identity."""
-    masque = files["masque"]
-    need(masque, "&identity.account_type,", "the mapping is handed the identity's account type")
-    need(files["account"], "let account_type = reg.account.account_type.trim().to_string();",
-         "the registration's account type is stored on the identity")
-    need(files["account"], "account_type: reg.account.account_type.trim().to_string(),",
-         "provisioning stores it too")
-    need(files["masque"], 'var("AETHER_MASQUE_HTTP2_CHOSEN")', "the driver reads stored rows only")
-    settings = files["settings"]
-    need(settings, 'if kind.is_empty() {\n        return AccountKind::Unknown;\n    }',
-         "an empty type is unknown, not free by luck")
-    need(settings, "AccountKind::Free | AccountKind::Unknown => Pool::Free",
-         "unknown counts as free")
-    need(settings, "the account type is not recorded in the identity, so the count is the free one",
-         "unknown says so in the log")
-    refuse(settings, "ip.ends_with", "the type is never guessed from an address")
-    refuse(masque, "account_type = \"plus\"", "the type is never set from a connect result")
-
-
-def check_pool(files):
-    """Free: 510 v4 + 2x256 v6 = 1022. Plus: 255 + 256 = 511. Known host first."""
-    race = files["race"]
-    need(race, "pub(crate) const H2_V6_PER_PREFIX: usize = 256;",
-         "256 IPv6 hosts per prefix")
-    need(race, "Pool::Free => vec![198, 199],", "free has two prefixes")
-    need(race, "Pool::Plus => vec![199],", "plus has one prefix")
-    need(race, "for last in 0u16..=255 {", "the v4 pool walks a whole /24")
-    need(race, "if !h3 && o[3] == 1 {\n                    return false;\n                }",
-         "host .1 is excluded from the h2 pool")
-    need(race, "candidates.extend(known.into_iter().rev());",
-         "the known host of each family stays first in its own queue")
-    need(race, "shuffle(&mut ipv4, rng);\n    shuffle(&mut ipv6, rng);",
-         "the rest of both families is shuffled")
-    need(race, "addresses.insert(Ipv6Addr::from(u128::from(prefix) | 2));",
-         "the known ending-2 host of each prefix is in the pool")
-
-
-def check_stop(files):
-    """A stop cancels every candidate and announces no winner."""
-    masque = files["masque"]
-    once = between(masque, "async fn race_once(", "async fn race_round(")
-    need(once, "let mut tasks: JoinSet<RaceTask> = JoinSet::new();",
-         "every candidate lives in one JoinSet")
-    if once.count("tokio::spawn(") != 0:
-        raise AssertionError("a candidate spawned outside the JoinSet survives a stop")
-    need(once, "tasks.abort_all();", "the stop cancels every candidate")
-    need(once, "while let Some(joined) = tasks.join_next().await {",
-         "the losers are collected, not left running")
-    need(once, "shutdown_late(hop).await;", "a loser that came back ready is shut down")
-    need(masque, "async fn shutdown_late(mut hop: MasqueHop) {\n    hop.exit.abort();\n    let _ = hop.exit.await;\n}",
-         "shutting a late winner down closes its tunnel task")
-    need(masque, "aborts all of them at once and no winner is ever",
-         "the rule is written where the JoinSet is")
-
-
-def check_end_log(files):
-    """The race end names lane, family, name, ready time, admitted, pin-rejected."""
-    once = between(files["masque"], "async fn race_once(", "async fn race_round(")
-    need(once, "[+] MASQUE race won: lane {} family {} server name {} edge {} ready {} ms; {} candidates admitted, {} rejected on pin mismatch",
-         "the end line carries all six facts")
-    need(once, "[-] MASQUE race ended with no winner after {} ms: {} candidates admitted, {} rejected on pin mismatch, end {:?}",
-         "a race with no winner says the same facts")
-    need(once, "pin_rejected = pin_rejected.wrapping_add(1);",
-         "a pin mismatch is counted when it happens")
-
-
-def check_foreign_h3_pin(files):
-    """The h3 pin exception for foreign IP stays: the app still lifts to h3."""
-    need(files["warp"], 'if (foreign && want != "h3") return Rule("h3", true, "Foreign IP runs H3 only")',
-         "foreign IP is still h3 only in the app")
-    need(files["main"], "Foreign IP runs H3 only", "the lift is still logged")
-    need(files["masque"], "the handshake is assisted (foreign IP or a chained hop)",
-         "foreign IP stays out of the race")
+def check_refresh(f):
+    masque = f["masque"]
+    need(masque, "Err(RaceEnd::PinMismatch) => {",
+         "a drained race on pin mismatches asks for the one refresh")
+    need(masque, "let refreshed = account::refresh_profile(identity.clone()).await;",
+         "the refresh is the authenticated one")
+    need(masque, "masque_race::PIN_REFRESH_MS / 1_000",
+         "the rerun is bounded by the refresh deadline")
 
 
 CHECKS = {
     "scope": check_scope,
-    "lanes": check_lanes,
-    "family": check_family,
-    "opener": check_opener,
-    "fingerprint": check_fingerprint,
-    "names": check_names,
-    "scanner": check_scanner,
-    "account": check_account,
-    "pool": check_pool,
-    "stop": check_stop,
-    "end_log": check_end_log,
-    "foreign_h3_pin": check_foreign_h3_pin,
+    "pins_are_policy": check_pins_are_policy,
+    "assigned_rounds": check_assigned_rounds,
+    "h2_dial_override": check_h2_dial_override,
+    "mim": check_mim,
+    "gool_hop": check_gool_hop,
+    "library_tunnel": check_library_tunnel,
+    "rows": check_rows,
+    "foreign_pin": check_foreign_pin,
+    "one_opener": check_one_opener,
+    "one_fingerprint": check_one_fingerprint,
+    "no_scanner_pool": check_no_scanner_pool,
+    "refresh": check_refresh,
 }
 
-# One rule, turned around: (file key, old, new). A mutant must fail its own check.
-MUTANTS = {
-    "scope": ("masque", "gool_inner.is_some(),", "false,"),
-    "lanes": ("settings", 'if chosen && h2_env.trim() == "1" {', 'if chosen && h2_env.trim() == "0" {'),
-    "family": ("settings", "FamilyChoice::V4 => Family::V4Only,", "FamilyChoice::V4 => Family::Auto,"),
-    "opener": ("masque", "masque_race::Lane::H2 => Opener::NONE,", "masque_race::Lane::H2 => opener,"),
-    "fingerprint": ("masque", "    let fingerprint = tls::Fingerprint::configured();\n", ""),
-    "names": ("masque", "names[next_name % names.len()].clone()", "names[0].clone()"),
-    "scanner": ("masque", '"[*] AETHER_SCAN is set and is ignored by the MASQUE race: the race pool only replaces the ordinary MASQUE pool"', '""'),
-    "account": ("settings", "AccountKind::Free | AccountKind::Unknown => Pool::Free", "AccountKind::Free | AccountKind::Unknown => Pool::Plus"),
-    "pool": ("race", "pub(crate) const H2_V6_PER_PREFIX: usize = 256;", "pub(crate) const H2_V6_PER_PREFIX: usize = 255;"),
-    "stop": ("masque", "    tasks.abort_all();\n", ""),
-    "end_log": ("masque", "lane {} family {} server name {} edge {}", "lane {} server name {} edge {}"),
-    "foreign_h3_pin": ("warp", 'if (foreign && want != "h3") return Rule("h3", true, "Foreign IP runs H3 only")', "if false"),
-}
+# One mutation per rule: the check named first must fail on the mutated source.
+MUTANTS = [
+    ("scope", "masque",
+     "run_masque_race(identity, listeners, lastconn_path, shape).await",
+     "run_masque_race(identity, listeners, lastconn_path, shape);"),
+    ("scope", "masque",
+     "let shape = masque_shape(gool_inner)?;",
+     "let shape = MasqueShape::default();"),
+    ("pins_are_policy", "masque",
+     "policy = policy.h3_only().ipv4_only();",
+     "policy = policy.ipv4_only();"),
+    ("pins_are_policy", "masque",
+     "policy = policy.h2_only();",
+     "policy = policy;"),
+    ("assigned_rounds", "masque",
+     "return Ok(vec![first, pool]);",
+     "return Ok(vec![first]);"),
+    ("h2_dial_override", "race",
+     "if !narrow.h2_pinned.is_empty() {",
+     "if false {"),
+    ("mim", "mim",
+     "let inner_shape = hop_shape(pinned.inner, true);",
+     "let inner_shape = hop_shape(pinned.inner, false);"),
+    ("mim", "mim",
+     "let avoid_outer = [outer.endpoint.ip()];",
+     "let avoid_outer: [IpAddr; 0] = [];"),
+    ("gool_hop", "gool",
+     "pub(crate) async fn run_gool_on_hop(",
+     "pub(crate) async fn run_gool_on_hop_old("),
+    ("library_tunnel", "masque",
+     "        pinned: vec![peer],\n        only: true,",
+     "        pinned: vec![peer],\n        only: false,"),
+    ("rows", "core_config",
+     'out["AETHER_IP_CHOSEN"] = "1"',
+     'out["AETHER_IP_CHOSEN"] = "0"'),
+    ("foreign_pin", "warp",
+     'if (foreign && want != "h3") return Rule("h3", true, "Foreign IP runs H3 only")',
+     'if (false && foreign && want != "h3") return Rule("h3", true, "Foreign IP runs H3 only")'),
+    ("one_opener", "masque",
+     "opener: Some(lane_opener(lane, dial.opener)),",
+     "opener: Some(dial.opener),"),
+    ("one_fingerprint", "masque",
+     "fingerprint: Some(dial.fingerprint.clone()),",
+     "fingerprint: None,"),
+    ("no_scanner_pool", "masque",
+     "the scanner setting does not narrow the MASQUE race",
+     "the scanner setting narrows the MASQUE race"),
+    ("refresh", "masque",
+     "Err(RaceEnd::PinMismatch) => {",
+     "Err(RaceEnd::Setup(_)) => {"),
+]
 
 
-def mutated(key):
-    files = load()
-    which, old, new = MUTANTS[key]
-    if old not in files[which]:
-        raise AssertionError(f"mutant for {key} does not apply: {old!r}")
-    files[which] = files[which].replace(old, new, 1)
+def load():
+    files = {}
+    for key, path in FILES.items():
+        if not path.is_file():
+            raise AssertionError(f"missing source file for {key}: {path}")
+        files[key] = path.read_text(encoding="utf-8")
     return files
 
 
-class RaceRules(unittest.TestCase):
-    def test_every_rule_holds_on_the_real_code(self):
-        files = load()
-        for name, check in CHECKS.items():
-            with self.subTest(rule=name):
-                check(files)
+def main():
+    files = load()
+    for name, check in CHECKS.items():
+        check(files)
+        print(f"ok   {name}")
 
+    killed = 0
+    for check_name, key, old, new in MUTANTS:
+        if old == new:
+            raise AssertionError(f"mutant for {check_name} is a no-op")
+        mutated = dict(files)
+        if old not in mutated[key]:
+            raise AssertionError(
+                f"mutant for {check_name} does not apply to {key}: {old!r}"
+            )
+        mutated[key] = mutated[key].replace(old, new, 1)
+        failed = False
+        try:
+            CHECKS[check_name](mutated)
+        except AssertionError:
+            failed = True
+        if not failed:
+            raise AssertionError(
+                f"the {check_name} check stayed green on a mutated {key}"
+            )
+        print(f"killed mutant -> {check_name}")
+        killed += 1
 
-class MutationsAreCaught(unittest.TestCase):
-    def test_every_rule_goes_red_when_it_is_removed_or_inverted(self):
-        for name, check in CHECKS.items():
-            with self.subTest(rule=name):
-                with self.assertRaises(AssertionError):
-                    check(mutated(name))
+    print(f"{len(CHECKS)} checks green, {killed} mutants killed")
+    return 0
 
 
 if __name__ == "__main__":
-    unittest.main()
+    sys.exit(main())

@@ -34,8 +34,10 @@ jobs:
           set -eu
           cargo test --manifest-path core/aether/Cargo.toml --lib -- \
             masque_race masque_settings the_opener_belongs \
-            only_the_plain_direct_connect_races the_stored_rows_reach \
-            a_pinned_fingerprint
+            the_race_reaches_every_masque_shape the_stored_rows_reach \
+            a_pinned_fingerprint an_inner_quic_datagram_fits_inside_the_outer_link \
+            an_ipv6_inner_hop_leaves_room_for_the_bigger_header \
+            an_http2_pair_keeps_the_full_datagram_budget
 
       - name: The wiring contract and its mutants
         run: python3 tests/test_masque_race_wiring_655.py
