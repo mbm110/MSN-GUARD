@@ -38,18 +38,22 @@ class WowRoutes(unittest.TestCase):
         self.assertIn('if routes.is_empty() || fall_back', planner)
 
     def attempts(self, source):
+        # 3.5.55: the translated inner hop is a race, not a sequential loop.
         inner = ' '.join(body(source, 'establish_inner').split())
         self.assertIn('gool_inner_routes(outer, identity, policy.as_ref(), strict)', inner)
-        self.assertIn('for route in routes {', inner)
-        self.assertIn('spawn_udp_forwarder(outer, route.dial)', inner)
-        self.assertIn('Err(e) if strict => { last_error = e; continue;', inner)
-        self.assertIn('Err(e) => return Err(e)', inner)
-        self.assertIn('if through_nat64 { 1 } else { GOOL_INNER_ATTEMPTS }', inner)
-        self.assertIn('establish_wg(identity, forwarder, INNER_MTU, false, 25, "inner")', inner)
-        self.assertIn('return Ok(InnerHop', inner)
-        self.assertIn('exit.abort();', inner)
+        self.assertIn('wg_race::split(&dials)', inner)
+        self.assertIn('wg_race::TOTAL_LIMIT', inner)
+        self.assertIn('wg_race::FAMILY_DELAY_MS', inner)
+        self.assertIn('tasks.abort_all();', inner)
+        self.assertIn('race.complete(id, false);', inner)
         self.assertIn('Err(last_error)', inner)
         self.assertNotIn('join_all', inner)
+        attempt = ' '.join(body(source, 'inner_route_attempt').split())
+        self.assertIn('spawn_udp_forwarder(outer, route.dial)', attempt)
+        self.assertIn('establish_wg(identity, forwarder, INNER_MTU, false, 25, "inner")', attempt)
+        self.assertIn('settle_inner(&stack, policy, strict)', attempt)
+        self.assertIn('ExitAbort::new(exit)', attempt)
+        self.assertIn('Ok(InnerHop {', attempt)
 
     def diagnostics(self, source):
         stage = body(source, 'nat64_stage')
@@ -87,7 +91,7 @@ class WowRoutes(unittest.TestCase):
             (self.planning, '&prefixes, false', '&prefixes, true'),
             (self.planning, '&prefixes, auto', '&prefixes, false'),
             (self.attempts, 'outer, route.dial', 'outer, route.edge'),
-            (self.attempts, 'Err(e) if strict =>', 'Err(e) if !strict =>'),
+            (self.attempts, 'wg_race::split(&dials)', 'split(&dials)'),
             (self.diagnostics, 'exitloc::parse_exit(&body, rtt)', 'requested_exit'),
             (self.diagnostics, 'started.elapsed().as_millis()', '0'),
         ):

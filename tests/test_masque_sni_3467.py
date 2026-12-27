@@ -451,8 +451,8 @@ class Strings(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 656" in GRADLE, "")
-        self.assertTrue('versionName = "3.5.54"' in GRADLE, "")
+        self.assertTrue("versionCode = 657" in GRADLE, "")
+        self.assertTrue('versionName = "3.5.55"' in GRADLE, "")
 
 
 if __name__ == "__main__":

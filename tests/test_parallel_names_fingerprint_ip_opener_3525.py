@@ -220,20 +220,22 @@ class ParallelNamesAndControls(unittest.TestCase):
         self.assertIn('END_ICON_DROPDOWN_MENU', dropdown)
         self.assertIn('setEndIconTintList', dropdown)
         self.assertIn('BOX_BACKGROUND_OUTLINE', dropdown)
+        # 3.5.55: the IP version row left this box, so two controls remain.
         for caption, writer in (
             ('TLS fingerprint', 'putString(TlsFingerprint.PREF, picked)'),
-            ('IP version', 'putString(CoreConfig.WARP_IP_VERSION_PREF, picked)'),
             ('Opener (h3)', 'putString(CoreConfig.WARP_OPENER_PREF, picked)'),
         ):
             self.assertIn('warpChoice(\n                "%s",' % caption, MAIN, caption)
             self.assertIn(writer, MAIN, caption)
-        # The old pair is gone from all three rows: no cell-outside chevron and no
+        # The old pair is gone from both rows: no cell-outside chevron and no
         # OK sheet behind them.
         self.assertNotIn('dropdownRow("TLS fingerprint"', MAIN)
-        self.assertNotIn('dropdownRow("IP version"', MAIN)
         self.assertNotIn('dropdownRow("Opener (h3)"', MAIN)
         self.assertEqual(MAIN.count('settingsField(value = ipLabel('), 0)
         self.assertEqual(MAIN.count('settingsField(value = openerLabel('), 0)
+        # 3.5.55: the family row is gone from the Sni box for good.
+        self.assertNotIn('warpChoice(\n                "IP version",', MAIN)
+        self.assertNotIn('val ipValues = listOf("v4", "v6", "both")', MAIN)
 
     def test_the_three_controls_reach_the_engine(self):
         self.assertIn('TlsFingerprint.apply(', CONFIG)
@@ -245,14 +247,19 @@ class ParallelNamesAndControls(unittest.TestCase):
             self.assertIn(pref, CONFIG)
 
     def test_ip_version_keeps_the_old_behaviour_when_unset(self):
+        # 3.5.55: the removed row's key is never read as a choice. ipScanFor keeps
+        # the v4 pin for the masque carriers and the app-wide scan target for the
+        # rest; the engine races both families whatever it says.
         fn = CONFIG.split('fun ipScanFor(')[1].split('\n    }')[0]
-        self.assertIn('warpIpVersion(context).ifEmpty {', fn)
+        self.assertNotIn('warpIpVersion', fn)
+        self.assertNotIn('WARP_IP_VERSION_PREF', fn)
         self.assertIn('if (isMasqueForEnv) {', fn)
         self.assertIn('"v4"', fn)
-        # Only the three values reach the engine: anything else is the old
-        # behaviour, not a fourth family invented by a stored typo.
+        # Only the three values a removed row could write are recognised, and
+        # only to be reported as ignored.
         self.assertIn('return if (raw == "v4" || raw == "v6" || raw == "both") raw else ""', CONFIG)
-        self.assertIn('val ipValues = listOf("v4", "v6", "both")', MAIN)
+        self.assertIn('fun ignoredIpVersion(context: Context): String', CONFIG)
+        self.assertIn('stored IP version', CONFIG)
         self.assertIn('val openerValues = listOf("auto", "stun", "quic-v2", "off")', MAIN)
         # And the opener is whitelisted on the way out, for the same reason.
         self.assertIn(
@@ -277,8 +284,8 @@ class ParallelNamesAndControls(unittest.TestCase):
                              'pin %s at %s, the list has %s' % (name, index, names[int(index)]))
 
     def test_version(self):
-        self.assertIn('versionCode = 656', GRADLE)
-        self.assertIn('versionName = "3.5.54"', GRADLE)
+        self.assertIn('versionCode = 657', GRADLE)
+        self.assertIn('versionName = "3.5.55"', GRADLE)
 
     def test_mutations(self):
         for key, before, after in [

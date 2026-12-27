@@ -19,15 +19,24 @@ pub(crate) async fn select_wg_peers(
     want: usize,
     avoid: &HashSet<IpAddr>,
 ) -> Result<Vec<SocketAddr>> {
+    // 3.5.55: the race always plans both families. A family an older build or a
+    // CLI flag left in AETHER_IP is reported here and does not narrow it.
+    if ip != prober::IpScan::Both {
+        log::info!(
+            "[*] the wireguard race always plans both families; the requested family ({}) is not used for it",
+            ip.label()
+        );
+    }
+    let ip = prober::IpScan::Both;
     log::info!(
-        "[*] hunting for {want} working WireGuard endpoint(s) (handshake + data-plane verification)"
+        "[*] hunting for {want} working WireGuard endpoint(s) (race: handshake + data-plane verification)"
     );
     let mode = wg_prober::WgScanMode::parse(mode_str);
 
     let private_key = identity.private_key_bytes()?;
     let peer_public = identity.peer_public_key_bytes()?;
 
-    let ports = wireguard::WG_PORTS.to_vec();
+    let ports = wireguard::wg_ports();
     let excluded: HashSet<SocketAddr> = avoid
         .iter()
         .flat_map(|address| {
@@ -119,6 +128,13 @@ async fn hunt_wg_peer_with_profile(
     profile: aethernoize::AetherNoizeConfig,
     excluded: &HashSet<SocketAddr>,
 ) -> Result<SocketAddr> {
+    // The race plans both families; the requested family is reported, never used.
+    if ip != prober::IpScan::Both {
+        log::info!(
+            "[*] the wireguard race always plans both families; the requested family ({}) is not used for it",
+            ip.label()
+        );
+    }
     let mode = wg_prober::WgScanMode::parse(mode_str);
     let private_key = identity.private_key_bytes()?;
     let peer_public = identity.peer_public_key_bytes()?;
@@ -129,12 +145,12 @@ async fn hunt_wg_peer_with_profile(
         client_id: identity.client_id,
         local_ipv4: identity.local_ipv4()?,
         aethernoize: profile,
-        ports: wireguard::WG_PORTS.to_vec(),
-        ip,
+        ports: wireguard::wg_ports(),
+        ip: prober::IpScan::Both,
         excluded: excluded.clone(),
     };
 
-    let best = wg_prober::hunt_best_wg_endpoint(&probe, mode).await?;
+    let best = wg_prober::race_wg_endpoint(&probe, mode).await?;
     Ok(SocketAddr::new(best.ip, best.port))
 }
 

@@ -388,14 +388,14 @@ class Strings(unittest.TestCase):
         self.assertIn('"Starting the %s engine…" to "', RU)
 
     def test_russian_pin_tracks_the_table(self):
-        self.assertIn("len(keys), 1387", read("tests/test_russian_strings.py"))
+        self.assertIn("len(keys), 1386", read("tests/test_russian_strings.py"))
 
 
 class VersionPins(unittest.TestCase):
     def test_gradle(self):
         gradle = read("app/build.gradle.kts")
-        self.assertIn("versionCode = 656", gradle)
-        self.assertIn('versionName = "3.5.54"', gradle)
+        self.assertIn("versionCode = 657", gradle)
+        self.assertIn('versionName = "3.5.55"', gradle)
 
     def test_every_contract_file_agrees(self):
         for rel in (
@@ -406,8 +406,8 @@ class VersionPins(unittest.TestCase):
             "tests/test_link_import_contract.py",
         ):
             text = read(rel)
-            self.assertIn("versionCode = 656", text, rel)
-            self.assertIn('versionName = "3.5.54"', text, rel)
+            self.assertIn("versionCode = 657", text, rel)
+            self.assertIn('versionName = "3.5.55"', text, rel)
             self.assertNotIn("versionCode = 556", text, rel)
 
 

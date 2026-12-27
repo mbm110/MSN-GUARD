@@ -239,8 +239,8 @@ class TheCoreIsBuiltFromUpstreamPlusAPatch(unittest.TestCase):
 # ------------------------------------------------------------------ version
 class Version(unittest.TestCase):
     def test_version_is_the_release_version(self):
-        self.assertIn("versionCode = 656", GRADLE)
-        self.assertIn('versionName = "3.5.54"', GRADLE)
+        self.assertIn("versionCode = 657", GRADLE)
+        self.assertIn('versionName = "3.5.55"', GRADLE)
 
 
 if __name__ == "__main__":

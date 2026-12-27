@@ -14,7 +14,9 @@ import android.content.SharedPreferences
  */
 object AetherLinkSettings {
 
-    const val IP_PREF = "warp_ip_version"
+    // 3.5.55: the IP version row is gone and its key is never read as a choice.
+    // A link that names a family still parses (acceptance is untouched); the
+    // family half is reported as skipped, because every method uses both.
     const val OPENER_PREF = "warp_opener"
     const val SNI_PREF = "masque_sni"
     const val TRANSPORT_PREF = WarpParams.TRANSPORT_PREF
@@ -135,7 +137,10 @@ object AetherLinkSettings {
             settings.transportStated -> WarpParams.transport(settings.transport.token, false).value
             else -> null
         }
-        val ip = WarpParams.ip(settings.ip.token, foreign).value ?: settings.ip.token
+        // 3.5.55: the family is not a choice any more — the link still parses its
+        // ip token, but nothing applies it and the preview says so.
+        val ip: String? = null
+        skipped += "ip"
 
         val exitLoc = WarpParams.exitLoc(settings.exitLoc, foreign).value ?: ""
         val nat64 = settings.nat64
@@ -180,7 +185,6 @@ object AetherLinkSettings {
     fun write(context: Context, plan: Plan) {
         val prefs = preferences(context)
         val edit = prefs.edit()
-        plan.ip?.let { edit.putString(IP_PREF, it) }
         plan.opener?.let { edit.putString(OPENER_PREF, it) }
         plan.sni?.let { edit.putString(SNI_PREF, it) }
         plan.transport?.let { edit.putString(TRANSPORT_PREF, it) }
@@ -245,7 +249,7 @@ object AetherLinkSettings {
             transport = if (foreign) AetherLink.Transport.H3
                 else AetherLink.Transport.of(prefs.getString(TRANSPORT_PREF, "h2")),
             transportStated = if (foreign) true else prefs.getString(TRANSPORT_PREF, null) != null,
-            ip = AetherLink.IpMode.of(prefs.getString(IP_PREF, "v4")),
+            ip = AetherLink.IpMode.BOTH,
             scan = AetherLink.Scan.of(prefs.getString(SCAN_PREF, "balanced")),
             sni = AetherLink.sniOf(sni),
             print = AetherLink.Print.of(prefs.getString(FINGERPRINT_PREF, "chrome")),

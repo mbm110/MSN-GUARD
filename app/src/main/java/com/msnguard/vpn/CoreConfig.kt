@@ -256,21 +256,27 @@ object CoreConfig {
     // REVERT: comment the block that writes AETHER_PTECH_SCAN (env/jSON below)
     // and this whole pref becomes inert — the default scanner returns.
     const val WARP_SCANNER_MODE_PREF = "warp_scanner_mode"
-    const val WARP_SCANNER_MODE_DEFAULT = "ptech-ipv4" // normal | ptech-ipv4 | ptech-ipv6 (migrated from default|ptech)
+    // 3.5.55: two buttons, two scan engines. Normal = the engine's own CIDRs;
+    // Ptech = the Ptech pool (7 v4 /24s + 2 v6 /48s). Both engines scan BOTH
+    // families — the scanner never names a family, and it only reaches
+    // WireGuard/WoW; MASQUE keeps its own endpoints and races both families.
+    const val WARP_SCANNER_MODE_DEFAULT = "ptech" // normal | ptech
     const val WARP_SCANNER_MODE_NORMAL = "normal"
-    const val WARP_SCANNER_MODE_PTECH_V4 = "ptech-ipv4"
-    const val WARP_SCANNER_MODE_PTECH_V6 = "ptech-ipv6"
+    const val WARP_SCANNER_MODE_PTECH = "ptech"
 
-    /** Warp Setting → IP version. Empty until the row is used, so an existing
-     *  install keeps sending exactly what it sends today. */
+    /** Warp Setting → IP version. The row is gone (3.5.55) and this key is
+     *  never read as a choice: what an older build stored is reported once as
+     *  ignored and reaches no method. */
     const val WARP_IP_VERSION_PREF = "warp_ip_version"
 
     /** Warp Setting → h3 opener. Empty until the row is used, which is the
      *  engine's own "auto". */
     const val WARP_OPENER_PREF = "warp_opener"
 
-    /** The row's pick when it was used; empty otherwise. */
-    fun warpIpVersion(context: Context): String {
+    /** The value an older build stored for the removed IP version row, when it
+     *  holds one of the three that row could write. Read only so the connect
+     *  can say out loud that it is ignored; it never reaches the engine. */
+    fun ignoredIpVersion(context: Context): String {
         val raw = context.profiled()
             .getString(WARP_IP_VERSION_PREF, "")?.trim()?.lowercase().orEmpty()
         return if (raw == "v4" || raw == "v6" || raw == "both") raw else ""
@@ -279,29 +285,51 @@ object CoreConfig {
     /**
      * The family `AETHER_IP` carries for this connect.
      *
-     * Untouched row: the masque carriers keep the v4 pin every build has sent
-     * (their own comment in env() records why), and every other transport keeps
-     * the app-wide scan target. The row's pick overrides both.
+     * 3.5.55: the family is not a choice any more. The removed row's key is not
+     * read here (or anywhere that decides a connect), the scanner never sends a
+     * family, and the engine races both families on every WireGuard, WoW and
+     * MASQUE shape. The masque carriers keep the v4 value every build has sent
+     * (their own comment in env() records why) and the rest keep the app-wide
+     * scan target; neither narrows the race, and the app never writes
+     * AETHER_IP_CHOSEN, so MASQUE is always free to race both families.
      */
     fun ipScanFor(context: Context, isMasqueForEnv: Boolean): String =
-        warpIpVersion(context).ifEmpty {
-            if (isMasqueForEnv) {
-                "v4"
-            } else {
-                context.profiled().getString("default_scan", "both")
-                    ?.trim()?.lowercase().orEmpty().ifEmpty { "both" }
-            }
+        if (isMasqueForEnv) {
+            "v4"
+        } else {
+            context.profiled().getString("default_scan", "both")
+                ?.trim()?.lowercase().orEmpty().ifEmpty { "both" }
         }
 
+    /** The scanner the two buttons show. An older build could store the split
+     *  "ptech-ipv4"/"ptech-ipv6" pair: both are the one Ptech button now. */
     fun warpScannerMode(context: Context): String {
         val raw = context.profiled().getString(WARP_SCANNER_MODE_PREF, WARP_SCANNER_MODE_DEFAULT)
             ?.trim()?.lowercase().orEmpty()
         return when (raw) {
-            "ptech-ipv4", "ptech_ipv4", "ptech-v4", "ptech_v4" -> WARP_SCANNER_MODE_PTECH_V4
-            "ptech-ipv6", "ptech_ipv6", "ptech-v6", "ptech_v6" -> WARP_SCANNER_MODE_PTECH_V6
-            "normal", "default", "engine", "" -> WARP_SCANNER_MODE_NORMAL
-            "ptech" -> WARP_SCANNER_MODE_PTECH_V4 // legacy single Ptech → ipv4
-            else -> WARP_SCANNER_MODE_NORMAL
+            "normal", "default", "engine" -> WARP_SCANNER_MODE_NORMAL
+            "ptech", "ptech-ipv4", "ptech_ipv4", "ptech-v4", "ptech_v4",
+            "ptech-ipv6", "ptech_ipv6", "ptech-v6", "ptech_v6" -> WARP_SCANNER_MODE_PTECH
+            "" -> WARP_SCANNER_MODE_PTECH
+            else -> WARP_SCANNER_MODE_PTECH
+        }
+    }
+
+    /** What the stored scanner value became in 3.5.55, for the log and the
+     *  report. Nothing is lost silently: a split value says which button it
+     *  moved to and that its family half is gone on purpose. */
+    fun scannerMigrationNote(context: Context): String {
+        val raw = context.profiled()
+            .getString(WARP_SCANNER_MODE_PREF, "")?.trim()?.lowercase().orEmpty()
+        return when (raw) {
+            "ptech-ipv4", "ptech_ipv4", "ptech-v4", "ptech_v4" ->
+                "stored scanner '$raw' → Ptech - Ipv4/Ipv6 (both families are scanned now; the family half of the old choice is dropped)"
+            "ptech-ipv6", "ptech_ipv6", "ptech-v6", "ptech_v6" ->
+                "stored scanner '$raw' → Ptech - Ipv4/Ipv6 (both families are scanned now; the family half of the old choice is dropped)"
+            "ptech" -> "stored scanner '$raw' → Ptech - Ipv4/Ipv6"
+            "normal", "default", "engine" -> "stored scanner '$raw' → Normal - Ipv4/Ipv6"
+            "" -> "no stored scanner → default Ptech - Ipv4/Ipv6"
+            else -> "stored scanner '$raw' is not a scanner this build knows → default Ptech - Ipv4/Ipv6"
         }
     }
     // Ptech surface: the 7 Warp v4 /24s warpendpoint samples + the 2 IPv6
@@ -311,11 +339,10 @@ object CoreConfig {
     const val PTECH_PREFIXES_V6 = "2606:4700:d0::/48,2606:4700:d1::/48"
     // Wire ports Ptech-quality Warp surfaces actually answer on. 2408 is
     // warpendpoint's default, but limiting to a single port starved the
-    // scan for diversity (log #21: stale after 12s). Send the 4 real
-    // WARP ports so the hunt keeps the Ptech CIDRs but tests enough
-    // candidates to find a stable peer. REVERT: delete this const's
-    // use in env() and WG_PORTS falls back to the engine built-ins.
-    const val PTECH_WG_PORTS = "2408,500,1701,4500"
+    // scan for diversity (log #21: stale after 12s). 3.5.55: the scanner no
+    // longer sends a port list — the Ptech button is the scan engine, not a
+    // port filter — so the engine dials its own real WG_PORTS table for both
+    // engines (wireguard::wg_ports()).
 
     // ── MASQUE SNI (3.4.67) ───────────────────────────────────────────────
     // The TLS name a MASQUE handshake puts in its ClientHello. Only the name
@@ -1058,18 +1085,24 @@ object CoreConfig {
             out,
         )
 
-        // The IP family the whole WARP path dials with. The row's pick wins;
-        // untouched, the masque carriers keep their v4 pin and the rest keep the
-        // app-wide scan target, exactly as before.
+        // The IP family the whole WARP path dials with. 3.5.55: the family is
+        // no longer a user choice — the removed row's key is not read here, the
+        // scanner sends none, and the engine races both families on every
+        // shape. The masque carriers keep their v4 value and the rest keep the
+        // app-wide scan target, exactly as before; neither narrows the race.
         val ipRule = WarpParams.ip(ipScanFor(context, isMasqueForEnv), foreignExit)
         out["AETHER_IP"] = ipRule.value ?: "v4"
-        // A v4 pin from an untouched row is not a choice: the flag keeps the
-        // race free to use both families until the user picks one on the row.
-        if (warpIpVersion(context).isNotEmpty()) {
-            out["AETHER_IP_CHOSEN"] = "1"
-        }
+        // AETHER_IP_CHOSEN is never written: without it the MASQUE race is free
+        // to use both families whatever AETHER_IP says. The key stays in
+        // clearIfAbsent so a value an older build left behind is cleared before
+        // the engine reads it.
         if (ipRule.note.isNotEmpty()) {
             ConnectionLog.record("WARP IP family -> ${ipRule.value} (${ipRule.note})")
+        }
+        // The removed row's stored value is reported, never used.
+        val ignoredIp = ignoredIpVersion(context)
+        if (ignoredIp.isNotEmpty()) {
+            ConnectionLog.record("Warp Setting: stored IP version '$ignoredIp' is ignored — the row is gone and every method uses both families")
         }
 
         // The h3 opener: what the engine sends before its first QUIC packet, for
@@ -1088,48 +1121,30 @@ object CoreConfig {
             out["AETHER_WG_NO_DATA_CHECK"] = "1"
         }
 
-        // Warp endpoint scanner override — Warp Setting isolated, reversible.
-        // Masque/MiM are hardwired to the engine's own CIDRs (Normal behaviour)
-        // in EVERY scanner state: user rule from the alpha23 log — Masque may
-        // never be narrowed by the scanner choice, it keeps line 374's hard
-        // 'v4' + engine pools always (Ptech-ipv4's pool returned 0 masque
-        // gateways on carriers filtering v4 UDP to ptech ranges, the same log
-        // then connected via Normal: candidates 1034→0 ok / 2011→6 ok). WoW/
-        // WireGuard keep the ptech chips; Normal sends nothing (engine CIDRs
-        // + Scan Mode AETHER_IP).
-        // Ptech-ipv4 = full Ptech pool (7 v4 /24s + 2 v6 /48s) like pre-split
-        // Ptech (alpha22, no AETHER_IP override). Ptech-ipv6 = 2 v6 /48s only,
-        // forced AETHER_IP=v6 for WireGuard/WoW. Explicit empty prevents the
-        // engine's ptech_enabled() fallback (wireguard::ptech_enabled ->
-        // PTECH_CIDRS) from leaking the non-selected family into the pool.
+        // Warp endpoint scanner — Warp Setting isolated, reversible.
+        // 3.5.55: two engines, one choice. Normal = the engine's own CIDRs.
+        // Ptech = the Ptech pool (7 v4 /24s + 2 v6 /48s). Both engines scan
+        // BOTH families: the scanner names the engine, never the family, and it
+        // writes no AETHER_IP. It reaches WireGuard and WoW only — MASQUE and
+        // MiM keep their own endpoints and race both families in every scanner
+        // state, so the scanner can never narrow them.
         // REVERT: delete this whole block → engine falls back to built-ins.
         run {
             val sm = warpScannerMode(context)
+            ConnectionLog.record("Warp Setting: ${scannerMigrationNote(context)}")
             // Gool over MASQUE is a masque-carrier run (3.2.39): WG Ptech
-            // CIDRs/ports would steer the OUTER masque hunt off the working
-            // gateway pool — engine CIDRs + hard v4, exactly like masque/mim.
-            if (isMasqueForEnv) return@run
-            val isPtechV4 = sm == WARP_SCANNER_MODE_PTECH_V4
-            val isPtechV6 = sm == WARP_SCANNER_MODE_PTECH_V6
-            if (isPtechV4) {
+            // CIDRs would steer the OUTER masque hunt off the working gateway
+            // pool — engine CIDRs, exactly like masque/mim.
+            if (isMasqueForEnv) {
+                ConnectionLog.record("Warp Setting: scanner $sm changes WireGuard and WoW only; MASQUE keeps its own endpoints and races both families")
+                return@run
+            }
+            if (sm == WARP_SCANNER_MODE_PTECH) {
                 out["AETHER_SCAN_CIDRS_V4"] = PTECH_PREFIXES_V4
                 out["AETHER_SCAN_CIDRS_V6"] = PTECH_PREFIXES_V6
-                out["AETHER_WG_PORTS"] = PTECH_WG_PORTS
                 out["AETHER_PTECH_SCAN"] = "1"
-                // No AETHER_IP here — dual-stack over the Ptech pool, exactly
-                // the pre-split behaviour (Scan Mode value survives, engine
-                // picks per-family candidates itself).
-            } else if (isPtechV6) {
-                out["AETHER_SCAN_CIDRS_V4"] = ""
-                out["AETHER_SCAN_CIDRS_V6"] = PTECH_PREFIXES_V6
-                out["AETHER_WG_PORTS"] = PTECH_WG_PORTS
-                out["AETHER_PTECH_SCAN"] = "1"
-                // WireGuard/WoW only (masque returned above): override Scan Mode
-                // with the ptech v6 pool — unless the Warp Setting row named a
-                // family itself, which outranks the scanner's own choice.
-                if (warpIpVersion(context).isEmpty()) {
-                    out["AETHER_IP"] = "v6"
-                }
+                // Both families, always: no AETHER_IP and no AETHER_WG_PORTS
+                // here — the engine dials its own real WG_PORTS table.
             }
         }
 

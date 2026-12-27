@@ -195,10 +195,10 @@ class Layout(unittest.TestCase):
         self.assertNotIn('"Server name"', ACTIVITY)
         self.assertIn('"Sni" to Triple("Sni", "اسنی", "Sni")', STRINGS)
         self.assertIn('"Sni mode" to Triple("Sni mode", "حالت اسنی", "Sni 模式")', STRINGS)
-        self.assertIn('"v6" -> "Ipv6"', ACTIVITY)
-        self.assertIn('else -> "Ipv4"', ACTIVITY)
-        self.assertIn('"both" -> "Both"', ACTIVITY)
-        self.assertIn('"v4" -> "Ipv4"', ACTIVITY)
+        # 3.5.55: the IP version row left the Sni box; the family is not a choice.
+        self.assertNotIn('fun ipLabel(', ACTIVITY)
+        self.assertNotIn('warpChoice(\n                "IP version",', ACTIVITY)
+        self.assertNotIn('val ipValues = listOf("v4", "v6", "both")', ACTIVITY)
         self.assertIn('"mim" -> "Masque Over Masque"', ACTIVITY)
         self.assertIn('"wg-over-masque" -> "Wireguard Over Masque"', ACTIVITY)
 
@@ -206,8 +206,8 @@ class Layout(unittest.TestCase):
 class Version(unittest.TestCase):
     def test_version_is_3_5_33_code_635(self):
         gradle = (ROOT / 'app/build.gradle.kts').read_text()
-        self.assertIn('versionCode = 656', gradle)
-        self.assertIn('versionName = "3.5.54"', gradle)
+        self.assertIn('versionCode = 657', gradle)
+        self.assertIn('versionName = "3.5.55"', gradle)
 
 
 if __name__ == '__main__':

@@ -17,7 +17,7 @@ MAIN = (APP / 'MainActivity.kt').read_text()
 APP_KT = (APP / 'MsnGuardApp.kt').read_text()
 
 WRITE = SETTINGS.split('fun write(context: Context, plan: Plan)')[1].split('\n    }')[0]
-PREF_KEYS = ('IP_PREF', 'OPENER_PREF', 'SNI_PREF', 'TRANSPORT_PREF', 'SCAN_PREF',
+PREF_KEYS = ('OPENER_PREF', 'SNI_PREF', 'TRANSPORT_PREF', 'SCAN_PREF',
              'FINGERPRINT_PREF', 'FRAGMENT_PREF', 'ENDPOINT_PREF')
 
 
@@ -34,6 +34,8 @@ class FragmentationType(unittest.TestCase):
         self.assertNotIn('putInt', WRITE)
         for key in PREF_KEYS:
             self.assertIn('edit.putString(' + key, WRITE)
+        # 3.5.55: the removed family key is not written by a link any more.
+        self.assertNotIn('IP_PREF', WRITE)
 
     def test_readers_go_through_the_type_tolerant_helper(self):
         self.assertIn('internal fun stringOf(prefs: SharedPreferences, key: String): String?', SETTINGS)

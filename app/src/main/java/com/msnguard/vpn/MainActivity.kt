@@ -15517,15 +15517,14 @@ class MainActivity : Activity() {
         refreshExitBox()
 
         // ── Box 1b: Endpoint Scanner — Warp Setting only (isolated, reversible)
-        // A standalone selector that decides which CIDRs the engine samples.
-        // Normal = engine defaults + Scan Mode's IP Version (v4/v6/both).
-        // Ptech-ipv4 = full Ptech pool (7 v4 /24s + 2 v6 /48s), like pre-split
-        //             Ptech (alpha22, no AETHER_IP override).
-        // Ptech-ipv6 = 2 v6 /48s only (4 WG ports) + forced AETHER_IP=v6,
-        //             but Masque/MiM stay v4 (Ptech-ipv6 acts as Ptech-ipv4).
-        // No protocol logic, no SHARD/WoW code, no VPN flow — just the
-        // candidate addresses fed to the UDP-verify. Revert: set pref back to
-        // "normal" and the engine falls through to its own prefixes.
+        // 3.5.55: two buttons, two scan engines.
+        // Normal - Ipv4/Ipv6 = the engine's own CIDRs.
+        // Ptech  - Ipv4/Ipv6 = the Ptech pool (7 v4 /24s + 2 v6 /48s).
+        // Both engines scan BOTH families: the button names the engine, never
+        // the family. The choice reaches WireGuard and WoW only — MASQUE keeps
+        // its own endpoints and races both families in every scanner state.
+        // Revert: set the pref back to "normal" and the engine falls through to
+        // its own prefixes.
         val scannerBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -15540,60 +15539,45 @@ class MainActivity : Activity() {
             })
             addView(label("\u25B8 " + Strings.t("Endpoint Scanner"), 11f, primary, TypefaceStyle.MEDIUM).apply { setPadding(dp(10), 0, 0, 0); letterSpacing = 0.06f })
         })
-        scannerBox.addView(label(Strings.t("Normal uses engine CIDRs + Scan Mode IP version (v4/v6/both). Ptech-ipv4 scans the full Ptech pool (7 v4 /24s + 2 v6 /48s) like pre-split Ptech. Ptech-ipv6 scans only 2 v6 /48s (WireGuard/WoW only — Masque stays v4)."), 11.5f, MUTED), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(12) })
+        scannerBox.addView(label(Strings.t("Both scanners scan IPv4 and IPv6 together. The scanner picks the scan engine only, never the family: Normal uses the engine's own CIDRs, Ptech uses the Ptech pool (7 v4 /24s + 2 v6 /48s). It changes WireGuard and WoW only — MASQUE keeps its own endpoints and races both families, so the scanner never narrows it."), 11.5f, MUTED), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(12) })
         var scannerMode = CoreConfig.warpScannerMode(this@MainActivity)
         lateinit var scannerNormalBtn: TextView
-        lateinit var scannerPtechV4Btn: TextView
-        lateinit var scannerPtechV6Btn: TextView
+        lateinit var scannerPtechBtn: TextView
         fun refreshScannerRow() {
             val selBg = roundedBackground(selectedSurface, 12, palette.violet)
             val offBg = roundedBackground(SURFACE, 12, DIVIDER)
             scannerNormalBtn.background = if (scannerMode == CoreConfig.WARP_SCANNER_MODE_NORMAL) selBg else offBg
-            scannerPtechV4Btn.background = if (scannerMode == CoreConfig.WARP_SCANNER_MODE_PTECH_V4) selBg else offBg
-            scannerPtechV6Btn.background = if (scannerMode == CoreConfig.WARP_SCANNER_MODE_PTECH_V6) selBg else offBg
+            scannerPtechBtn.background = if (scannerMode == CoreConfig.WARP_SCANNER_MODE_PTECH) selBg else offBg
             scannerNormalBtn.setTextColor(if (scannerMode == CoreConfig.WARP_SCANNER_MODE_NORMAL) palette.violet else MUTED)
-            scannerPtechV4Btn.setTextColor(if (scannerMode == CoreConfig.WARP_SCANNER_MODE_PTECH_V4) palette.violet else MUTED)
-            scannerPtechV6Btn.setTextColor(if (scannerMode == CoreConfig.WARP_SCANNER_MODE_PTECH_V6) palette.violet else MUTED)
+            scannerPtechBtn.setTextColor(if (scannerMode == CoreConfig.WARP_SCANNER_MODE_PTECH) palette.violet else MUTED)
         }
         scannerNormalBtn = TextView(this).apply {
-            text = Strings.t("Normal"); textSize = 10.5f; gravity = Gravity.CENTER; setPadding(dp(6), dp(12), dp(6), dp(12))
+            text = Strings.t("Normal - Ipv4/Ipv6"); textSize = 10.5f; gravity = Gravity.CENTER; setPadding(dp(6), dp(12), dp(6), dp(12))
             typeface = Typefaces.medium(this@MainActivity); isClickable = true; isFocusable = true
             setOnClickListener {
                 if (TunnelStatus.isActive()) { toastShort(Strings.t("Disconnect first to change")); return@setOnClickListener }
                 scannerMode = CoreConfig.WARP_SCANNER_MODE_NORMAL
                 preferences().edit().putString(CoreConfig.WARP_SCANNER_MODE_PREF, CoreConfig.WARP_SCANNER_MODE_NORMAL).commit()
-                ConnectionLog.record("Warp Setting: scanner → Normal (engine CIDRs)")
-                refreshScannerRow(); toastShort(Strings.t("Scanner: Normal"))
+                ConnectionLog.record("Warp Setting: scanner \u2192 Normal - Ipv4/Ipv6 (engine CIDRs, both families; WireGuard/WoW only, MASQUE keeps both families)")
+                refreshScannerRow(); toastShort(Strings.t("Scanner: Normal - Ipv4/Ipv6"))
             }
         }
-        scannerPtechV4Btn = TextView(this).apply {
-            text = Strings.t("Ptech-ipv4"); textSize = 10.5f; gravity = Gravity.CENTER; setPadding(dp(6), dp(12), dp(6), dp(12))
+        scannerPtechBtn = TextView(this).apply {
+            text = Strings.t("Ptech - Ipv4/Ipv6"); textSize = 10.5f; gravity = Gravity.CENTER; setPadding(dp(6), dp(12), dp(6), dp(12))
             typeface = Typefaces.medium(this@MainActivity); isClickable = true; isFocusable = true
             setOnClickListener {
                 if (TunnelStatus.isActive()) { toastShort(Strings.t("Disconnect first to change")); return@setOnClickListener }
-                scannerMode = CoreConfig.WARP_SCANNER_MODE_PTECH_V4
-                preferences().edit().putString(CoreConfig.WARP_SCANNER_MODE_PREF, CoreConfig.WARP_SCANNER_MODE_PTECH_V4).commit()
-                ConnectionLog.record("Warp Setting: scanner → Ptech-ipv4 (7 v4 /24s + 2 v6 /48s, 4 ports)")
-                refreshScannerRow(); toastShort(Strings.t("Scanner: Ptech-ipv4"))
-            }
-        }
-        scannerPtechV6Btn = TextView(this).apply {
-            text = Strings.t("Ptech-ipv6"); textSize = 10.5f; gravity = Gravity.CENTER; setPadding(dp(6), dp(12), dp(6), dp(12))
-            typeface = Typefaces.medium(this@MainActivity); isClickable = true; isFocusable = true
-            setOnClickListener {
-                if (TunnelStatus.isActive()) { toastShort(Strings.t("Disconnect first to change")); return@setOnClickListener }
-                scannerMode = CoreConfig.WARP_SCANNER_MODE_PTECH_V6
-                preferences().edit().putString(CoreConfig.WARP_SCANNER_MODE_PREF, CoreConfig.WARP_SCANNER_MODE_PTECH_V6).commit()
-                ConnectionLog.record("Warp Setting: scanner → Ptech-ipv6 (2 v6 /48s, 4 ports — Masque stays v4)")
-                refreshScannerRow(); toastShort(Strings.t("Scanner: Ptech-ipv6"))
+                scannerMode = CoreConfig.WARP_SCANNER_MODE_PTECH
+                preferences().edit().putString(CoreConfig.WARP_SCANNER_MODE_PREF, CoreConfig.WARP_SCANNER_MODE_PTECH).commit()
+                ConnectionLog.record("Warp Setting: scanner \u2192 Ptech - Ipv4/Ipv6 (7 v4 /24s + 2 v6 /48s, both families; WireGuard/WoW only, MASQUE keeps both families)")
+                refreshScannerRow(); toastShort(Strings.t("Scanner: Ptech - Ipv4/Ipv6"))
             }
         }
         val scannerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         scannerRow.addView(scannerNormalBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-        scannerRow.addView(scannerPtechV4Btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-        scannerRow.addView(scannerPtechV6Btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        scannerRow.addView(scannerPtechBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         scannerBox.addView(scannerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
-        scannerBox.addView(label(Strings.t("Revert: switch back to Normal — no CIDR override is sent, the engine scans its own prefixes + Scan Mode IP version."), 10f, MUTED))
+        scannerBox.addView(label(Strings.t("Revert: switch back to Normal — no CIDR override is sent, the engine scans its own prefixes for both families."), 10f, MUTED))
         content.addView(scannerBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
         refreshScannerRow()
 
@@ -16056,43 +16040,9 @@ class MainActivity : Activity() {
             ),
         )
 
-        // 3.5.33: one spelling for every option — first letter capital, full name.
-        fun ipLabel(value: String): String = when (value) {
-            "v6" -> "Ipv6"
-            "both" -> "Both"
-            else -> "Ipv4"
-        }
-        var ipStored = CoreConfig.warpIpVersion(this)
-        // Untouched row: the field shows what THIS rail sends today, so the first
-        // look is the truth and picking that same value changes nothing.
-        fun ipShown(): String = ipStored.ifEmpty {
-            CoreConfig.ipScanFor(this@MainActivity, railSelected == "masque" || railSelected == "mim")
-        }
-        val ipValues = listOf("v4", "v6", "both")
-        sniBox.addView(
-            warpChoice(
-                "IP version",
-                ipValues.map { ipLabel(it) },
-                ipValues.indexOf(ipShown()).coerceAtLeast(0),
-                noteOf = { pos ->
-                    when (ipValues.getOrElse(pos) { "v4" }) {
-                        "v4" -> Strings.t("IPv4 endpoints only")
-                        "v6" -> Strings.t("IPv6 endpoints only")
-                        else -> Strings.t("IPv4 and IPv6 endpoints")
-                    }
-                },
-            ) { pos ->
-                val picked = ipValues.getOrElse(pos) { "v4" }
-                preferences().edit().putString(CoreConfig.WARP_IP_VERSION_PREF, picked).commit()
-                ipStored = picked
-                // The engine variable is named here so the app log and the
-                // engine's own scan line can be read against each other.
-                ConnectionLog.record("Warp Setting: IP version \u2192 $picked (AETHER_IP=$picked)")
-            },
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ),
-        )
+        // 3.5.55: the IP version row is gone from this box. The family is not a
+        // choice: the removed key is never read as one, the scanner sends none,
+        // and every method (WireGuard, WoW, MASQUE) uses both families.
 
         fun openerLabel(value: String): String = when (value) {
             "stun" -> Strings.t("STUN")

@@ -103,7 +103,8 @@ class GoolOverMasqueContract(unittest.TestCase):
         # The outer hop is an H2 masque handshake: it needs the DPI-bypass SNI
         # masque gets, and must NOT inherit the WG Ptech CIDR/port pool.
         ptech = CORE.split("run {\n            val sm = warpScannerMode(context)", 1)[1].split("return@run", 1)[0]
-        self.assertIn("if (isMasqueForEnv) return@run", CORE)
+        self.assertIn("if (isMasqueForEnv) {", CORE)
+        self.assertIn("MASQUE keeps its own endpoints and races both families", CORE)
         sni = CORE.split("if (isMasqueForEnv) {\n            val selected = masqueSni(context)", 1)[1].split("\n        }", 1)[0]
         self.assertIn('out["AETHER_MASQUE_SNI"] = MASQUE_SNI_PRESETS.joinToString(",")', sni)
         self.assertIn('out["AETHER_MASQUE_SNI"] = selected', sni)

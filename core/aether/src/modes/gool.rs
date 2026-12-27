@@ -3,8 +3,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use super::{
-    count_tunnel_end, env_value, exit_policy_guard, spread_hops,
-    verified_scan_selected, Listeners, TunnelError, TunnelExit, INNER_MTU, TUNNEL_MTU,
+    count_tunnel_end, env_value, exit_policy_guard, Listeners, TunnelError, TunnelExit, INNER_MTU,
+    TUNNEL_MTU,
 };
 use crate::error::{AetherError, Result};
 use crate::modes::endpoints::{parse_endpoint, wiw_endpoints_with_fallback, WG_EXAMPLE_PORT};
@@ -14,8 +14,8 @@ use crate::prompt::{select_ip_version, select_scan_mode_str, WIW_MANUAL_TIP};
 use crate::provision::provision_gool;
 use crate::relay::{join_outcome, spawn_udp_forwarder, TaskGuard};
 use crate::{
-    account, config, exitloc, handoff, nat64, netstack, prober, socks, upstream,
-    wireguard,
+    account, aethernoize, config, exitloc, handoff, nat64, netstack, prober, socks, upstream,
+    wg_prober, wireguard,
 };
 
 
@@ -111,13 +111,10 @@ pub(crate) async fn run_gool(
         }
 
         let (peer, inner_peer_now) = match (outer_peer, inner_peer) {
-            (Some(outer), Some(inner)) => (outer, inner),
-            (known_outer, known_inner) => {
-                let wanted =
-                    usize::from(known_outer.is_none()) + usize::from(known_inner.is_none());
-                let avoid: HashSet<IpAddr> = known_outer
+            (Some(outer), inner) => (outer, inner),
+            (None, known_inner) => {
+                let avoid: HashSet<IpAddr> = known_inner
                     .into_iter()
-                    .chain(known_inner)
                     .map(|peer| peer.ip())
                     .collect();
 
@@ -130,8 +127,12 @@ pub(crate) async fn run_gool(
                     }
                 };
 
-                let found = match select_wg_peers(&primary, &mode_str, ip, wanted + 2, &avoid).await
-                {
+                // 3.5.55: the outer hop is the race's winner — both families, the
+                // second family 250 ms behind the first, the first candidate whose
+                // handshake and data plane answered. The inner hop is raced
+                // through the outer tunnel in run_warp_in_warp, so the old
+                // two-edge scan list is gone.
+                let found = match select_wg_peers(&primary, &mode_str, ip, 1, &avoid).await {
                     Ok(found) => found,
                     Err(e) => {
                         log::warn!("[-] no usable WARP endpoint found: {e}; rescanning shortly");
@@ -139,57 +140,20 @@ pub(crate) async fn run_gool(
                         continue;
                     }
                 };
-
-                let mut found = found;
-                if verified_scan_selected(&scan_settings) {
-                    spread_hops(&mut found);
-                }
-
-                // IPv6 first: on throttle-prone carriers the IPv4 UDP flows
-                // die within seconds while IPv6 flows keep carrying sustained
-                // traffic (the 3.2.36 field log: every IPv4-outer pair went
-                // stale at ~11s, the first all-IPv6 pair carried the session),
-                // so IPv6 candidates take both hops whenever the scan surfaced
-                // any, and IPv4 stays the fallback when it did not. The extra
-                // two candidates above are what leave a real choice. The
-                // separate-edge rule of spread_hops is re-applied per hop here
-                // because the IPv6 reorder changes the order it arranged.
-                let outer = known_outer.or_else(|| {
-                    let idx = found.iter().position(|p| p.is_ipv6()).unwrap_or(0);
-                    (!found.is_empty()).then(|| found.remove(idx))
-                });
-                let inner = known_inner.or_else(|| {
-                    let outer_net = outer.as_ref().map(|p| super::edge_network(p.ip()));
-                    let idx = found
-                        .iter()
-                        .position(|p| p.is_ipv6() && outer_net != Some(super::edge_network(p.ip())))
-                        .or_else(|| {
-                            found
-                                .iter()
-                                .position(|p| outer_net != Some(super::edge_network(p.ip())))
-                        })
-                        .unwrap_or(0);
-                    (!found.is_empty()).then(|| found.remove(idx))
-                });
-
-                match (outer, inner) {
-                    (Some(outer), Some(inner)) => (outer, inner),
-                    _ => {
-                        log::warn!(
-                            "[-] the scan only turned up one edge, so warp-in-warp would use it twice; rescanning"
-                        );
-                        outer_peer = pinned.outer;
-                        inner_peer = pinned.inner;
-                        tokio::time::sleep(wg_reconnect_delay()).await;
-                        continue;
-                    }
-                }
+                let outer = found[0];
+                (outer, known_inner)
             }
         };
 
-        log::info!("[+] using cloudflare edge {peer} (outer) and {inner_peer_now} (inner)");
+        log::info!(
+            "[+] using cloudflare edge {peer} (outer) and {} (inner)",
+            match inner_peer_now {
+                Some(inner) => inner.to_string(),
+                None => "the inner race".to_string(),
+            }
+        );
         outer_peer = Some(peer);
-        inner_peer = Some(inner_peer_now);
+        inner_peer = inner_peer_now;
 
         let started = Instant::now();
         match run_warp_in_warp(
@@ -215,12 +179,14 @@ async fn run_warp_in_warp(
     primary: account::Identity,
     secondary: account::Identity,
     peer: SocketAddr,
-    inner_peer: SocketAddr,
+    inner_peer: Option<SocketAddr>,
     listeners: &Listeners,
     cache_path: &str,
 ) -> Result<()> {
-    if inner_peer.ip() == peer.ip() {
-        return Err(AetherError::from(TunnelError::SameEdge(peer.ip())));
+    if let Some(inner) = inner_peer {
+        if inner.ip() == peer.ip() {
+            return Err(AetherError::from(TunnelError::SameEdge(peer.ip())));
+        }
     }
 
     let mut tasks = TaskGuard::new();
@@ -230,8 +196,45 @@ async fn run_warp_in_warp(
         establish_wg(&primary, peer, TUNNEL_MTU, true, 5, "outer").await?;
     tasks.push(outer_exit.abort_handle());
 
-    let (forwarder, _forwarder_guard) = spawn_udp_forwarder(&outer_stack, inner_peer).await?;
-    log::info!("[+] inner endpoint {inner_peer} tunneled through outer warp via {forwarder}");
+    // 3.5.55: the inner layer races as well. A pinned or cached inner is that
+    // one candidate; otherwise every candidate is dialled through its own
+    // forwarder on the outer tunnel — the same fourteen at a time, the same
+    // 250 ms family gate, the same proof (handshake + data plane) and the same
+    // deadlines as the outer race. The outer edge is left out, so the two hops
+    // are never the same edge.
+    let (inner_peer_now, forwarder, _forwarder_guard) = match inner_peer {
+        Some(inner) => {
+            let (forwarder, guard) = spawn_udp_forwarder(&outer_stack, inner).await?;
+            log::info!("[+] inner endpoint {inner} tunneled through outer warp via {forwarder}");
+            (inner, forwarder, guard)
+        }
+        None => {
+            let mode_str = select_scan_mode_str(WIW_MANUAL_TIP).await;
+            let mode = wg_prober::WgScanMode::parse(&mode_str);
+            let ports = wireguard::wg_ports();
+            let mut excluded: HashSet<SocketAddr> = HashSet::new();
+            for port in &ports {
+                excluded.insert(SocketAddr::new(peer.ip(), *port));
+            }
+            let probe = wg_prober::WgProbe {
+                private_key: std::sync::Arc::new(secondary.private_key_bytes()?),
+                peer_public_key: std::sync::Arc::new(secondary.peer_public_key_bytes()?),
+                client_id: secondary.client_id,
+                local_ipv4: secondary.local_ipv4()?,
+                aethernoize: aethernoize::from_profile("off"),
+                ports,
+                ip: prober::IpScan::Both,
+                excluded,
+            };
+            let won = wg_prober::race_wg_endpoint_through(&probe, mode, &outer_stack).await?;
+            let inner = SocketAddr::new(won.ip, won.port);
+            let (forwarder, guard) = spawn_udp_forwarder(&outer_stack, inner).await?;
+            log::info!(
+                "[+] inner race won {inner}; tunneled through outer warp via {forwarder}"
+            );
+            (inner, forwarder, guard)
+        }
+    };
 
     log::info!("[*] establishing inner WARP tunnel (warp-in-warp)...");
     let (inner_stack, mut inner_exit) =
@@ -446,8 +449,6 @@ async fn gool_inner_identity(
     Ok(identity)
 }
 
-const GOOL_INNER_ATTEMPTS: u32 = 2;
-
 const DIRECT_INNER_HOP: &str =
     "so gool dials its wireguard hop directly and comes out where you connect from";
 
@@ -507,89 +508,213 @@ async fn settle_inner(
     Ok(())
 }
 
+/// A tunnel handle that is aborted when it is dropped before the attempt has
+/// been accepted: a cancelled race candidate never leaves a tunnel running.
+struct ExitAbort(Option<TunnelExit>);
+
+impl ExitAbort {
+    fn new(exit: TunnelExit) -> ExitAbort {
+        ExitAbort(Some(exit))
+    }
+
+    fn take(&mut self) -> Option<TunnelExit> {
+        self.0.take()
+    }
+}
+
+impl Drop for ExitAbort {
+    fn drop(&mut self) {
+        if let Some(mut exit) = self.0.take() {
+            exit.abort();
+        }
+    }
+}
+
+/// One inner route's whole attempt: its own forwarder on the outer tunnel, the
+/// handshake + data-plane proof, and the exit settle. A cancelled attempt
+/// aborts the tunnel it had already established (see `ExitAbort`).
+async fn inner_route_attempt(
+    outer: &netstack::StackHandle,
+    identity: &account::Identity,
+    policy: &Option<exitloc::Policy>,
+    strict: bool,
+    route: InnerRoute,
+) -> Result<InnerHop> {
+    let (forwarder, guard) = nat64_stage(
+        strict,
+        "forwarder",
+        spawn_udp_forwarder(outer, route.dial),
+    )
+    .await?;
+    log::info!("[*] wireguard to {route} rides inside the masque tunnel via {forwarder}");
+    let (stack, exit) = nat64_stage(
+        strict,
+        "wireguard",
+        establish_wg(identity, forwarder, INNER_MTU, false, 25, "inner"),
+    )
+    .await?;
+    let mut exit = ExitAbort::new(exit);
+    nat64_stage(strict, "settle", settle_inner(&stack, policy, strict)).await?;
+    let exit = exit.take().ok_or_else(|| AetherError::from(TunnelError::NoWireGuardEndpoint))?;
+    Ok(InnerHop {
+        route,
+        stack,
+        exit,
+        _forwarder: guard,
+    })
+}
+
 async fn establish_inner(
     outer: &netstack::StackHandle,
     identity: &account::Identity,
     policy: &Option<exitloc::Policy>,
     strict: bool,
 ) -> Result<InnerHop> {
+    use crate::wg_race;
+
     let mut last_error = AetherError::from(TunnelError::NoWireGuardEndpoint);
-    let mut through_nat64 = false;
     let routes = nat64_stage(
         strict,
         "routes",
         gool_inner_routes(outer, identity, policy.as_ref(), strict),
     )
     .await?;
-    for route in routes {
-        if strict {
-            log::info!("[*] strict NAT64 trying {route}");
+    if routes.is_empty() {
+        return Err(AetherError::from(TunnelError::NoWireGuardEndpoint));
+    }
+
+    // 3.5.55: the translated inner hop is a race as well — one attempt per
+    // route, at most fourteen at once, the second family 250 ms behind the
+    // first, the first route whose handshake, data plane and exit settle all
+    // came back wins, and every other attempt is cancelled and its tunnel
+    // aborted. `plan_routes` puts the NAT64 dials first, so the translated
+    // route is the one the IPv6 family opens with.
+    let mut dials: Vec<SocketAddr> = Vec::new();
+    let mut by_dial: std::collections::HashMap<SocketAddr, InnerRoute> =
+        std::collections::HashMap::new();
+    for route in &routes {
+        if !by_dial.contains_key(&route.dial) {
+            dials.push(route.dial);
+            by_dial.insert(route.dial, *route);
         }
-        if through_nat64 && route.nat64.is_none() {
-            log::warn!("[-] no NAT64 carried the wireguard hop, {DIRECT_INNER_HOP}");
+    }
+    let (first, second) = wg_race::split(&dials);
+    log::info!(
+        "[*] inner wireguard race over {} route(s) (v6 {} / v4 {}), concurrency {}, family delay {} ms",
+        dials.len(),
+        first.len(),
+        second.len(),
+        wg_race::TOTAL_LIMIT,
+        wg_race::FAMILY_DELAY_MS
+    );
+
+    let started = Instant::now();
+    let mut race = wg_race::Race::new(first, second, 0);
+    let mut tasks: tokio::task::JoinSet<(u64, Result<InnerHop>)> = tokio::task::JoinSet::new();
+    let mut won: Option<InnerHop> = None;
+
+    loop {
+        let now = started.elapsed().as_millis() as u64;
+        for admission in race.admit(now) {
+            let Some(route) = by_dial.get(&admission.target).copied() else {
+                race.complete(admission.id, false);
+                continue;
+            };
+            if strict {
+                log::info!("[*] strict NAT64 trying {route}");
+            }
+            let outer = outer.clone();
+            let identity = identity.clone();
+            let policy = policy.clone();
+            tasks.spawn(async move {
+                (
+                    admission.id,
+                    inner_route_attempt(&outer, &identity, &policy, strict, route).await,
+                )
+            });
         }
-        through_nat64 = route.nat64.is_some();
-        let (forwarder, guard) = match nat64_stage(
-            strict,
-            "forwarder",
-            spawn_udp_forwarder(outer, route.dial),
-        )
-        .await
-        {
-            Ok(pair) => pair,
-            Err(e) if strict => {
-                last_error = e;
+        if race.is_finished() {
+            break;
+        }
+        let wake = race.wake(now);
+        let joined = match wake {
+            Some(at) => {
+                let delay = Duration::from_millis(at.saturating_sub(now).max(1));
+                tokio::select! {
+                    biased;
+                    joined = tasks.join_next() => Some(joined),
+                    _ = tokio::time::sleep(delay) => None,
+                }
+            }
+            None => Some(tasks.join_next().await),
+        };
+        let joined = match joined {
+            Some(Some(joined)) => joined,
+            _ => {
+                // A task that ended abnormally leaks its slot; with nothing on
+                // the wire and nothing to wake for, the race is over.
+                let now = started.elapsed().as_millis() as u64;
+                if tasks.is_empty() && race.wake(now).is_none() && !race.is_finished() {
+                    race.terminate(wg_race::End::Exhausted);
+                    break;
+                }
                 continue;
             }
-            Err(e) => return Err(e),
         };
-        log::info!("[*] wireguard to {route} rides inside the masque tunnel via {forwarder}");
-        let attempts = if through_nat64 {
-            1
-        } else {
-            GOOL_INNER_ATTEMPTS
-        };
-        for attempt in 1..=attempts {
-            let (stack, exit) =
-                match nat64_stage(
-                    strict,
-                    "wireguard",
-                    establish_wg(identity, forwarder, INNER_MTU, false, 25, "inner"),
-                )
-                .await
-                {
-                    Ok(hop) => hop,
-                    Err(e) => {
-                        log::warn!("[-] inner wireguard {route} attempt {attempt} failed: {e}");
-                        last_error = e;
-                        continue;
-                    }
-                };
-            match nat64_stage(strict, "settle", settle_inner(&stack, policy, strict)).await {
-                Ok(()) => {
-                    return Ok(InnerHop {
-                        route,
-                        stack,
-                        exit,
-                        _forwarder: guard,
-                    })
-                }
-                Err(e) => {
-                    exit.abort();
-                    if !through_nat64 {
-                        return Err(e);
-                    }
-                    log::warn!("[-] inner wireguard {route}: {e}");
-                    last_error = e;
-                }
+        match joined {
+            Ok((id, Ok(hop))) => {
+                race.complete(id, true);
+                log::info!("[+] inner route won: {}", hop.route);
+                won = Some(hop);
+                break;
             }
+            Ok((id, Err(e))) => {
+                log::warn!("[-] inner wireguard route failed: {e}");
+                last_error = e;
+                race.complete(id, false);
+            }
+            Err(e) => log::warn!("[-] an inner route task ended abnormally: {e}"),
+        }
+        if !race.is_finished() && race.queued() == 0 && race.in_flight() == 0 {
+            race.terminate(wg_race::End::Exhausted);
             break;
         }
     }
-    if strict {
-        log::warn!("[-] strict NAT64 exhausted all routes; no direct fallback: {last_error}");
+
+    // Losers are cancelled and collected: a route that came back after the
+    // race was decided has its tunnel aborted here.
+    tasks.abort_all();
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok((_, Ok(hop))) = joined {
+            log::info!(
+                "[*] inner route {} came back ready after the race; shutting it down",
+                hop.route
+            );
+            let mut exit = hop.exit;
+            exit.abort();
+        }
     }
-    Err(last_error)
+
+    match won {
+        Some(hop) => {
+            log::info!(
+                "[+] inner wireguard race won {}:{} in {} ms; {} route(s) tried",
+                hop.route.edge,
+                hop.route.edge.port(),
+                started.elapsed().as_millis(),
+                race.tried()
+            );
+            Ok(hop)
+        }
+        None => {
+            if strict {
+                log::warn!(
+                    "[-] strict NAT64 exhausted all routes; no direct fallback: {last_error}"
+                );
+            }
+            Err(last_error)
+        }
+    }
 }
 
 /// The WireGuard-over-MASQUE tunnel on an outer MASQUE hop that is already up:

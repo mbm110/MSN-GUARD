@@ -31,8 +31,8 @@ UI = (APP / "MainActivity.kt").read_text()
 class CorePatchedPaths(unittest.TestCase):
     def test_the_core_version_is_2_5_0_and_the_output_is_3_5_10(self):
         self.assertIn('version = "2.5.0"', CARGO)
-        self.assertIn("versionCode = 656", GRADLE)
-        self.assertIn('versionName = "3.5.54"', GRADLE)
+        self.assertIn("versionCode = 657", GRADLE)
+        self.assertIn('versionName = "3.5.55"', GRADLE)
 
     def test_host_log_sink_wins_over_env_logger(self):
         # set_logger takes &'static, so the sink is a static; env_logger stays
@@ -44,13 +44,12 @@ class CorePatchedPaths(unittest.TestCase):
         self.assertLess(CORE.index("ffi::sink_installed()"), CORE.index("env_logger::Builder"))
 
     def test_wow_prefers_ipv6_on_both_hops_with_a_spare_candidate(self):
-        # The scan is asked for two more edges than the pair needs, so the
-        # IPv6-first pick has a real choice; the separate-edge rule of
-        # spread_hops is re-applied per hop because the reorder changes it.
-        self.assertIn("select_wg_peers(&primary, &mode_str, ip, wanted + 2, &avoid)", GOOL)
-        self.assertIn("found.iter().position(|p| p.is_ipv6())", GOOL)
-        self.assertIn("super::edge_network(p.ip())", GOOL)
-        # The blind iterator pick is what dropped the rule: it must not come back.
+        # 3.5.55: both hops are raced. The outer hop is the race's winner (IPv6
+        # opens first, IPv4 250 ms behind); the inner hop is raced through the
+        # outer tunnel, so the two-edge scan list and its per-hop reorder are
+        # gone. The blind iterator pick must still not come back.
+        self.assertIn("select_wg_peers(&primary, &mode_str, ip, 1, &avoid)", GOOL)
+        self.assertIn("race_wg_endpoint_through(&probe, mode, &outer_stack)", GOOL)
         self.assertNotIn("found.next()", GOOL)
 
     def test_both_lanes_are_planned_together_instead_of_an_h3_to_h2_retry(self):

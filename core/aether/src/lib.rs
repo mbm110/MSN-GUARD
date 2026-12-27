@@ -46,6 +46,7 @@ pub mod tor;
 pub mod tunnelping;
 pub mod upstream;
 pub mod wg_prober;
+mod wg_race;
 pub mod wireguard;
 pub mod zerotrust;
 

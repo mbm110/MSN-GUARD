@@ -180,8 +180,9 @@ class TheMapping(unittest.TestCase):
             self.assertIn('plan.', write)
             self.assertIn(key, SETTINGS)
         # The keys are the app's own, not new ones invented here.
-        for key, owner in (('warp_ip_version', 'CoreConfig'),
-                           ('warp_opener', 'CoreConfig'),
+        # 3.5.55: the link no longer writes the removed family key, so it is
+        # not one of the settings this app owns any more.
+        for key, owner in (('warp_opener', 'CoreConfig'),
                            ('masque_sni', 'CoreConfig'),
                            ('default_masque_transport', 'MainActivity'),
                            ('default_scan_mode', 'MainActivity'),
@@ -205,9 +206,13 @@ class TheMapping(unittest.TestCase):
         self.assertIn('AetherLinkSettings.current(this, selectedProtocol.coreName)', body)
         self.assertIn('AetherLink.build(settings)', body)
         current = SETTINGS.split('fun current(context: Context, methodCoreName: String)')[1]
-        for read in ('IP_PREF', 'OPENER_PREF', 'SNI_PREF', 'TRANSPORT_PREF', 'SCAN_PREF',
+        for read in ('OPENER_PREF', 'SNI_PREF', 'TRANSPORT_PREF', 'SCAN_PREF',
                      'FINGERPRINT_PREF', 'ENDPOINT_PREF'):
             self.assertIn(read, current)
+        # 3.5.55: the removed family key is not read for export either; the
+        # family is always both.
+        self.assertNotIn('IP_PREF', current)
+        self.assertIn('ip = AetherLink.IpMode.BOTH', current)
 
 
 if __name__ == '__main__':

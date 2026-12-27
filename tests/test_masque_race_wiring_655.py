@@ -160,8 +160,10 @@ def check_rows(f):
          "the family row is a choice only when the app marks it one")
     need(core_config, 'out["AETHER_MASQUE_HTTP2_CHOSEN"] = "1"',
          "the app marks the transport pick")
-    need(core_config, 'out["AETHER_IP_CHOSEN"] = "1"',
-         "the app marks the family pick")
+    # 3.5.55: the family row is gone. The app never marks a family, so the
+    # MASQUE race is always free to use both families.
+    refuse(core_config, 'out["AETHER_IP_CHOSEN"] = "1"',
+           "the app never marks a family pick")
     need(core_config, '"AETHER_MASQUE_HTTP2_CHOSEN", "AETHER_IP_CHOSEN",',
          "both marks are cleared when a mode does not write them")
 
@@ -363,8 +365,8 @@ MUTANTS = [
      "        pinned: vec![peer],\n        only: true,",
      "        pinned: vec![peer],\n        only: false,"),
     ("rows", "core_config",
-     'out["AETHER_IP_CHOSEN"] = "1"',
-     'out["AETHER_IP_CHOSEN"] = "0"'),
+     'out["AETHER_MASQUE_HTTP2_CHOSEN"] = "1"',
+     'out["AETHER_MASQUE_HTTP2_CHOSEN"] = "0"'),
     ("foreign_pin", "warp",
      'if (foreign && want != "h3") return Rule("h3", true, "Foreign IP runs H3 only")',
      'if (false && foreign && want != "h3") return Rule("h3", true, "Foreign IP runs H3 only")'),

@@ -92,6 +92,15 @@ pub struct EstablishedSession {
     client_id: [u8; 3],
 }
 
+impl EstablishedSession {
+    /// Close this session for good: the socket and the detour it was dialled
+    /// through are released here. A race loser that came back after the race
+    /// was decided is closed with this, not left to be forgotten.
+    pub fn shutdown(self) {
+        drop(self);
+    }
+}
+
 impl WgTunnel {
     pub async fn new(cfg: WgConfig, inbound_tx: mpsc::Sender<Vec<u8>>) -> Result<Self> {
         let (sock, _, detour) = crate::upstream::bind_via_upstream(cfg.peer_endpoint).await?;
@@ -780,6 +789,16 @@ pub fn env_wg_ports() -> Option<Vec<u16>> {
             .filter_map(|s| s.trim().parse::<u16>().ok())
             .collect()
     })
+}
+
+/// The ports the WireGuard prober dials: the list the app (or a caller) sends
+/// when it names one, else the built-in table. 3.5.55: the app's scanner no
+/// longer sends a list — the Ptech button is the scan engine, not a port
+/// filter — so both engines dial the real `WG_PORTS` table.
+pub fn wg_ports() -> Vec<u16> {
+    env_wg_ports()
+        .filter(|ports| !ports.is_empty())
+        .unwrap_or_else(|| WG_PORTS.to_vec())
 }
 
 pub fn wg_prefixes_v4() -> Vec<&'static str> {
