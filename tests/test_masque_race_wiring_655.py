@@ -132,7 +132,7 @@ def check_gool_hop(f):
          "the race's winner carries the WireGuard tunnel")
     need(gool, "pub(crate) async fn run_gool_on_hop(",
          "the WireGuard tunnel runs on the winner hop")
-    need(gool, 'let mut outer = nat64_stage(strict, "outer", Ok(outer)).await?;',
+    need(gool, 'let mut outer = nat64_stage(strict, "outer", std::future::ready(Ok(outer))).await?;',
          "the NAT64 stages run on the race's winner, unchanged")
     refuse(gool, "establish_masque", "the outer hop is the race's winner, not a scan")
 
@@ -172,10 +172,12 @@ def check_one_opener(f):
     need(masque,
          "let opener = crate::opener::current().map_err(|error| RaceEnd::Setup(error.to_string()))?;",
          "one opener per connect, read before any candidate exists")
-    need(masque, "opener: Some(lane_opener(lane, dial.opener)),",
+    need(masque, "opener: Some(candidate_opener(&dial.route, lane, dial.opener)),",
          "every candidate's hop carries the round's opener")
     need(masque, "masque_race::Lane::H2 => Opener::NONE,",
          "the h2 lane sends no opener")
+    need(masque, "RaceRoute::Inner { .. } => Opener::NONE,",
+         "an inner hop sends no opener: it dials a loopback forwarder")
     round_text = between(masque, "async fn race_round(", "async fn run_masque_race(")
     if count(round_text, "crate::opener::current()") != 1:
         raise AssertionError("the opener is read once for the whole round")
@@ -269,7 +271,7 @@ MUTANTS = [
      'if (foreign && want != "h3") return Rule("h3", true, "Foreign IP runs H3 only")',
      'if (false && foreign && want != "h3") return Rule("h3", true, "Foreign IP runs H3 only")'),
     ("one_opener", "masque",
-     "opener: Some(lane_opener(lane, dial.opener)),",
+     "opener: Some(candidate_opener(&dial.route, lane, dial.opener)),",
      "opener: Some(dial.opener),"),
     ("one_fingerprint", "masque",
      "fingerprint: Some(dial.fingerprint.clone()),",

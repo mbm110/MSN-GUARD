@@ -8,7 +8,7 @@ use super::{
 };
 use crate::error::{AetherError, Result};
 use crate::modes::endpoints::{parse_endpoint, wiw_endpoints_with_fallback, WG_EXAMPLE_PORT};
-use crate::modes::masque::{establish_masque, masque_startup_timeout, Hop};
+use crate::modes::masque::MasqueHop;
 use crate::modes::wireguard::{establish_wg, select_wg_peers, wg_reconnect_delay};
 use crate::prompt::{select_ip_version, select_scan_mode_str, WIW_MANUAL_TIP};
 use crate::provision::provision_gool;
@@ -592,36 +592,18 @@ async fn establish_inner(
     Err(last_error)
 }
 
-pub(crate) async fn run_gool_tunnel(
+/// The WireGuard-over-MASQUE tunnel on an outer MASQUE hop that is already up:
+/// the race's winner carries the WireGuard identity dialled inside it, and the
+/// slow NAT64 stages run exactly as they did on a scanned outer hop.
+pub(crate) async fn run_gool_on_hop(
     identity: &account::Identity,
     peer: SocketAddr,
-    ech: Option<Vec<u8>>,
+    outer: MasqueHop,
     listeners: &Listeners,
     inner_path: &str,
 ) -> Result<()> {
-    let h2 = masque_h2::enabled();
-    let dial = if h2 { masque_h2::h2_peer(peer) } else { peer };
-
     let strict = crate::settings::flag("AETHER_NAT64_STRICT");
-    let outer = establish_masque(
-        identity,
-        Hop {
-            peer: dial,
-            ech,
-            noize: noize_config(),
-            h2,
-            mtu: masque_tunnel_mtu(),
-            datagram: quic::MAX_DATAGRAM_SIZE,
-            outer: true,
-            startup: masque_startup_timeout(),
-            label: "outer",
-            min_path_mtu: 0,
-            candidate: false,
-            opener: None,
-            fingerprint: None,
-        },
-    );
-    let mut outer = nat64_stage(strict, "outer", outer).await?;
+    let mut outer = nat64_stage(strict, "outer", std::future::ready(Ok(outer))).await?;
     let inner_identity = nat64_stage(
         strict,
         "identity",

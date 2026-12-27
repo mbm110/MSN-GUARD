@@ -978,6 +978,12 @@ object CoreConfig {
         // FOREIGN still forces h3 (handoff.rs), and that is the only override.
         if (isMasqueForEnv) {
             val chosen = text("default_masque_transport", "h2")
+            // A stored pick is marked for the engine: with the flag the race is
+            // the picked lane alone, without it the row was never touched and the
+            // race keeps both lanes. The flag says the same thing for every mode.
+            if (text("default_masque_transport", "").isNotEmpty()) {
+                out["AETHER_MASQUE_HTTP2_CHOSEN"] = "1"
+            }
             val rule = WarpParams.transport(chosen, foreignExit)
             out["AETHER_MASQUE_HTTP2"] = if (rule.value == "h3") "0" else "1"
             if (rule.note.isNotEmpty()) {
@@ -1057,6 +1063,11 @@ object CoreConfig {
         // app-wide scan target, exactly as before.
         val ipRule = WarpParams.ip(ipScanFor(context, isMasqueForEnv), foreignExit)
         out["AETHER_IP"] = ipRule.value ?: "v4"
+        // A v4 pin from an untouched row is not a choice: the flag keeps the
+        // race free to use both families until the user picks one on the row.
+        if (warpIpVersion(context).isNotEmpty()) {
+            out["AETHER_IP_CHOSEN"] = "1"
+        }
         if (ipRule.note.isNotEmpty()) {
             ConnectionLog.record("WARP IP family -> ${ipRule.value} (${ipRule.note})")
         }
@@ -1447,6 +1458,10 @@ object CoreConfig {
             // different mode (or the engine's own default) is what the user
             // picked. `TlsFingerprint.KEYS` is the same list the modes write.
             "AETHER_OPENER",
+            // The stored-choice flags of the two Warp Setting rows the MASQUE
+            // race reads: a mode that writes neither must not inherit the last
+            // connect's pick, or the race would stay narrowed to it.
+            "AETHER_MASQUE_HTTP2_CHOSEN", "AETHER_IP_CHOSEN",
         ) + TlsFingerprint.KEYS
         for (key in clearIfAbsent) if (key !in map) NativeCore.clearEnv(key)
     }

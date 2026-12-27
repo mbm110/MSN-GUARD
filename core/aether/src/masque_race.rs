@@ -105,6 +105,37 @@ impl Policy {
         }
     }
 
+    /// The h3 lane alone: the pin an assisted handshake (foreign IP or a
+    /// chained hop) keeps, so not one h2 candidate is built for it.
+    pub(crate) fn h3_only(self) -> Policy {
+        Policy {
+            tcp: false,
+            udp: true,
+            ..self
+        }
+    }
+
+    /// The h2 lane alone: the user's own h2 choice, and an HTTP upstream that
+    /// carries TCP alone, so not one h3 candidate is built for it.
+    pub(crate) fn h2_only(self) -> Policy {
+        Policy {
+            tcp: true,
+            udp: false,
+            ..self
+        }
+    }
+
+    /// IPv4 alone: the assisted handshake hands its connection over on an IPv4
+    /// gateway and refuses an IPv6 one.
+    pub(crate) fn ipv4_only(self) -> Policy {
+        Policy {
+            ipv4: true,
+            ipv6: false,
+            prefer_v4: true,
+            ..self
+        }
+    }
+
     /// endpoints.rs:58-107, step for step.
     pub(crate) fn permits(self, endpoint: SocketAddr, h3: bool) -> bool {
         if self.port == 0 || endpoint.port() != self.port {
@@ -377,14 +408,53 @@ pub(crate) struct Plan {
     pub h2: VecDeque<Target>,
 }
 
-/// targets() of automatic.rs:66-106: H3 filtered to its carriers, all delays
-/// dropped when the preferred family has no candidate, H2 batches queued.
-pub(crate) fn plan(policy: Policy, rng: &mut dyn FnMut() -> u64) -> Result<Plan, String> {
-    let mut h3 = if policy.udp {
-        h3_targets(policy)
-    } else {
-        Vec::new()
-    };
+/// What narrows the fixed pool for one race: gateways the shape pins in front
+/// of the race (`pinned`), whether the pool is skipped altogether (`only`),
+/// addresses this race must not dial (`avoid`: an inner hop cannot use the
+/// outer hop's own edge, and a pinned inner one is avoided by the outer race),
+/// and the h2 lane's own dial override (`h2_pinned`: AETHER_MASQUE_H2_PEER,
+/// where the h2 lane has that one endpoint alone).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Narrow<'a> {
+    pub pinned: &'a [SocketAddr],
+    pub only: bool,
+    pub avoid: &'a [IpAddr],
+    pub h2_pinned: &'a [SocketAddr],
+}
+
+/// targets() with the narrowing applied: pinned gateways first and never
+/// delayed, the pooled candidates behind them, avoided addresses left out.
+/// A pin is used exactly as given: the family and pool rules shape the pool,
+/// and a gateway the user or the organization named is not filtered by them.
+pub(crate) fn plan_for(
+    policy: Policy,
+    narrow: Narrow<'_>,
+    rng: &mut dyn FnMut() -> u64,
+) -> Result<Plan, String> {
+    let mut pinned: Vec<SocketAddr> = Vec::new();
+    for endpoint in narrow.pinned.iter().copied() {
+        if !narrow.avoid.contains(&endpoint.ip()) && !pinned.contains(&endpoint) {
+            pinned.push(endpoint);
+        }
+    }
+    let mut h3 = Vec::new();
+    if policy.udp {
+        for endpoint in &pinned {
+            h3.push(Target {
+                endpoint: *endpoint,
+                delay_ms: 0,
+            });
+        }
+        if !narrow.only {
+            for target in h3_targets(policy) {
+                if !pinned.contains(&target.endpoint)
+                    && !narrow.avoid.contains(&target.endpoint.ip())
+                {
+                    h3.push(target);
+                }
+            }
+        }
+    }
     if !h3.iter().any(|target| target.delay_ms == 0) {
         for target in &mut h3 {
             target.delay_ms = 0;
@@ -392,17 +462,50 @@ pub(crate) fn plan(policy: Policy, rng: &mut dyn FnMut() -> u64) -> Result<Plan,
     }
     let mut h2 = VecDeque::new();
     if policy.tcp {
-        let (v4, v6) = h2_candidates(policy, rng)?;
-        let (mut preferred, mut alternate) = if policy.prefer_v4 {
-            (v4, v6)
-        } else {
-            (v6, v4)
-        };
-        while !preferred.is_empty() || !alternate.is_empty() {
-            h2.extend(next_h2_batch(&mut preferred, &mut alternate));
+        if narrow.h2_pinned.is_empty() {
+            for endpoint in &pinned {
+                h2.push_back(Target {
+                    endpoint: *endpoint,
+                    delay_ms: 0,
+                });
+            }
+        }
+        if !narrow.h2_pinned.is_empty() {
+            // The h2 lane's dial override is the whole h2 lane: every pooled h2
+            // candidate would dial that same address, so the pool is skipped.
+            for endpoint in narrow.h2_pinned.iter().copied() {
+                if !narrow.avoid.contains(&endpoint.ip()) && !h2.iter().any(|t| t.endpoint == endpoint)
+                {
+                    h2.push_back(Target {
+                        endpoint,
+                        delay_ms: 0,
+                    });
+                }
+            }
+        } else if !narrow.only {
+            let (v4, v6) = h2_candidates(policy, rng)?;
+            let (mut preferred, mut alternate) = if policy.prefer_v4 {
+                (v4, v6)
+            } else {
+                (v6, v4)
+            };
+            for candidates in [&mut preferred, &mut alternate] {
+                candidates.retain(|endpoint| {
+                    !pinned.contains(endpoint) && !narrow.avoid.contains(&endpoint.ip())
+                });
+            }
+            while !preferred.is_empty() || !alternate.is_empty() {
+                h2.extend(next_h2_batch(&mut preferred, &mut alternate));
+            }
         }
     }
     Ok(Plan { h3, h2 })
+}
+
+/// targets() of automatic.rs:66-106: H3 filtered to its carriers, all delays
+/// dropped when the preferred family has no candidate, H2 batches queued.
+pub(crate) fn plan(policy: Policy, rng: &mut dyn FnMut() -> u64) -> Result<Plan, String> {
+    plan_for(policy, Narrow::default(), rng)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1290,5 +1393,173 @@ mod tests {
         assert!(!eight.permits(ep("162.159.199.2:443"), true));
         assert!(!eight.permits(ep("162.159.199.1:8443"), false));
         assert!(eight.permits(ep("162.159.199.1:8443"), true));
+    }
+
+    /// A pinned gateway is the whole race: both lanes, that one endpoint, no
+    /// pool behind it — and it is used exactly as given, even outside the pool.
+    #[test]
+    fn a_pinned_gateway_is_raced_alone_on_both_lanes() {
+        let pinned = [ep("203.0.113.7:8443")];
+        let mut rng = lcg(11);
+        let plan = plan_for(
+            free(Family::Auto, false),
+            Narrow {
+                pinned: &pinned,
+                only: true,
+                avoid: &[],
+                h2_pinned: &[],
+            },
+            &mut rng,
+        )
+        .expect("a plan");
+
+        assert_eq!(plan.h3.len(), 1, "one pinned h3 candidate, no pool");
+        assert_eq!(plan.h3[0].endpoint, pinned[0]);
+        assert_eq!(plan.h3[0].delay_ms, 0);
+        assert_eq!(plan.h2.len(), 1, "one pinned h2 candidate, no pool");
+        assert_eq!(plan.h2[0].endpoint, pinned[0]);
+        assert_eq!(plan.h2[0].delay_ms, 0);
+    }
+
+    /// The pool behind a pin keeps every number it has without one: 14 in
+    /// flight, 8 h3, 10 h2, the h2 lane gated, the pinned gateway from zero.
+    #[test]
+    fn the_pool_behind_a_pin_keeps_the_same_race() {
+        let pinned = [ep("162.159.199.2:443")];
+        let mut rng = lcg(12);
+        let plan = plan_for(
+            free(Family::Auto, false),
+            Narrow {
+                pinned: &pinned,
+                only: false,
+                avoid: &[],
+                h2_pinned: &[],
+            },
+            &mut rng,
+        )
+        .expect("a plan");
+
+        assert_eq!(plan.h3.len(), 8, "the pinned one is not added twice");
+        assert_eq!(plan.h3[0].endpoint, pinned[0], "the pin is first");
+        assert_eq!(plan.h3[0].delay_ms, 0);
+        assert_eq!(plan.h2.len(), 1022, "the whole free pool is still queued");
+        assert_eq!(plan.h2[0].endpoint, pinned[0], "the pin is first here too");
+
+        let mut race = Race::new(plan, 0, 0);
+        let admissions = race.admit(0);
+        assert_eq!(admissions.len(), 8, "h3 fills its eight slots at zero");
+        assert!(admissions.iter().any(|a| a.target.endpoint == pinned[0]));
+        assert_eq!(
+            race.admit(0).len(),
+            0,
+            "the h2 gate is 250 ms away and h3 is full"
+        );
+        assert_eq!(race.wake(0), Some(LANE_GATE_MS));
+    }
+
+    /// The organization's endpoint is raced first, alone; the pool is the
+    /// second round and is never raced as one with it.
+    #[test]
+    fn an_assigned_endpoint_is_its_own_round_before_the_pool() {
+        let assigned = [ep("203.0.113.9:443")];
+        let mut rng = lcg(13);
+        let alone = plan_for(
+            free(Family::Auto, false),
+            Narrow {
+                pinned: &assigned,
+                only: true,
+                avoid: &[],
+                h2_pinned: &[],
+            },
+            &mut rng,
+        )
+        .expect("a plan");
+        assert_eq!(alone.h3.len(), 1);
+        assert_eq!(alone.h2.len(), 1);
+        assert_eq!(alone.h2[0].endpoint, assigned[0]);
+    }
+
+    /// An avoided address is in neither lane: the inner hop of MASQUE over
+    /// MASQUE never dials the edge that carries the outer one.
+    #[test]
+    fn an_avoided_address_is_in_no_lane() {
+        let outer = ep("162.159.199.2:443");
+        let avoid = [outer.ip()];
+        let mut rng = lcg(14);
+        let plan = plan_for(
+            free(Family::Auto, false),
+            Narrow {
+                pinned: &[outer],
+                only: false,
+                avoid: &avoid,
+                h2_pinned: &[],
+            },
+            &mut rng,
+        )
+        .expect("a plan");
+
+        assert!(plan.h3.iter().all(|target| target.endpoint.ip() != outer.ip()));
+        assert!(plan.h2.iter().all(|target| target.endpoint.ip() != outer.ip()));
+        assert_eq!(plan.h3.len(), 7, "the avoided seed leaves seven");
+        assert_eq!(plan.h2.len(), 1021, "and 1021 of the free pool");
+    }
+
+    /// The h3 pin: the h3 lane alone, no h2 candidate built at all — the shape
+    /// the assisted handshake keeps, on IPv4 alone.
+    #[test]
+    fn the_h3_pin_builds_the_h3_lane_alone() {
+        let policy = free(Family::Auto, false).h3_only().ipv4_only();
+        assert!(policy.udp && !policy.tcp);
+        assert!(policy.ipv4 && !policy.ipv6 && policy.prefer_v4);
+        let mut rng = lcg(15);
+        let plan = plan(policy, &mut rng).expect("a plan");
+        assert_eq!(plan.h3.len(), 4, "two prefixes, two endings, IPv4 alone");
+        assert!(plan.h2.is_empty(), "not one h2 candidate exists");
+
+        let mut race = Race::new(plan, 0, 0);
+        let admissions = race.admit(0);
+        assert_eq!(admissions.len(), 4);
+        assert!(admissions.iter().all(|a| a.lane == Lane::H3));
+        assert_eq!(
+            race.wake(0),
+            Some(H3_RETRY_MS),
+            "no h2 gate: the h3 lane only re-enters"
+        );
+    }
+
+    /// An HTTP upstream carries TCP alone: the h2 lane alone, whatever the
+    /// stored rows say.
+    #[test]
+    fn the_h2_only_shape_builds_the_h2_lane_alone() {
+        let policy = free(Family::Auto, false).h2_only();
+        assert!(policy.tcp && !policy.udp);
+        let mut rng = lcg(16);
+        let plan = plan(policy, &mut rng).expect("a plan");
+        assert!(plan.h3.is_empty(), "not one h3 candidate exists");
+        assert_eq!(plan.h2.len(), 1022, "the whole free pool is queued for h2");
+    }
+
+    /// The h2 dial override (AETHER_MASQUE_H2_PEER) is the whole h2 lane: one
+    /// candidate on that endpoint, while the h3 lane still races the pool.
+    #[test]
+    fn the_h2_dial_override_is_the_whole_h2_lane() {
+        let dialled = [ep("203.0.113.20:443")];
+        let mut rng = lcg(17);
+        let plan = plan_for(
+            free(Family::Auto, false),
+            Narrow {
+                pinned: &[],
+                only: false,
+                avoid: &[],
+                h2_pinned: &dialled,
+            },
+            &mut rng,
+        )
+        .expect("a plan");
+
+        assert_eq!(plan.h3.len(), 8, "the h3 lane keeps its own pool");
+        assert_eq!(plan.h2.len(), 1, "the h2 lane is the override alone");
+        assert_eq!(plan.h2[0].endpoint, dialled[0]);
+        assert_eq!(plan.h2[0].delay_ms, 0);
     }
 }

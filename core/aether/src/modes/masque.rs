@@ -4,16 +4,14 @@ use std::time::Instant;
 
 use super::{
     count_tunnel_end, exit_policy_guard, masque_tunnel_mtu, noize_config, noize_profile,
-    parse_local_v4, scan_settings_from_env, team_endpoint, Listeners, TunnelError, TunnelExit,
+    parse_local_v4, team_endpoint, Listeners, TunnelError, TunnelExit,
 };
 use crate::error::{AetherError, Result};
-use crate::modes::gool::run_gool_tunnel;
 use crate::opener::Opener;
-use crate::prompt::{select_ip_version, select_scan_mode_str, want_quick_reconnect};
 use crate::relay::TaskGuard;
 use crate::{
     account, consts, dns, exitloc, lastconn, masque_h2, masque_race, masque_settings, netstack,
-    noize, prober, quic, tls,
+    noize, quic, tls,
 };
 
 pub(crate) async fn resolve_ech() -> Result<Option<Vec<u8>>> {
@@ -55,52 +53,6 @@ pub(crate) fn masque_startup_timeout() -> std::time::Duration {
         .map(|v| v.min(86_400))
         .unwrap_or(30);
     std::time::Duration::from_secs(secs)
-}
-
-pub(crate) async fn hunt_masque_peer(
-    identity: &account::Identity,
-    mode_str: &str,
-    ip: prober::IpScan,
-    avoid: &HashSet<IpAddr>,
-) -> Result<SocketAddr> {
-    log::info!(
-        "[*] hunting for a working MASQUE gateway (deep connect-ip + data-plane verification)"
-    );
-    let mode = prober::ScanMode::parse(mode_str);
-    let probe = prober::MasqueProbe {
-        guises: std::sync::Arc::from(prober::guises()?),
-        authority: quic::default_authority().to_string(),
-        path: quic::default_path().to_string(),
-        cert_pem: std::sync::Arc::from(identity.cert_pem.clone()),
-        key_pem: std::sync::Arc::from(identity.key_pem.clone()),
-        ech_config_list: tls::session_ech().map(std::sync::Arc::from),
-        noize: noize_config(),
-        ports: prober::MASQUE_PORTS.to_vec(),
-        ip,
-        local_ipv4: parse_local_v4(&identity.ipv4),
-    };
-
-    let best = prober::hunt_best_gateway_avoiding(&probe, mode, avoid).await?;
-    let guise = &probe.guises[best.guise];
-    if let Some(what) = guise.apart_from(&probe.guises[0]) {
-        log::warn!("[-] the scan reached gateways only with {what}; switching to it");
-    }
-    guise.adopt();
-    log::info!(
-        "[+] selected MASQUE gateway {}:{} (rtt {:?})",
-        best.ip,
-        best.port,
-        best.rtt
-    );
-    Ok(SocketAddr::new(best.ip, best.port))
-}
-
-fn masque_carrier() -> &'static str {
-    if masque_h2::enabled() {
-        lastconn::CARRIER_MASQUE_H2
-    } else {
-        lastconn::CARRIER_MASQUE_H3
-    }
 }
 
 pub(crate) async fn quick_verify_masque_peer(
@@ -194,6 +146,197 @@ fn pinned_peer() -> Option<String> {
     crate::settings::var("AETHER_PEER").ok()
 }
 
+/// The shape of one MASQUE connect: the pins the settings give, the carrier a
+/// shape pins, and the one thing the winner's hop carries. Every shape is a
+/// narrowing of the race — the same pools, the same lane gates, the same
+/// deadlines — and no shape has a single-candidate path.
+#[derive(Clone, Default)]
+pub(crate) struct MasqueShape {
+    /// Gateways pinned in front of the race (a manual gateway, a hand-pinned
+    /// hop of a chain).
+    pub(crate) pinned: Vec<SocketAddr>,
+    /// The pin is the whole race: no pool behind it.
+    pub(crate) only: bool,
+    /// The endpoint the organization assigned: its own race first, the pool
+    /// behind it.
+    pub(crate) assigned: Option<SocketAddr>,
+    /// The h2 lane's dial override (AETHER_MASQUE_H2_PEER).
+    pub(crate) h2_peer: Option<SocketAddr>,
+    /// The assisted handshake (AETHER_HANDSHAKE_VIA): the h3 lane and IPv4 alone.
+    pub(crate) assisted: bool,
+    /// The upstream proxy is HTTP, which carries TCP alone.
+    pub(crate) http_upstream: bool,
+    /// The WireGuard identity path the winner's hop carries.
+    pub(crate) gool_inner: Option<String>,
+}
+
+impl MasqueShape {
+    /// The policy of this shape: the stored rows first, then the two pins the
+    /// shape makes itself.
+    pub(crate) fn policy(&self, choices: masque_settings::Choices) -> masque_race::Policy {
+        let mut policy = choices.policy();
+        if self.assisted {
+            policy = policy.h3_only().ipv4_only();
+        }
+        if self.http_upstream {
+            policy = policy.h2_only();
+        }
+        policy
+    }
+
+    /// The plans of this race, in order. A manual pin is its own plan; the
+    /// organization's endpoint is the first plan alone and the pool the second;
+    /// everything else is one plan — the pin (if any) first, the pool behind.
+    fn plans(
+        &self,
+        choices: masque_settings::Choices,
+        avoid: &[IpAddr],
+        rng: &mut dyn FnMut() -> u64,
+    ) -> std::result::Result<Vec<masque_race::Plan>, String> {
+        let policy = self.policy(choices);
+        let h2_pinned: Vec<SocketAddr> = self.h2_peer.into_iter().collect();
+        if let Some(assigned) = self.assigned {
+            let alone = [assigned];
+            let first = masque_race::plan_for(
+                policy,
+                masque_race::Narrow {
+                    pinned: &alone,
+                    only: true,
+                    avoid,
+                    h2_pinned: &h2_pinned,
+                },
+                rng,
+            )?;
+            let pool = masque_race::plan_for(
+                policy,
+                masque_race::Narrow {
+                    pinned: &[],
+                    only: false,
+                    avoid,
+                    h2_pinned: &h2_pinned,
+                },
+                rng,
+            )?;
+            return Ok(vec![first, pool]);
+        }
+        let one = masque_race::plan_for(
+            policy,
+            masque_race::Narrow {
+                pinned: &self.pinned,
+                only: self.only,
+                avoid,
+                h2_pinned: &h2_pinned,
+            },
+            rng,
+        )?;
+        Ok(vec![one])
+    }
+
+    /// What the shape narrows, in one line for the log.
+    pub(crate) fn summary(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(assigned) = self.assigned {
+            parts.push(format!(
+                "the organization's endpoint {assigned} races alone first, the pool behind it"
+            ));
+        } else if self.only {
+            if let Some(pin) = self.pinned.first() {
+                parts.push(format!("the pinned gateway {pin} is the whole race, both lanes"));
+            }
+        } else if let Some(pin) = self.pinned.first() {
+            parts.push(format!(
+                "the pinned gateway {pin} races first, the pool behind it"
+            ));
+        }
+        if let Some(h2) = self.h2_peer {
+            parts.push(format!("the h2 lane dials {h2} alone"));
+        }
+        if self.assisted {
+            parts.push("the assisted handshake pins the h3 lane and IPv4 alone".to_string());
+        }
+        if self.http_upstream {
+            parts.push("the HTTP upstream carries TCP alone: the h2 lane alone".to_string());
+        }
+        if self.gool_inner.is_some() {
+            parts.push("the winning hop carries the WireGuard tunnel".to_string());
+        }
+        if parts.is_empty() {
+            "the plain direct connect: the whole pool, both lanes, both families".to_string()
+        } else {
+            parts.join("; ")
+        }
+    }
+}
+
+/// The h2 lane's own dial override (AETHER_MASQUE_H2_PEER): the one endpoint
+/// the h2 lane dials instead of the raced one. `None` when unset or unreadable.
+fn h2_dial_override() -> Option<SocketAddr> {
+    match crate::settings::var("AETHER_MASQUE_H2_PEER") {
+        Ok(raw) if !raw.trim().is_empty() => match raw.trim().parse::<SocketAddr>() {
+            Ok(peer) => Some(peer),
+            Err(_) => {
+                log::warn!(
+                    "[-] AETHER_MASQUE_H2_PEER {raw:?} is not a socket address; the h2 lane keeps the raced endpoint"
+                );
+                None
+            }
+        },
+        _ => None,
+    }
+}
+
+/// The shape of a MASQUE connect, read once from the settings.
+fn masque_shape(gool_inner: Option<String>) -> Result<MasqueShape> {
+    let forced = match pinned_peer() {
+        Some(raw) => Some(
+            raw.trim()
+                .parse::<SocketAddr>()
+                .map_err(|_| AetherError::from(TunnelError::BadPeer(raw)))?,
+        ),
+        None => None,
+    };
+    let assigned = if forced.is_none() {
+        team_endpoint().filter(crate::handoff::takes)
+    } else {
+        None
+    };
+    let h2_peer = h2_dial_override();
+    Ok(MasqueShape {
+        pinned: forced.into_iter().collect(),
+        only: forced.is_some(),
+        assigned,
+        h2_peer,
+        assisted: crate::handoff::via().is_some(),
+        http_upstream: upstream_carries_tcp_alone(),
+        gool_inner,
+    })
+}
+
+/// An HTTP upstream carries TCP alone, so no h3 candidate can be built under it.
+fn upstream_carries_tcp_alone() -> bool {
+    crate::upstream::configured()
+        .is_some_and(|proxy| proxy.kind == crate::upstream::Kind::Http)
+}
+
+/// The shape of a hop the caller drives itself — the two hops of MASQUE over
+/// MASQUE. A pinned edge is that hop's whole race; the outer hop reads its
+/// assisted handshake and its upstream the same way the direct connect does,
+/// and the inner hop is carried by the outer tunnel, so neither applies to it.
+pub(crate) fn hop_shape(pinned: Option<SocketAddr>, inner: bool) -> MasqueShape {
+    MasqueShape {
+        pinned: pinned.into_iter().collect(),
+        only: pinned.is_some(),
+        assisted: !inner && crate::handoff::via().is_some(),
+        http_upstream: !inner && upstream_carries_tcp_alone(),
+        ..MasqueShape::default()
+    }
+}
+
+/// Runs the MASQUE tunnel the way the settings shape it. Every shape races:
+/// the direct connect, a manual gateway, the organization's endpoint, the
+/// outer hop of a chain or a custom exit, the assisted handshake (foreign IP),
+/// and the outer hop of WireGuard over MASQUE. None of them keeps a
+/// single-candidate path.
 pub(crate) async fn run_masque(
     identity: account::Identity,
     listeners: Listeners,
@@ -204,307 +347,9 @@ pub(crate) async fn run_masque(
     // A new session: the first handshake of THIS connect prints its own shape
     // instead of inheriting the line the previous connect left in the log.
     tls::forget_logged_shape();
-    let forced = pinned_peer();
-
-    // ==== the family this run was told to use, read once, before anything is
-    // remembered or reused ====
-    //
-    // The row writes AETHER_IP and the engine has to honour it in all three
-    // places the choice can leak away: the scan, the SAVED gateway, and the live
-    // dial. Reading it here (rather than only inside the scan branch below) is
-    // what makes the saved-gateway check able to see it — a v4 gateway from the
-    // previous run must not satisfy a v6 run just because it still answers.
-    let requested_ip = scan_settings_from_env().1;
-
-    // The plain direct connect races: fixed anycast pools, both carriers, both
-    // families. Everything else keeps its own path below, and says why.
-    let assigned = if forced.is_none() {
-        team_endpoint().filter(crate::handoff::takes)
-    } else {
-        None
-    };
-    let h2_peer_pinned = crate::settings::var("AETHER_MASQUE_H2_PEER")
-        .map(|value| !value.trim().is_empty())
-        .unwrap_or(false);
-    match race_exclusion(
-        forced.is_some(),
-        assigned.is_some(),
-        gool_inner.is_some(),
-        h2_peer_pinned,
-        crate::handoff::via().is_some(),
-        crate::upstream::configured().is_some(),
-    ) {
-        Some(reason) => log::info!("[-] MASQUE race not used: {reason}"),
-        None => return run_masque_race(identity, listeners, lastconn_path).await,
-    }
-
-    let mut quick_peer: Option<SocketAddr> = None;
-
-    if forced.is_none() {
-        if let Some(cached) = lastconn::load(&lastconn_path) {
-            crate::sni::adopt(&cached.sni);
-            crate::opener::adopt_named(&cached.opener);
-        }
-        if let Some(assigned) = team_endpoint().filter(crate::handoff::takes) {
-            log::info!("[*] verifying the endpoint the organization assigned: {assigned}");
-            if quick_verify_masque_peer(&identity, assigned, tls::session_ech(), noize_config(), None)
-                .await
-            {
-                log::info!("[+] the assigned endpoint {assigned} works; skipping the scan");
-                quick_peer = Some(assigned);
-            } else {
-                log::warn!(
-                    "[-] the assigned endpoint {assigned} did not answer; falling back to scanning"
-                );
-            }
-        }
-    }
-
-    if forced.is_none() && quick_peer.is_none() {
-        if let Some(cached) = lastconn::load(&lastconn_path) {
-            let mut ring = lastconn::usable_peers(&cached, masque_carrier(), requested_ip.label());
-            ring.retain(crate::handoff::takes);
-            if !ring.is_empty() && want_quick_reconnect(&cached).await {
-                for peer in ring {
-                    log::info!(
-                        "[*] verifying cached gateway {peer} ({}; this run asks for {}) before reuse",
-                        lastconn::family_label(&peer),
-                        requested_ip.label()
-                    );
-                    if quick_verify_masque_peer(&identity, peer, tls::session_ech(), noize_config(), None)
-                        .await
-                    {
-                        log::info!("[+] cached gateway {peer} still works; skipping scan");
-                        quick_peer = Some(peer);
-                        break;
-                    }
-                    log::warn!("[-] cached gateway {peer} no longer answers; trying the next one");
-                }
-                if quick_peer.is_none() {
-                    log::warn!("[-] no remembered gateway answers; scanning fresh");
-                }
-            }
-        }
-    }
-
-    let (mode_str, ip) = if forced.is_some() || quick_peer.is_some() {
-        scan_settings_from_env()
-    } else {
-        let mode_str = select_scan_mode_str("").await;
-        let ip = select_ip_version().await;
-        (mode_str, ip)
-    };
-
-    let mut last_good_peer: Option<SocketAddr> = None;
-    let mut strikes = GatewayStrikes::default();
-
-    loop {
-        if forced.is_none() {
-            if let Some(peer) = strikes.give_up(Instant::now(), MASQUE_GATEWAY_REST) {
-                log::warn!(
-                    "[-] gateway {peer} failed {MASQUE_GATEWAY_STRIKES} times in a row; leaving it out of the scans for {:?}",
-                    MASQUE_GATEWAY_REST
-                );
-                last_good_peer = None;
-                crate::sni::forget();
-                crate::opener::forget();
-            }
-        }
-
-        let peer = if let Some(p) = quick_peer.take() {
-            p
-        } else {
-            let retried = match last_good_peer {
-                Some(p) => {
-                    log::info!("[*] retrying last known-good gateway {p} before rescanning");
-                    if quick_verify_masque_peer(&identity, p, tls::session_ech(), noize_config(), None)
-                        .await
-                    {
-                        Some(p)
-                    } else {
-                        log::warn!(
-                            "[-] last known-good gateway {p} no longer responds; rescanning"
-                        );
-                        None
-                    }
-                }
-                None => None,
-            };
-
-            match retried {
-                Some(p) => p,
-                None => match &forced {
-                    Some(p) => match p.parse::<SocketAddr>() {
-                        Ok(peer) => {
-                            log::info!("[+] using forced peer {peer} (probe skipped)");
-                            peer
-                        }
-                        Err(_) => {
-                            return Err(AetherError::from(TunnelError::BadPeer(p.to_string())))
-                        }
-                    },
-                    None => match hunt_masque_peer(
-                        &identity,
-                        &mode_str,
-                        ip,
-                        &strikes.left_out(Instant::now()),
-                    )
-                    .await
-                    {
-                        Ok(peer) => peer,
-                        Err(e) => {
-                            // HTTP/3's scan probes over UDP. On a carrier that
-                            // drops or throttles QUIC every one of them times
-                            // out and this returns NoCleanEndpoint, which used
-                            // to mean "sleep and scan the same dead path
-                            // again" — the app stays on Verifying forever
-                            // while HTTP/2 would have answered on the first
-                            // try. The peer set is the same for both carriers,
-                            // so one retry of the same candidates over TCP is
-                            // cheap, and it is the whole reason the H3
-                            // option's help text promises the fallback. Only
-                            // when the user has NOT already asked for h2:
-                            // their run sets AETHER_MASQUE_HTTP2, and
-                            // re-probing as h2 then is a no-op that would
-                            // loop.
-                            // ...and never when a handshake-via is set: that path
-                            // needs the HTTP/3 face on purpose (it hands the
-                            // connection over after the assisted handshake) and
-                            // refuses h2 at startup, so switching carriers here
-                            // would only move the failure one step later.
-                            if !masque_h2::enabled() && crate::handoff::via().is_none() {
-                                log::warn!(
-                                    "[-] no usable MASQUE gateway over HTTP/3: {e}; \
-                                     retrying the same candidates over HTTP/2"
-                                );
-                                strikes.forgive();
-                                crate::settings::set("AETHER_MASQUE_HTTP2", "1");
-                                // The candidates are re-tried unfiltered: a strike
-                                // recorded against an edge under h3 says nothing
-                                // about its h2 face, and the h3 failure above
-                                // already stopped the caller from scanning again.
-                                match hunt_masque_peer(&identity, &mode_str, ip, &HashSet::new())
-                                    .await
-                                {
-                                    Ok(peer) => {
-                                        log::info!(
-                                            "[+] HTTP/2 carried the tunnel where HTTP/3 could not; \
-                                             staying on h2 for this session"
-                                        );
-                                        peer
-                                    }
-                                    Err(e2) => {
-                                        log::warn!(
-                                            "[-] no usable MASQUE gateway found on either carrier \
-                                             (h3: {e}; h2: {e2}); rescanning shortly"
-                                        );
-                                        crate::settings::remove("AETHER_MASQUE_HTTP2");
-                                        strikes.forgive();
-                                        tokio::time::sleep(masque_reconnect_delay()).await;
-                                        continue;
-                                    }
-                                }
-                            } else {
-                                log::warn!(
-                                    "[-] no usable MASQUE gateway found: {e}; rescanning shortly"
-                                );
-                                strikes.forgive();
-                                tokio::time::sleep(masque_reconnect_delay()).await;
-                                continue;
-                            }
-                        }
-                    },
-                },
-            }
-        };
-
-        // The live dial's own family, read off the address that is about to be
-        // dialled — not off the setting. A second line right before the tunnel
-        // says which family the traffic really leaves on, so the log answers
-        // "was this v6?" from the connection itself rather than from the menu.
-        log::info!(
-            "[+] using cloudflare edge {peer} — live family {} (run asked for {})",
-            lastconn::family_label(&peer),
-            requested_ip.label()
-        );
-        if requested_ip.want_v6() && !peer.is_ipv6() {
-            log::warn!(
-                "[-] the run asked for {} but the peer being dialled is {}; a network without that family fell back",
-                requested_ip.label(),
-                lastconn::family_label(&peer)
-            );
-        }
-
-        if forced.is_none() {
-            let profile = noize_profile();
-            lastconn::save_masque(
-                &lastconn_path,
-                &peer.to_string(),
-                &profile,
-                masque_carrier(),
-                &crate::sni::current()?,
-                &crate::opener::current()?.to_string(),
-            );
-        }
-
-        last_good_peer = Some(peer);
-        strikes.using(peer);
-
-        let started = Instant::now();
-        let ended = match &gool_inner {
-            Some(path) => {
-                run_gool_tunnel(&identity, peer, tls::session_ech(), &listeners, path).await
-            }
-            None => {
-                run_masque_tunnel(
-                    &identity,
-                    peer,
-                    tls::session_ech(),
-                    noize_config(),
-                    &listeners,
-                )
-                .await
-            }
-        };
-        let stalled = crate::sni::take_stalled();
-        if stalled {
-            // The name never answered a keepalive; the gateway it ran on is
-            // healthy, so it keeps its record and the next attempt takes the
-            // next name on the same gateway.
-            strikes.excuse();
-        } else {
-            strikes.ended(started.elapsed());
-        }
-        if ended.is_err() && !matches!(ended, Err(AetherError::ExitLocation(_))) {
-            crate::sni::defer_failed();
-        }
-        if stalled {
-            // Said out loud, with the name that comes next: the tunnel is not
-            // being given up on, the name is. The list is the one this run's
-            // proof accepted on this gateway, so the next name is a proved one —
-            // and while the list still holds a name the connection keeps going.
-            match crate::sni::current() {
-                Ok(next) => log::warn!(
-                    "[-] the name that was running went silent on {peer}; the next accepted name {next} goes up on the same gateway"
-                ),
-                Err(_) => log::warn!(
-                    "[-] every accepted name has now failed on {peer}; nothing is left to try on this gateway"
-                ),
-            }
-        }
-        if forced.is_some() {
-            reconsider_opener(&ended, started.elapsed());
-        }
-        if matches!(ended, Err(AetherError::ExitLocation(_))) {
-            crate::handoff::exit_refused().await;
-        }
-        match ended {
-            Ok(()) => log::warn!("[-] MASQUE tunnel closed; reconnecting"),
-            Err(e) => log::warn!("[-] MASQUE tunnel ended: {e}; reconnecting"),
-        }
-
-        tokio::time::sleep(masque_reconnect_delay()).await;
-    }
+    let shape = masque_shape(gool_inner)?;
+    log::info!("[+] MASQUE shape: {}", shape.summary());
+    run_masque_race(identity, listeners, lastconn_path, shape).await
 }
 
 pub(crate) fn reconsider_opener(ended: &Result<()>, lasted: std::time::Duration) {
@@ -585,6 +430,9 @@ pub(crate) struct MasqueHop {
     pub(crate) exit: TunnelExit,
     _ctrl: tokio::sync::mpsc::Sender<quic::Control>,
     _guard: TaskGuard,
+    /// The loopback forwarder a race candidate of the inner hop ran through:
+    /// dropped (and with it the forwarder aborted) exactly when the hop is.
+    forward: Option<TaskGuard>,
 }
 
 #[derive(Clone)]
@@ -802,40 +650,10 @@ async fn establish_name(
         exit: tunnel_task,
         _ctrl: ctrl_tx,
         _guard: guard,
+        forward: None,
     })
 }
 
-
-/// Why this connect must not race: every reason here is a combination the race
-/// does not model yet, so its behaviour stays exactly what it was before.
-fn race_exclusion(
-    forced: bool,
-    assigned: bool,
-    gool_inner: bool,
-    h2_peer: bool,
-    assisted: bool,
-    upstream: bool,
-) -> Option<&'static str> {
-    if forced {
-        return Some("a manual gateway is pinned");
-    }
-    if assigned {
-        return Some("the organization assigned an endpoint");
-    }
-    if gool_inner {
-        return Some("MASQUE is only the inner hop of a Gool/WarpInWarp run");
-    }
-    if h2_peer {
-        return Some("the HTTP/2 peer is pinned to one endpoint");
-    }
-    if assisted {
-        return Some("the handshake is assisted (foreign IP or a chained hop)");
-    }
-    if upstream {
-        return Some("an upstream proxy carries this run (a chained or custom exit)");
-    }
-    None
-}
 
 /// The stored MASQUE choices, read as the mapping module expects them. The app
 /// marks a stored choice with `_CHOSEN=1`; an untouched row keeps the app's own
@@ -853,15 +671,15 @@ fn race_choices(identity: &account::Identity) -> masque_settings::Choices {
 }
 
 /// The winner of one race: a connection that passed its lane's ready rule.
-struct RaceWin {
-    hop: MasqueHop,
-    lane: masque_race::Lane,
-    endpoint: SocketAddr,
-    sni: String,
+pub(crate) struct RaceWin {
+    pub(crate) hop: MasqueHop,
+    pub(crate) lane: masque_race::Lane,
+    pub(crate) endpoint: SocketAddr,
+    pub(crate) sni: String,
 }
 
 #[derive(Debug)]
-enum RaceEnd {
+pub(crate) enum RaceEnd {
     PinMismatch,
     NetworkChanged,
     Exhausted,
@@ -903,6 +721,16 @@ fn lane_opener(lane: masque_race::Lane, opener: Opener) -> Opener {
     }
 }
 
+/// The opener of one candidate: the round's opener on the h3 lane of a direct
+/// race, and none on the h2 lane or inside an outer tunnel — an inner hop dials
+/// a loopback forwarder, where a warm-up packet has nothing to warm up.
+fn candidate_opener(route: &RaceRoute, lane: masque_race::Lane, opener: Opener) -> Opener {
+    match route {
+        RaceRoute::Direct => lane_opener(lane, opener),
+        RaceRoute::Inner { .. } => Opener::NONE,
+    }
+}
+
 /// One race: every candidate is one task in a JoinSet, so a dropped future (the
 /// user pressed stop) aborts all of them at once and no winner is ever
 /// announced afterwards.
@@ -914,13 +742,113 @@ type RaceTask = (
     Option<(Result<MasqueHop>, u64)>,
 );
 
+/// Where a race's candidates are dialled from: straight to the edge (every
+/// direct shape) or through an outer tunnel (the inner hop of MASQUE over
+/// MASQUE, where every candidate needs its own loopback forwarder).
+#[derive(Clone)]
+pub(crate) enum RaceRoute {
+    Direct,
+    Inner {
+        outer: netstack::StackHandle,
+        outer_mtu: usize,
+    },
+}
+
+/// One race's fixed dial: read once per round and shared by every candidate of
+/// it — one opener, one fingerprint, one hello, one route.
+#[derive(Clone)]
+struct CandidateDial {
+    opener: Opener,
+    fingerprint: tls::Fingerprint,
+    ech: Option<Vec<u8>>,
+    noize: noize::NoizeConfig,
+    route: RaceRoute,
+}
+
+/// One candidate's own numbers: where it dials, how it is reached, and the
+/// budget its edge leaves.
+struct Parts {
+    peer: SocketAddr,
+    forwarder: Option<TaskGuard>,
+    mtu: usize,
+    datagram: usize,
+    startup: std::time::Duration,
+    outer: bool,
+    ech: Option<Vec<u8>>,
+    label: &'static str,
+    minimum: usize,
+}
+
+/// One candidate: straight to its edge, or (for the inner hop of MASQUE over
+/// MASQUE) through its own loopback forwarder on the outer tunnel. The
+/// forwarder travels with the hop, so the loopback link lives exactly as long
+/// as the hop does.
+async fn dial_candidate(
+    identity: &account::Identity,
+    dial: &CandidateDial,
+    lane: masque_race::Lane,
+    endpoint: SocketAddr,
+    sni: String,
+) -> Result<MasqueHop> {
+    let h2 = lane == masque_race::Lane::H2;
+    let parts = match &dial.route {
+        RaceRoute::Direct => Parts {
+            peer: endpoint,
+            forwarder: None,
+            mtu: masque_tunnel_mtu(),
+            datagram: quic::MAX_DATAGRAM_SIZE,
+            startup: masque_startup_timeout(),
+            outer: true,
+            ech: dial.ech.clone(),
+            label: "masque",
+            minimum: if h2 { 0 } else { masque_race::H3_MIN_PATH_MTU },
+        },
+        RaceRoute::Inner { outer, outer_mtu } => {
+            let (datagram, mtu) = super::mim::mim_inner_budget(*outer_mtu, endpoint, h2);
+            let (peer, forwarder) = if h2 {
+                crate::relay::spawn_tcp_forwarder(outer, endpoint).await?
+            } else {
+                crate::relay::spawn_udp_forwarder(outer, endpoint).await?
+            };
+            Parts {
+                peer,
+                forwarder: Some(forwarder),
+                mtu,
+                datagram,
+                startup: super::mim::mim_inner_startup(),
+                outer: false,
+                ech: None,
+                label: "inner",
+                minimum: if h2 { 0 } else { datagram },
+            }
+        }
+    };
+    let hop = Hop {
+        peer: parts.peer,
+        ech: parts.ech,
+        noize: dial.noize.clone(),
+        h2,
+        mtu: parts.mtu,
+        datagram: parts.datagram,
+        outer: parts.outer,
+        startup: parts.startup,
+        label: parts.label,
+        min_path_mtu: parts.minimum,
+        candidate: true,
+        opener: Some(candidate_opener(&dial.route, lane, dial.opener)),
+        fingerprint: Some(dial.fingerprint.clone()),
+    };
+    let mut ready = establish_name(identity, hop, sni).await?;
+    ready.forward = parts.forwarder;
+    Ok(ready)
+}
+
 async fn race_once(
     identity: &account::Identity,
     plan: masque_race::Plan,
     names: &[String],
     generation: u64,
-    opener: Opener,
-    fingerprint: &tls::Fingerprint,
+    dial: &CandidateDial,
 ) -> std::result::Result<RaceWin, RaceEnd> {
     use futures::FutureExt;
     use std::panic::AssertUnwindSafe;
@@ -955,34 +883,16 @@ async fn race_once(
             let delay = admission.target.delay_ms;
             let budget = std::time::Duration::from_millis(lane.deadline_ms());
             let label = lane.label();
-            let hop = Hop {
-                peer: endpoint,
-                ech: tls::session_ech(),
-                noize: noize_config(),
-                h2: lane == masque_race::Lane::H2,
-                mtu: masque_tunnel_mtu(),
-                datagram: quic::MAX_DATAGRAM_SIZE,
-                outer: true,
-                startup: masque_startup_timeout(),
-                label,
-                min_path_mtu: if lane == masque_race::Lane::H3 {
-                    masque_race::H3_MIN_PATH_MTU
-                } else {
-                    0
-                },
-                candidate: true,
-                opener: Some(lane_opener(lane, opener)),
-                fingerprint: Some((*fingerprint).clone()),
-            };
             let identity = identity.clone();
             let name_for_task = name.clone();
+            let dial = dial.clone();
             tasks.spawn(async move {
                 let body = AssertUnwindSafe(async {
                     tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                     let before = tls::pin_rejections();
                     let result = match tokio::time::timeout(
                         budget,
-                        establish_name(&identity, hop, name_for_task),
+                        dial_candidate(&identity, &dial, lane, endpoint, name_for_task),
                     )
                     .await
                     {
@@ -1122,8 +1032,9 @@ async fn race_once(
 /// not one per candidate.
 async fn race_round(
     identity: &account::Identity,
-    opener: Opener,
-    fingerprint: &tls::Fingerprint,
+    shape: &MasqueShape,
+    avoid: &[IpAddr],
+    dial: &CandidateDial,
 ) -> std::result::Result<RaceWin, RaceEnd> {
     let choices = race_choices(identity);
     log::info!("[+] {}", choices.summary());
@@ -1136,38 +1047,58 @@ async fn race_round(
         );
     }
     let mut draw = || rand::random::<u64>();
-    let plan = masque_race::plan(choices.policy(), &mut draw).map_err(RaceEnd::Setup)?;
+    let plans = shape.plans(choices, avoid, &mut draw).map_err(RaceEnd::Setup)?;
     let names = crate::sni::candidates().map_err(|error| RaceEnd::Setup(error.to_string()))?;
-    log::info!(
-        "[*] MASQUE race plan: {} h3 candidate(s), {} h2 candidate(s); server names rotate across admitted candidates in list order: {}",
-        plan.h3.len(),
-        plan.h2.len(),
-        names.join(", ")
-    );
-    log::info!(
-        "[*] one TLS fingerprint and one opener for this whole connect: every candidate of this race uses the same fingerprint, the h3 candidates use the {opener} opener, the h2 candidates have none"
-    );
-    race_once(
-        identity,
-        plan,
-        &names,
-        masque_race::network_generation(),
-        opener,
-        fingerprint,
-    )
-    .await
+    let generation = masque_race::network_generation();
+    let total = plans.len();
+    let mut last = RaceEnd::Exhausted;
+    for (round, plan) in plans.into_iter().enumerate() {
+        log::info!(
+            "[*] MASQUE race plan {}/{}: {} h3 candidate(s), {} h2 candidate(s); server names rotate across admitted candidates in list order: {}",
+            round + 1,
+            total,
+            plan.h3.len(),
+            plan.h2.len(),
+            names.join(", ")
+        );
+        match race_once(identity, plan, &names, generation, dial).await {
+            Ok(win) => return Ok(win),
+            Err(end) => {
+                log::warn!(
+                    "[-] MASQUE race plan {}/{} ended with no winner ({end:?})",
+                    round + 1,
+                    total
+                );
+                last = end;
+            }
+        }
+    }
+    Err(last)
 }
 
 /// The race, plus the one authenticated refresh and one full rerun that a final
 /// pin failure asks for, bounded by the sixty second deadline.
-async fn race_with_one_refresh(identity: &account::Identity) -> std::result::Result<RaceWin, RaceEnd> {
+async fn race_with_one_refresh(
+    identity: &account::Identity,
+    shape: &MasqueShape,
+    avoid: &[IpAddr],
+    ech: Option<Vec<u8>>,
+    noize: noize::NoizeConfig,
+    route: RaceRoute,
+) -> std::result::Result<RaceWin, RaceEnd> {
     // Read once per connect, before any candidate exists: the app draws a
     // random fingerprint once per connect, and this snapshot is that one draw
     // for every candidate — in the first round and in the rerun alike.
     let fingerprint = tls::Fingerprint::configured();
-    let opener =
-        crate::opener::current().map_err(|error| RaceEnd::Setup(error.to_string()))?;
-    match race_round(identity, opener, &fingerprint).await {
+    let opener = crate::opener::current().map_err(|error| RaceEnd::Setup(error.to_string()))?;
+    let dial = CandidateDial {
+        opener,
+        fingerprint,
+        ech,
+        noize,
+        route,
+    };
+    match race_round(identity, shape, avoid, &dial).await {
         Err(RaceEnd::PinMismatch) => {
             log::warn!(
                 "[-] the MASQUE race ended on pin mismatches; refreshing the identity and rerunning the race once ({} s deadline)",
@@ -1189,7 +1120,7 @@ async fn race_with_one_refresh(identity: &account::Identity) -> std::result::Res
                 }
             };
             let deadline = std::time::Duration::from_millis(masque_race::PIN_REFRESH_MS);
-            match tokio::time::timeout(deadline, race_round(&refreshed, opener, &fingerprint)).await {
+            match tokio::time::timeout(deadline, race_round(&refreshed, shape, avoid, &dial)).await {
                 Ok(result) => result,
                 Err(_) => {
                     log::warn!(
@@ -1204,21 +1135,76 @@ async fn race_with_one_refresh(identity: &account::Identity) -> std::result::Res
     }
 }
 
-/// The plain direct MASQUE connect: every attempt races fresh, the winner
-/// carries the tunnel, and no winning address is remembered for the next
-/// connect. What the app already saves (the server name, the opener, the last
-/// gateway for its own log) is saved exactly as before.
+/// One race of the direct pool: the shape the caller built, the addresses it
+/// must not dial, and the one-refresh rule. The direct connect, the outer hop
+/// of a chain, the gool outer hop and the library's own tunnel all come here.
+pub(crate) async fn race_direct(
+    identity: &account::Identity,
+    shape: &MasqueShape,
+    avoid: &[IpAddr],
+) -> std::result::Result<RaceWin, RaceEnd> {
+    race_with_one_refresh(
+        identity,
+        shape,
+        avoid,
+        tls::session_ech(),
+        noize_config(),
+        RaceRoute::Direct,
+    )
+    .await
+}
+
+/// One race through an outer tunnel: the inner hop of MASQUE over MASQUE. The
+/// candidates are the inner pool, every one of them reached through its own
+/// loopback forwarder on the outer tunnel; the outer hop's own edge is avoided.
+pub(crate) async fn race_through(
+    identity: &account::Identity,
+    outer: &netstack::StackHandle,
+    outer_mtu: usize,
+    shape: &MasqueShape,
+    avoid: &[IpAddr],
+) -> std::result::Result<RaceWin, RaceEnd> {
+    race_with_one_refresh(
+        identity,
+        shape,
+        avoid,
+        None,
+        noize_config(),
+        RaceRoute::Inner {
+            outer: outer.clone(),
+            outer_mtu,
+        },
+    )
+    .await
+}
+
+/// The MASQUE connect of one shape: every attempt races fresh, the winner
+/// carries the tunnel (or the gool tunnel when MASQUE carries WireGuard), and
+/// no winning address is remembered for the next connect. What the app already
+/// saves (the server name, the opener, the last gateway for its own log) is
+/// saved exactly as before — and not for a pinned gateway, which the next
+/// connect pins itself.
 async fn run_masque_race(
     identity: account::Identity,
     listeners: Listeners,
     lastconn_path: String,
+    shape: MasqueShape,
 ) -> Result<()> {
     if let Some(cached) = lastconn::load(&lastconn_path) {
         crate::sni::adopt(&cached.sni);
         crate::opener::adopt_named(&cached.opener);
     }
     loop {
-        match race_with_one_refresh(&identity).await {
+        match race_with_one_refresh(
+            &identity,
+            &shape,
+            &[],
+            tls::session_ech(),
+            noize_config(),
+            RaceRoute::Direct,
+        )
+        .await
+        {
             Ok(win) => {
                 log::info!(
                     "[+] using cloudflare edge {} ({}) — live family {}",
@@ -1227,24 +1213,42 @@ async fn run_masque_race(
                     lastconn::family_label(&win.endpoint)
                 );
                 crate::sni::in_use(&win.sni);
-                let opener = crate::opener::current()
-                    .map(|opener| opener.to_string())
-                    .unwrap_or_default();
-                lastconn::save_masque(
-                    &lastconn_path,
-                    &win.endpoint.to_string(),
-                    &noize_profile(),
-                    if win.lane == masque_race::Lane::H2 {
-                        lastconn::CARRIER_MASQUE_H2
-                    } else {
-                        lastconn::CARRIER_MASQUE_H3
-                    },
-                    &win.sni,
-                    &opener,
-                );
-                let ended = run_established_tunnel(win.hop, &listeners).await;
+                if !shape.only {
+                    let opener = crate::opener::current()
+                        .map(|opener| opener.to_string())
+                        .unwrap_or_default();
+                    lastconn::save_masque(
+                        &lastconn_path,
+                        &win.endpoint.to_string(),
+                        &noize_profile(),
+                        if win.lane == masque_race::Lane::H2 {
+                            lastconn::CARRIER_MASQUE_H2
+                        } else {
+                            lastconn::CARRIER_MASQUE_H3
+                        },
+                        &win.sni,
+                        &opener,
+                    );
+                }
+                let peer = win.endpoint;
+                let started = Instant::now();
+                let ended = match &shape.gool_inner {
+                    Some(path) => {
+                        crate::modes::gool::run_gool_on_hop(
+                            &identity, peer, win.hop, &listeners, path,
+                        )
+                        .await
+                    }
+                    None => run_established_tunnel(win.hop, &listeners).await,
+                };
                 if ended.is_err() && !matches!(ended, Err(AetherError::ExitLocation(_))) {
                     crate::sni::defer_failed();
+                }
+                if shape.only {
+                    reconsider_opener(&ended, started.elapsed());
+                }
+                if matches!(ended, Err(AetherError::ExitLocation(_))) {
+                    crate::handoff::exit_refused().await;
                 }
                 match ended {
                     Ok(()) => log::warn!("[-] MASQUE tunnel closed; reconnecting"),
@@ -1262,7 +1266,10 @@ async fn run_masque_race(
     }
 }
 
-
+/// The library's own MASQUE tunnel: the endpoint the caller named is the whole
+/// race — both lanes on that one endpoint, the same gates and the same
+/// deadlines as every other MASQUE connect — and the hello it named (its ECH
+/// key and its noize profile) is the one every candidate offers.
 pub(crate) async fn run_masque_tunnel(
     identity: &account::Identity,
     peer: SocketAddr,
@@ -1270,30 +1277,29 @@ pub(crate) async fn run_masque_tunnel(
     noize: noize::NoizeConfig,
     listeners: &Listeners,
 ) -> Result<()> {
-    let h2 = masque_h2::enabled();
-    let dial = if h2 { masque_h2::h2_peer(peer) } else { peer };
-
-    let mut hop = establish_masque(
+    let shape = MasqueShape {
+        pinned: vec![peer],
+        only: true,
+        h2_peer: h2_dial_override(),
+        ..MasqueShape::default()
+    };
+    log::info!("[+] MASQUE shape: {}", shape.summary());
+    match race_with_one_refresh(
         identity,
-        Hop {
-            peer: dial,
-            ech,
-            noize,
-            h2,
-            mtu: masque_tunnel_mtu(),
-            datagram: quic::MAX_DATAGRAM_SIZE,
-            outer: true,
-            startup: masque_startup_timeout(),
-            label: "masque",
-            min_path_mtu: 0,
-            candidate: false,
-            opener: None,
-            fingerprint: None,
-        },
+        &shape,
+        &[],
+        ech,
+        noize,
+        RaceRoute::Direct,
     )
-    .await?;
-
-    run_established_tunnel(hop, listeners).await
+    .await
+    {
+        Ok(win) => run_established_tunnel(win.hop, listeners).await,
+        Err(end) => {
+            log::warn!("[-] the MASQUE tunnel race ended without a winner ({end:?})");
+            Err(AetherError::from(TunnelError::NoCleanEndpoint))
+        }
+    }
 }
 
 /// The shared tail of every MASQUE tunnel, raced or scanned: settle the exit
@@ -1346,29 +1352,103 @@ mod tests {
         );
     }
 
-    /// Only the plain direct connect races: a pinned gateway, an assigned
-    /// endpoint, an inner hop, a pinned h2 peer, an assisted handshake or an
-    /// upstream proxy each keep the path they had, with a reason in the log.
+    /// Every MASQUE shape races, and each one narrows the same race instead of
+    /// leaving it: the plain connect, a manual gateway, the organization's
+    /// endpoint, the pinned h2 dial, the assisted handshake, an HTTP upstream,
+    /// the inner hop of MASQUE over MASQUE and WireGuard over MASQUE.
     #[test]
-    fn only_the_plain_direct_connect_races() {
-        assert_eq!(
-            race_exclusion(false, false, false, false, false, false),
-            None,
-            "a plain direct connect races"
-        );
-        let pinned = race_exclusion(true, false, false, false, false, false);
-        let assigned = race_exclusion(false, true, false, false, false, false);
-        let inner = race_exclusion(false, false, true, false, false, false);
-        let h2_peer = race_exclusion(false, false, false, true, false, false);
-        let assisted = race_exclusion(false, false, false, false, true, false);
-        let upstream = race_exclusion(false, false, false, false, false, true);
-        for reason in [pinned, assigned, inner, h2_peer, assisted, upstream] {
-            let reason = reason.expect("a reason to keep the old path");
-            assert!(!reason.is_empty());
+    fn the_race_reaches_every_masque_shape() {
+        fn peer(text: &str) -> SocketAddr {
+            text.parse().expect("an address")
         }
-        assert_ne!(pinned, assigned);
-        assert_ne!(assisted, upstream);
-        assert_ne!(inner, h2_peer);
+        let choices =
+            masque_settings::Choices::resolve(false, "", false, "", "", consts::QUIC_PORT);
+        let mut draw = || rand::random::<u64>();
+
+        // The plain direct connect: the whole pool, both lanes, both families.
+        let plain = MasqueShape::default();
+        let plans = plain.plans(choices, &[], &mut draw).expect("a plan");
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].h3.len(), 8, "the whole h3 pool at zero");
+        assert_eq!(plans[0].h2.len(), 1022, "the whole free h2 pool queued");
+        assert!(plain.summary().contains("plain direct"));
+
+        // A manual gateway: that one endpoint on both lanes, no pool behind it.
+        let pinned = MasqueShape {
+            pinned: vec![peer("203.0.113.7:443")],
+            only: true,
+            ..MasqueShape::default()
+        };
+        let plans = pinned.plans(choices, &[], &mut draw).expect("a plan");
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].h3.len(), 1);
+        assert_eq!(plans[0].h2.len(), 1);
+        assert_eq!(plans[0].h3[0].endpoint, peer("203.0.113.7:443"));
+        assert!(pinned.summary().contains("whole race"));
+
+        // The organization's endpoint: its own race first, the pool behind it.
+        let assigned = MasqueShape {
+            assigned: Some(peer("203.0.113.9:443")),
+            ..MasqueShape::default()
+        };
+        let plans = assigned.plans(choices, &[], &mut draw).expect("plans");
+        assert_eq!(plans.len(), 2, "the assigned endpoint, then the pool");
+        assert_eq!(plans[0].h3.len(), 1);
+        assert_eq!(plans[0].h3[0].endpoint, peer("203.0.113.9:443"));
+        assert_eq!(plans[1].h3.len(), 8, "the pool is the same race");
+
+        // The h2 dial override: the h2 lane alone dials it.
+        let h2 = MasqueShape {
+            h2_peer: Some(peer("203.0.113.20:443")),
+            ..MasqueShape::default()
+        };
+        let plans = h2.plans(choices, &[], &mut draw).expect("a plan");
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].h2.len(), 1);
+        assert_eq!(plans[0].h2[0].endpoint, peer("203.0.113.20:443"));
+        assert_eq!(plans[0].h3.len(), 8, "the h3 lane still races the pool");
+
+        // The assisted handshake: the h3 pin, IPv4 alone — the one pin kept.
+        let assisted = MasqueShape {
+            assisted: true,
+            ..MasqueShape::default()
+        };
+        let plans = assisted.plans(choices, &[], &mut draw).expect("a plan");
+        assert_eq!(plans.len(), 1);
+        assert_eq!(
+            plans[0].h3.len(),
+            4,
+            "two prefixes, two endings, IPv4 alone"
+        );
+        assert!(plans[0].h2.is_empty(), "not one h2 candidate is built");
+
+        // An HTTP upstream carries TCP alone: the h2 lane alone.
+        let http = MasqueShape {
+            http_upstream: true,
+            ..MasqueShape::default()
+        };
+        let plans = http.plans(choices, &[], &mut draw).expect("a plan");
+        assert_eq!(plans.len(), 1);
+        assert!(plans[0].h3.is_empty());
+        assert_eq!(plans[0].h2.len(), 1022);
+
+        // The inner hop of MASQUE over MASQUE avoids the outer hop's own edge.
+        let avoid = [peer("162.159.199.2:443").ip()];
+        let inner = MasqueShape::default();
+        let plans = inner.plans(choices, &avoid, &mut draw).expect("a plan");
+        assert_eq!(plans[0].h3.len(), 7);
+        assert_eq!(plans[0].h2.len(), 1021);
+
+        // WireGuard over MASQUE: the outer hop is the plain race, the winner
+        // carries the WireGuard tunnel.
+        let gool = MasqueShape {
+            gool_inner: Some("path.wg".to_string()),
+            ..MasqueShape::default()
+        };
+        let plans = gool.plans(choices, &[], &mut draw).expect("a plan");
+        assert_eq!(plans[0].h3.len(), 8);
+        assert!(gool.summary().contains("WireGuard"));
+        assert!(!gool.only, "WireGuard over MASQUE is not a pinned hop");
     }
 
     /// The stored rows reach the mapping with their `_CHOSEN` flags: a stored
