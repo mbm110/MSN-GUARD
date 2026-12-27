@@ -155,7 +155,7 @@ def contract(f):
         "the ticker runs only while a session is up AND the bar is on screen"
     assert "SystemClock.uptimeMillis()" in trail
     assert "private fun drawGap(canvas: Canvas, from: Float, to: Float, phase: Float)" in trail
-    assert trail.count("drawGap(canvas,") == 3, "one call per side plus the definition"
+    assert trail.count("drawGap(canvas,") == 2, "one call per side"
     assert "fun setGaps(" in trail and "fun setLit(value: Boolean)" in trail
     assert "isClickable = false" in trail, "the flow never takes a touch"
 

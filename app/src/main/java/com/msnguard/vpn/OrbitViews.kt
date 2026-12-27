@@ -204,12 +204,13 @@ class TransportRail(
     private val palette: AppAppearance.Palette,
     private val labels: List<String>,
     private val perRow: Int = 3,
+    private val initialSelection: Int = 0,
     private val onPick: (Int) -> Unit,
 ) : FrameLayout(context) {
 
     private val thumb: View
     private val cells = mutableListOf<TextView>()
-    private var selectedIndex = 0
+    private var selectedIndex = initialSelection
     private var thumbAnimator: ValueAnimator? = null
 
     /**
@@ -323,6 +324,9 @@ class TransportRail(
         // Persian, which shifted the thumb a second time on top of the column
         // maths and put it under a neighbouring label.
         addView(thumb, LayoutParams(0, 0).apply { gravity = Gravity.TOP or Gravity.LEFT })
+        // 3.5.58: a page that starts with nothing selected shows no thumb at all,
+        // so page two cannot claim a pick the user has not made.
+        thumb.visibility = if (selectedIndex in labels.indices) View.VISIBLE else View.GONE
 
         val grid = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val starts = if (labels.size == 7) listOf(0, 3) else labels.indices.step(columns).toList()
@@ -354,6 +358,7 @@ class TransportRail(
                         }
                     }
                 }.apply {
+                    val interactive = labels[index].isNotEmpty()
                     this.text = labels[index]
                     textSize = 12.5f
                     setTextColor(palette.faint)
@@ -368,13 +373,18 @@ class TransportRail(
                         maxLines = 2
                         ellipsize = null
                     }
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener {
-                        if (!isEnabled) return@setOnClickListener
-                        performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                        select(index, animate = true)
-                        onPick(index)
+                    // 3.5.58: an empty cell is an empty cell — it takes no tap, no
+                    // focus and no announcement; only a named cell is a method.
+                    isClickable = interactive
+                    isFocusable = interactive
+                    if (!interactive) importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    if (interactive) {
+                        setOnClickListener {
+                            if (!isEnabled) return@setOnClickListener
+                            performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                            select(index, animate = true)
+                            onPick(index)
+                        }
                     }
                 }
                 cells.add(cell)
@@ -410,7 +420,8 @@ class TransportRail(
         val innerWidth = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
         val innerHeight = MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom
         if (innerWidth > 0 && innerHeight > 0) {
-            val cw = (innerWidth.toFloat() / columnsFor(rowFor(selectedIndex))).roundToInt()
+            val probe = if (selectedIndex in labels.indices) selectedIndex else 0
+            val cw = (innerWidth.toFloat() / columnsFor(rowFor(probe))).roundToInt()
             val ch = (innerHeight.toFloat() / rowCount).roundToInt()
             val params = thumb.layoutParams
             if (params.width != cw || params.height != ch) {
@@ -424,6 +435,8 @@ class TransportRail(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (cellWidth <= 0f || cellHeight <= 0f) return
+        // 3.5.58: nothing selected, nothing to place — page two's resting state.
+        if (selectedIndex !in labels.indices) return
         thumb.translationX = physicalColumnFor(selectedIndex) * widthFor(selectedIndex)
         thumb.translationY = rowFor(selectedIndex) * cellHeight
     }
@@ -461,6 +474,9 @@ class TransportRail(
     fun select(index: Int, animate: Boolean) {
         if (index !in labels.indices) return
         selectedIndex = index
+        // 3.5.58: a page that opened with no selection brings the thumb back here,
+        // before it slides to the cell — the same highlight page one draws.
+        thumb.visibility = View.VISIBLE
         cells.forEachIndexed { i, cell ->
             cell.setTextColor(if (i == index) palette.ink else palette.faint)
         }

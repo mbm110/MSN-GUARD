@@ -137,12 +137,14 @@ class MainActivity : Activity() {
      */
     private lateinit var railProtocols: List<Protocol>
     /**
-     * 3.5.57: the home methods pager. Page one is the eight-cell rail, page two
-     * is the reserved slot for the next change's dedicated method button.
+     * 3.5.57: the home methods pager. Page one is the eight-cell rail; page two
+     * (3.5.58) is the same eight-cell frame with the dedicated method in its
+     * first cell and the rest empty.
      */
     private lateinit var methodPager: MethodPager
     private lateinit var methodPageBar: MethodPageBar
-    private lateinit var methodPageTwo: FrameLayout
+    /** 3.5.58: page two's cell grid — page one's frame, one named cell. */
+    private lateinit var protonRail: TransportRail
     private lateinit var statusLed: View
     private lateinit var mainRoot: FrameLayout
     private lateinit var pageHost: FrameLayout
@@ -870,16 +872,14 @@ class MainActivity : Activity() {
             (if (localizedTypography) dp(34) else dp(38))
         transportRail.select(railProtocols.indexOf(selectedProtocol), animate = false)
         renderChainCard()
-        // 3.5.57: the eight-method grid is page one of a two-page pager. Page two
-        // is an empty reserved slot for the dedicated method button wired in the
-        // next change; nothing here starts, offers or changes a connection.
-        methodPageTwo = FrameLayout(this).apply {
-            setBackgroundColor(Color.TRANSPARENT)
-            isClickable = false
-            isFocusable = false
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        methodPager = MethodPager(this, listOf(transportRail, methodPageTwo))
+        // 3.5.58: page two is the same eight-cell frame as page one — the same
+        // TransportRail class, the same rows, the same cell sizes and gaps — with
+        // the dedicated method in the first cell and the other seven empty.
+        // Nothing here starts, offers or changes a connection: the pick handler
+        // is empty, so a tap only lights the cell through the rail's own select()
+        // and the next change is what wires the chain.
+        protonRail = TransportRail(this, palette, protonPageLabels(), perRow = 4, initialSelection = -1) { }
+        methodPager = MethodPager(this, listOf(transportRail, protonRail))
         methodPageBar = MethodPageBar(
             this, palette,
             onPrevious = { methodPager.showPage(0, animate = true) },
@@ -8906,6 +8906,11 @@ class MainActivity : Activity() {
             999,
             accent = if (glow) Sculpt.lighten(fill, 0.4f) else null,
         )
+        // 3.5.58: the pager's flow sparkles ride the same one status hook — lit
+        // while a session is CONNECTED and dark in every other state. DEGRADED
+        // stays dark on purpose: the tunnel is up but no bytes are crossing, and a
+        // data-flow animation would claim traffic that is not there.
+        methodPageBar.setFlowLit(visualState == OrbitDialView.State.CONNECTED)
         // The DNS page's bottom bar shares this state; one repaint hook keeps
         // both faces honest with no second status pipeline.
         renderMasterDnsBar()
@@ -9110,7 +9115,8 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(12) })
 
-        // 3.5.57: the grid and the reserved second page share the rail's height.
+        // 3.5.58: both pages are the same eight-cell frame, so they share the
+        // rail's height (the console does not grow and the dial keeps its size).
         addView(methodPager, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             transportRailHeight,
@@ -18474,9 +18480,12 @@ class MainActivity : Activity() {
         // state can be out of step with [modeControlsEnabled] after a page rebuild,
         // and a return that left it wrong would lock or unlock it for good.
         if (modeControlsEnabled == enabled && transportRail.isEnabled == enabled &&
-            methodPager.isEnabled == enabled) return
+            methodPager.isEnabled == enabled && protonRail.isEnabled == enabled) return
         transportRail.isEnabled = enabled
         methodPager.isEnabled = enabled
+        // 3.5.58: page two's cells obey the same lock as page one's — a locked
+        // console must not let a pick land on the second page either.
+        protonRail.isEnabled = enabled
         methodPageBar.isEnabled = enabled
         // Arming or disarming mid-session would leave the running tunnel and the
         // card disagreeing, and the change only takes effect on the next connect

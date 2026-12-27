@@ -7,6 +7,11 @@ arrow buttons move between pages; page dots under the grid show the second page
 exists; the old footer strip and its caption are gone so the console does not
 grow and the green connect dial keeps its size.
 
+3.5.58 filled that slot: page two is now the same eight-cell TransportRail frame
+as page one (one named cell, seven empty, an empty pick handler), the arrows are
+light turquoise instead of the palette green, and the pager's page offset is
+MethodPageGeometry.left. The pins below moved with it; the rest of 3.5.57 stands.
+
 Source contracts only: no SDK, no device. Every assertion names the real call
 site, and the mutation test proves that deleting a real invocation turns the
 contract red.
