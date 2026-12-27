@@ -27,9 +27,12 @@ FILES = {
     "lib": SRC / "lib.rs",
     "api": SRC / "api.rs",
     "prompt": SRC / "prompt.rs",
+    "cli": SRC / "cli.rs",
     "core_config": APP / "CoreConfig.kt",
     "warp": APP / "WarpParams.kt",
     "main": APP / "MainActivity.kt",
+    "strings": APP / "Strings.kt",
+    "russian": APP / "RussianStrings.kt",
 }
 
 
@@ -245,6 +248,65 @@ def check_entry_points(f):
          "a carrier picked at the prompt is a choice the race honours")
 
 
+def check_lane_choice(f):
+    settings = f["settings"]
+    need(settings, "    H3Only,", "the transport row has its own h3-only state")
+    need(settings, 'if h2_env.trim() == "1" {',
+         "a stored choice is h2 when the carrier says h2 and h3 otherwise")
+    need(settings, "LaneChoice::H3Only => policy.h3_only(),",
+         "an explicit HTTP/3 choice narrows the race to the h3 lane alone")
+    need(settings, "h3 lane only (cap 8, no h2 candidate is built): HTTP/3 was chosen",
+         "the log says out loud that HTTP/3 was chosen and no h2 candidate is built")
+    need(f["main"], 'H3("HTTP/3", "h3", "QUIC only; pick HTTP/2 where UDP is blocked")',
+         "the h3 label describes the lane the option really builds")
+    refuse(f["main"], "QUIC first; falls back to HTTP/2",
+           "the old h3 label promised an h2 fallback the option does not build")
+    need(f["strings"], '"QUIC only; pick HTTP/2 where UDP is blocked" to Triple(',
+         "the h3 label's translations follow the same text")
+    need(f["russian"], '"QUIC only; pick HTTP/2 where UDP is blocked" to "',
+         "the russian h3 label follows the same text")
+
+
+def check_winner_alive(f):
+    masque = f["masque"]
+    need(masque, "fn winner_is_accepted(alive: bool, network_changed: bool, terminal: bool) -> bool {",
+         "the reference's acceptance rule for a finished race is its own function")
+    need(masque, "let alive = !win.hop.exit.is_finished();",
+         "the winner's tunnel task is checked before the winner is accepted")
+    need(masque, "let changed = masque_race::network_generation() != generation;",
+         "the network generation is checked again after the race is decided")
+    need(masque, "if winner_is_accepted(alive, changed, race.terminal.is_some()) {",
+         "the winner is accepted only while it is alive and the network is the same")
+    need(masque, "shutdown_late(win.hop).await;",
+         "a dead winner or a changed network shuts the ready winner down")
+    need(masque, "race.terminate(masque_race::End::NetworkChanged);",
+         "a winner lost to a network change ends the race on that error")
+
+
+def check_carrier_chain_choice(f):
+    lib = f["lib"]
+    marked = (
+        'crate::settings::set("AETHER_MASQUE_HTTP2", "1");\n'
+        '            crate::settings::set("AETHER_MASQUE_HTTP2_CHOSEN", "1");'
+    )
+    if count(lib, marked) != 2:
+        raise AssertionError(
+            "both reverse carriers (tor and psiphon) mark their http/2 carrier as a choice"
+        )
+
+
+def check_cli_choice(f):
+    cli = f["cli"]
+    if count(cli, 'set("AETHER_IP_CHOSEN", "1")') != 4:
+        raise AssertionError("every family flag (-4, -6, --dual, --ip) marks the choice")
+    if count(cli, 'set("AETHER_MASQUE_HTTP2_CHOSEN", "1")') != 2:
+        raise AssertionError("both transport flags (--h2 and --h3) mark the choice")
+    need(cli, 'set("AETHER_MASQUE_HTTP2_CHOSEN", "1")',
+         "a transport flag on the command line is a choice the race honours")
+    need(cli, 'set("AETHER_IP_CHOSEN", "1")',
+         "a family flag on the command line is a choice the race honours")
+
+
 CHECKS = {
     "entry_points": check_entry_points,
     "scope": check_scope,
@@ -260,6 +322,10 @@ CHECKS = {
     "one_fingerprint": check_one_fingerprint,
     "no_scanner_pool": check_no_scanner_pool,
     "refresh": check_refresh,
+    "lane_choice": check_lane_choice,
+    "winner_alive": check_winner_alive,
+    "carrier_chain_choice": check_carrier_chain_choice,
+    "cli_choice": check_cli_choice,
 }
 
 # One mutation per rule: the check named first must fail on the mutated source.
@@ -326,6 +392,27 @@ MUTANTS = [
     ("refresh", "masque",
      "Err(RaceEnd::PinMismatch) => {",
      "Err(RaceEnd::Setup(_)) => {"),
+    ("lane_choice", "settings",
+     "LaneChoice::H3Only => policy.h3_only(),",
+     "LaneChoice::H3Only => policy,"),
+    ("lane_choice", "main",
+     '"QUIC only; pick HTTP/2 where UDP is blocked"',
+     '"QUIC first; falls back to HTTP/2 if UDP is blocked"'),
+    ("winner_alive", "masque",
+     "let alive = !win.hop.exit.is_finished();",
+     "let alive = true;"),
+    ("winner_alive", "masque",
+     "if winner_is_accepted(alive, changed, race.terminal.is_some()) {",
+     "if true {"),
+    ("carrier_chain_choice", "lib",
+     'crate::settings::set("AETHER_MASQUE_HTTP2_CHOSEN", "1");',
+     ""),
+    ("cli_choice", "cli",
+     'set("AETHER_IP_CHOSEN", "1")',
+     ""),
+    ("cli_choice", "cli",
+     'set("AETHER_MASQUE_HTTP2_CHOSEN", "1")',
+     ""),
 ]
 
 
