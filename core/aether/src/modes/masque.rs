@@ -706,7 +706,7 @@ fn race_failure(error: &AetherError, pin_before: u64) -> masque_race::Failure {
 
 /// A loser that came back ready in the drain: shut it down for real instead of
 /// leaving its socket and permit open behind a dropped handle.
-async fn shutdown_late(mut hop: MasqueHop) {
+async fn shutdown_late(hop: MasqueHop) {
     hop.exit.abort();
     let _ = hop.exit.await;
 }
@@ -1297,7 +1297,7 @@ pub(crate) async fn run_masque_tunnel(
         Ok(win) => run_established_tunnel(win.hop, listeners).await,
         Err(end) => {
             log::warn!("[-] the MASQUE tunnel race ended without a winner ({end:?})");
-            Err(AetherError::from(TunnelError::NoCleanEndpoint))
+            Err(AetherError::NoCleanEndpoint)
         }
     }
 }

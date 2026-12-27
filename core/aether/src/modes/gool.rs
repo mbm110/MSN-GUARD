@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use super::{
-    count_tunnel_end, env_value, exit_policy_guard, masque_tunnel_mtu, noize_config, spread_hops,
+    count_tunnel_end, env_value, exit_policy_guard, spread_hops,
     verified_scan_selected, Listeners, TunnelError, TunnelExit, INNER_MTU, TUNNEL_MTU,
 };
 use crate::error::{AetherError, Result};
@@ -14,7 +14,7 @@ use crate::prompt::{select_ip_version, select_scan_mode_str, WIW_MANUAL_TIP};
 use crate::provision::provision_gool;
 use crate::relay::{join_outcome, spawn_udp_forwarder, TaskGuard};
 use crate::{
-    account, config, exitloc, handoff, masque_h2, nat64, netstack, prober, quic, socks, upstream,
+    account, config, exitloc, handoff, nat64, netstack, prober, socks, upstream,
     wireguard,
 };
 
@@ -596,7 +596,7 @@ async fn establish_inner(
 /// the race's winner carries the WireGuard identity dialled inside it, and the
 /// slow NAT64 stages run exactly as they did on a scanned outer hop.
 pub(crate) async fn run_gool_on_hop(
-    identity: &account::Identity,
+    _identity: &account::Identity,
     peer: SocketAddr,
     outer: MasqueHop,
     listeners: &Listeners,
