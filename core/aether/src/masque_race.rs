@@ -1520,10 +1520,12 @@ mod tests {
         let admissions = race.admit(0);
         assert_eq!(admissions.len(), 4);
         assert!(admissions.iter().all(|a| a.lane == Lane::H3));
-        assert_eq!(
-            race.wake(0),
-            Some(H3_RETRY_MS),
-            "no h2 gate: the h3 lane only re-enters"
+        // The h2 gate is still a timer of the race, and it admits nothing: the
+        // h2 queue is empty and the h3 lane has no candidate left to re-enter.
+        assert_eq!(race.wake(0), Some(LANE_GATE_MS));
+        assert!(
+            race.admit(LANE_GATE_MS).is_empty(),
+            "the gate admits nothing when not one h2 candidate exists"
         );
     }
 
