@@ -110,6 +110,8 @@ class MethodPager(
     private var dragging = false
     private var settle: ValueAnimator? = null
     private var velocity: VelocityTracker? = null
+    /** Width the pages were last laid out at (3.5.58: the resize re-seat gate). */
+    private var laidOutWidth = 0
 
     init {
         setWillNotDraw(true)
@@ -127,6 +129,18 @@ class MethodPager(
         pages.forEachIndexed { index, child ->
             val pageLeft = MethodPageGeometry.left(index, w)
             child.layout(pageLeft, 0, pageLeft + w, h)
+        }
+        // 3.5.58: the activity handles rotation and window resizes itself
+        // (configChanges), so the pager can be laid out at a new width while
+        // scrollX still holds the old page offset — the viewport would then show
+        // a strip of the neighbouring page's frame on one side. Re-seat the rest
+        // position when the width actually moved; a plain relayout (a text change
+        // somewhere on the console) must not cut a running settle.
+        if (w != laidOutWidth) {
+            laidOutWidth = w
+            settle?.cancel()
+            settle = null
+            scrollTo(MethodPageGeometry.left(page, w), 0)
         }
     }
 
