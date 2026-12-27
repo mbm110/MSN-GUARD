@@ -35,6 +35,7 @@ jobs:
           cargo test --manifest-path core/aether/Cargo.toml --lib -- \
             masque_race masque_settings the_opener_belongs \
             the_race_reaches_every_masque_shape the_stored_rows_reach \
+            a_dead_winner_or_a_changed_network_is_shut_down_not_handed_out \
             a_pinned_fingerprint an_inner_quic_datagram_fits_inside_the_outer_link \
             an_ipv6_inner_hop_leaves_room_for_the_bigger_header \
             an_http2_pair_keeps_the_full_datagram_budget
