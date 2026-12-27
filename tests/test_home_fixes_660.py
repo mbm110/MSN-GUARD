@@ -196,6 +196,19 @@ def contract(f):
         "the settle target and the layout offset must be the same arithmetic"
     assert "MethodPageGeometry.maxScroll(pageCount, width)" in pager
 
+    # ---- gap: a rotation or window resize re-seats the resting scroll
+    # MainActivity handles orientation and screenSize itself (configChanges), so
+    # the pager is laid out at a NEW width while scrollX still holds the OLD page
+    # offset: the viewport would show a strip of the other page's frame on one
+    # side. Only a real width change may re-seat, never a plain relayout — that
+    # would cut the 260ms settle.
+    assert "private var laidOutWidth = 0" in pager
+    assert "if (w != laidOutWidth) {" in page_layout, \
+        "the re-seat must be gated on the width actually having moved"
+    assert "laidOutWidth = w" in page_layout
+    assert "scrollTo(MethodPageGeometry.left(page, w), 0)" in page_layout, \
+        "after a resize the pager rests on the page it was showing, not on the old offset"
+
 
 class HomeFixesContract(unittest.TestCase):
     def test_contract(self):
@@ -242,6 +255,9 @@ class HomeFixesContract(unittest.TestCase):
              "val pageLeft = index * w"),
             ("swipe clamp uses geometry", "pager",
              "MethodPageGeometry.maxScroll(pageCount, width)", "oldMaxScroll()"),
+            ("resize re-seats the page", "pager",
+             "scrollTo(MethodPageGeometry.left(page, w), 0)", "scrollTo(0, 0)"),
+            ("resize gate", "pager", "if (w != laidOutWidth) {", "if (false) {"),
         ]
         for name, key, old, new in mutations:
             with self.subTest(mutation=name):
