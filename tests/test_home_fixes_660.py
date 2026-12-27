@@ -129,6 +129,9 @@ def contract(f):
         "no thumb placement while nothing is selected"
     assert "thumb.visibility = View.VISIBLE" in rail, \
         "a pick brings the thumb back before it slides"
+    assert "val appeared = thumb.visibility != View.VISIBLE" in rail, \
+        "the first pick appears on its cell instead of sliding in from an edge"
+    assert "if (!animate || appeared) {" in rail
     assert rail.index("select(index, animate = true)") < rail.index("onPick(index)"), \
         "a tap lights the cell through the same select() page one uses, then reports it"
     assert "val interactive = labels[index].isNotEmpty()" in rail
@@ -258,6 +261,7 @@ class HomeFixesContract(unittest.TestCase):
             ("resize re-seats the page", "pager",
              "scrollTo(MethodPageGeometry.left(page, w), 0)", "scrollTo(0, 0)"),
             ("resize gate", "pager", "if (w != laidOutWidth) {", "if (false) {"),
+            ("first pick snaps", "views", "if (!animate || appeared) {", "if (!animate) {"),
         ]
         for name, key, old, new in mutations:
             with self.subTest(mutation=name):

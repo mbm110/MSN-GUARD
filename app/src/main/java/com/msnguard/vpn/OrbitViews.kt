@@ -474,8 +474,10 @@ class TransportRail(
     fun select(index: Int, animate: Boolean) {
         if (index !in labels.indices) return
         selectedIndex = index
-        // 3.5.58: a page that opened with no selection brings the thumb back here,
-        // before it slides to the cell — the same highlight page one draws.
+        // 3.5.58: a page that opened with no selection brings the thumb back here.
+        // It appears ON the tapped cell instead of sliding in from an edge it was
+        // never on — in Persian that would have swept the whole first row.
+        val appeared = thumb.visibility != View.VISIBLE
         thumb.visibility = View.VISIBLE
         cells.forEachIndexed { i, cell ->
             cell.setTextColor(if (i == index) palette.ink else palette.faint)
@@ -489,7 +491,7 @@ class TransportRail(
         val targetX = physicalColumnFor(index) * slotX
         val targetY = rowFor(index) * slotY
         thumbAnimator?.cancel()
-        if (!animate) {
+        if (!animate || appeared) {
             thumb.translationX = targetX
             thumb.translationY = targetY
             return
