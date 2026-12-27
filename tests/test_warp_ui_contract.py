@@ -56,7 +56,12 @@ class WarpUiContract(unittest.TestCase):
             loader.index("enable_warp_on(&identity).await?;", tail),
             loader.index("config::save(config_path, &identity)?;", tail),
         )
-        self.assertIn("verifying cached gateway", MASQUE_MODE)
+        # 3.5.54: the race no longer pre-verifies a remembered gateway (it races
+        # the pool every connect); what the last connection still lends the next
+        # one is its server name and its opener, adopted inside the tunnel.
+        self.assertIn("if let Some(cached) = lastconn::load(&lastconn_path) {", MASQUE_MODE)
+        self.assertIn("crate::sni::adopt(&cached.sni);", MASQUE_MODE)
+        self.assertIn("crate::opener::adopt_named(&cached.opener);", MASQUE_MODE)
 
 
 if __name__ == "__main__":

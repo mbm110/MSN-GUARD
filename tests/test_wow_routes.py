@@ -13,7 +13,7 @@ def body(source, name):
 
 class WowRoutes(unittest.TestCase):
     def settings(self, source):
-        run = body(source, 'run_gool_tunnel')
+        run = body(source, 'run_gool_on_hop')
         self.assertIn('let strict = crate::settings::flag("AETHER_NAT64_STRICT");', run)
         self.assertIn('establish_inner(&outer.stack, &inner_identity, &policy, strict)', run)
         self.assertIn('nat64::setting()?', body(source, 'gool_inner_routes'))

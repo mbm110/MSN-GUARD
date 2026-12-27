@@ -37,10 +37,24 @@ class Routes(unittest.TestCase):
         self.assertIn('if verified {', quick)
         self.assertIn('Ok(ready) =>', tunnel)
         self.assertIn('timeout(startup_timeout, ready_rx).await', tunnel)
-        self.assertIn('let outer = establish_masque(', files['modes/gool'])
-        self.assertEqual(files['modes/mim'].count('establish_masque('), 2)
-        self.assertIn('let mut hop = establish_masque(', m)
-        self.assertEqual(m.count('quick_verify_masque_peer(&identity,'), 4)
+        # 3.5.54: no MASQUE tunnel dials itself any more — every hop is the race's
+        # winner (the gool hop arrives already up, mim races both hops, the
+        # library tunnel races its one endpoint), and the race rotates the
+        # accepted names itself.
+        self.assertNotIn('establish_masque(', files['modes/gool'])
+        self.assertIn('outer: MasqueHop,', files['modes/gool'])
+        self.assertNotIn('establish_masque(', files['modes/mim'])
+        self.assertIn('match race_direct(&primary, &outer_shape, &avoid_inner).await {', files['modes/mim'])
+        self.assertIn('match race_through(', files['modes/mim'])
+        self.assertNotIn('let mut hop = establish_masque(', m)
+        self.assertIn('let name = names[next_name % names.len()].clone();', m)
+        # The live session no longer pre-verifies a gateway before dialling it:
+        # the race dials and the first ready candidate wins. The only remaining
+        # caller is the unit test below (and api.rs's explicit verify job).
+        body = m.split('#[cfg(test)]')[0]
+        self.assertEqual(body.count('quick_verify_masque_peer(&'), 0)
+        self.assertEqual(body.count('quick_verify_masque_peer(identity'), 0)
+        self.assertEqual(m.count('quick_verify_masque_peer(&identity,'), 1)
 
     def test_routes(self):
         self.contract(FILES)
@@ -56,8 +70,8 @@ class Routes(unittest.TestCase):
             ('modes/masque', 'if verified {', 'if !verified {'),
             ('modes/masque', 'if over.is_none()', 'if true'),
             ('modes/masque', 'Ok(ready) =>', 'Err(ready) =>'),
-            ('modes/mim', 'match establish_masque(', 'match establish_name('),
-            ('modes/gool', 'let outer = establish_masque(', 'let outer = establish_name('),
+            ('modes/mim', 'match race_through(', 'match Ok::<RaceWin, RaceEnd>(unreachable!()) {'),
+            ('modes/gool', 'outer: MasqueHop,', 'outer: Option<MasqueHop>,'),
             ('api', 'probe.guises[best.guise].adopt()', 'probe.guises[0].adopt()'),
         ]:
             with self.subTest(mutation=before):

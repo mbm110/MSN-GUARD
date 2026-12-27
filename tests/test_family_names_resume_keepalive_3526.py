@@ -65,27 +65,29 @@ class FamilyNamesResumeKeepalive(unittest.TestCase):
         # The family is read BEFORE the remembered gateway is looked at, so the
         # ring check can see it. Reading it only inside the scan branch is the
         # bug this line exists to prevent.
-        before = MASQUE.split('let requested_ip = scan_settings_from_env().1;')[1]
-        self.assertIn('lastconn::usable_peers(&cached, masque_carrier(), requested_ip.label())',
-                      before.split('let (mode_str, ip)')[0])
+        # 3.5.54: the MASQUE race has no scan loop; it reads the family row itself
+        # (marked as a choice) and builds its policy from it before any plan, so
+        # the race cannot skip past the choice either.
+        self.assertIn('var("AETHER_IP_CHOSEN").trim() == "1"', MASQUE)
+        self.assertIn('&var("AETHER_IP"),', MASQUE)
         self.assertLess(
-            MASQUE.index('let requested_ip = scan_settings_from_env().1;'),
-            MASQUE.index('lastconn::usable_peers(&cached, masque_carrier()'),
+            MASQUE.index('var("AETHER_IP_CHOSEN")'),
+            MASQUE.index('shape.plans(choices, avoid, &mut draw)'),
         )
         # The same rule on the WireGuard path.
         self.assertIn('lastconn::usable_peers(\n                &cached,\n                lastconn::CARRIER_WIREGUARD,\n                requested_ip.label(),\n            )',
                       WIREGUARD)
 
     def test_the_live_dial_names_its_family(self):
-        self.assertIn(
-            '"[+] using cloudflare edge {peer} — live family {} (run asked for {})"',
-            MASQUE)
-        live = MASQUE.split('"[+] using cloudflare edge {peer}')[1].split('let started = Instant::now();')[0]
+        # 3.5.54: the race's winner prints the family of the endpoint it actually
+        # dialled, and the save records the same winner endpoint.
+        self.assertIn('"[+] using cloudflare edge {} ({}) — live family {}"', MASQUE)
+        live = MASQUE.split('"[+] using cloudflare edge {} ({}) — live family {}"')[1].split('let started = Instant::now();')[0]
         # The family printed is the address being dialled, not the setting.
-        self.assertIn('lastconn::family_label(&peer)', live)
-        # "both" records the winner: the peer's own family goes into the save.
+        self.assertIn('lastconn::family_label(&win.endpoint)', live)
+        # "both" records the winner: the winner's own family goes into the save.
         self.assertIn('lastconn::save_masque(', live)
-        self.assertIn('&peer.to_string(),', live)
+        self.assertIn('&win.endpoint.to_string(),', live)
 
     # ---- 2. the fingerprint prints the shape it sends ---------------------
 
@@ -238,8 +240,8 @@ class FamilyNamesResumeKeepalive(unittest.TestCase):
     # ---- the version the whole build is locked to ------------------------
 
     def test_version(self):
-        self.assertIn('versionCode = 655', GRADLE)
-        self.assertIn('versionName = "3.5.53"', GRADLE)
+        self.assertIn('versionCode = 656', GRADLE)
+        self.assertIn('versionName = "3.5.54"', GRADLE)
         # Every pin in the suite moved with it.
         stale = [p.name for p in (ROOT / 'tests').glob('*.py')
                  if p.name != Path(__file__).name and

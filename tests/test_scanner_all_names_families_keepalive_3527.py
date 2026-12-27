@@ -86,20 +86,24 @@ class Scanner(unittest.TestCase):
 
     # ---- 3. a silent name hands over instead of dropping the tunnel ----
 
-    def test_a_stalled_name_hands_the_tunnel_to_the_next_accepted_one(self):
-        self.assertIn('let stalled = crate::sni::take_stalled();', MASQUE)
-        handover = MASQUE.split('if stalled {')[2]
-        self.assertIn('match crate::sni::current() {', handover)
-        self.assertIn('the next accepted name {next} goes up on the same gateway', handover)
-        self.assertIn('every accepted name has now failed on {peer}', handover)
-        # The gateway is excused, never blamed, so the same one is dialled again.
-        self.assertIn('strikes.excuse();', MASQUE.split('let stalled =')[1].split('} else {')[0])
-        # The deferral that moves the dead name behind the others still runs first,
-        # so `current()` names the NEXT name and not the one that just died.
+    def test_a_failed_name_is_deferred_and_the_race_rotates_the_next_one(self):
+        # 3.5.54: every MASQUE shape races, so the scan loop and its in-place name
+        # handover are gone. The race rotates the accepted names across the
+        # admitted candidates (one attempt per candidate) and a tunnel that ends
+        # defers the name that just failed, so the next connect starts on the
+        # next accepted name instead of the dead one.
+        body = MASQUE.split('mod tests')[0]
+        self.assertNotIn('crate::sni::take_stalled()', body)
+        self.assertIn('let name = names[next_name % names.len()].clone();', body)
+        self.assertIn('crate::sni::defer_failed();', body)
+        # The deferral runs on the way out of the tunnel, before the reconnect
+        # sleep, so the next race's candidates() names the next name first.
+        tail = MASQUE.split('match ended {')[1]
         self.assertLess(
             MASQUE.index('crate::sni::defer_failed();'),
-            MASQUE.index('the next accepted name {next} goes up'),
+            MASQUE.index('match ended {'),
         )
+        self.assertIn('tokio::time::sleep(masque_reconnect_delay()).await;', tail)
 
     def test_the_core_keeps_retrying_instead_of_returning(self):
         # After a failed round the loop sleeps and dials again; nothing in it
@@ -124,11 +128,17 @@ class Scanner(unittest.TestCase):
         # V6 alone with no route is an error, not a quiet IPv4 scan.
         self.assertIn('IPv6 scan needs native IPv6 connectivity', hunt)
         self.assertIn('return Err(AetherError::NoCleanEndpoint);', hunt)
-        # And the family is still read once per run, before the cache is looked at.
+        # The race takes the family from the stored row (marked as a choice) and
+        # builds its policy from it before a single candidate is planned, so a
+        # v6-only run never queues an IPv4 gateway. 3.5.54: no scan loop is left.
+        self.assertIn('var("AETHER_IP_CHOSEN").trim() == "1"', MASQUE)
+        self.assertIn('&var("AETHER_IP"),', MASQUE)
         self.assertLess(
-            MASQUE.index('let requested_ip = scan_settings_from_env().1;'),
-            MASQUE.index('lastconn::usable_peers(&cached, masque_carrier()'),
+            MASQUE.index('var("AETHER_IP_CHOSEN")'),
+            MASQUE.index('shape.plans(choices, avoid, &mut draw)'),
         )
+        settings = (CORE / 'masque_settings.rs').read_text()
+        self.assertIn('self.family.family(),', settings)
 
     # ---- 5. the priority order is untouched ----
 
@@ -197,8 +207,8 @@ class Scanner(unittest.TestCase):
     # ---- version ----
 
     def test_version(self):
-        self.assertIn('versionCode = 655', GRADLE)
-        self.assertIn('versionName = "3.5.53"', GRADLE)
+        self.assertIn('versionCode = 656', GRADLE)
+        self.assertIn('versionName = "3.5.54"', GRADLE)
         # Built at runtime so a bulk version bump cannot rewrite the needle into
         # the new value and make this check flag every file that is right.
         old_name = 'versionName = "3.5.' + '26"'

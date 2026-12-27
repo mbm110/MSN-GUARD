@@ -391,9 +391,13 @@ class Item3Probe(unittest.TestCase):
         self.assertIn("None => match crate::sni::candidates()", MODE)
 
     def test_the_live_session_keeps_the_environment_name(self):
-        # Every verification the live session makes passes no override, so a tunnel keeps
-        # verifying with the name the environment gave it, never with a job's name.
-        self.assertEqual(5, MODE.count("noize_config(), None)"))
+        # The race takes its names from the environment (sni::candidates) and never
+        # passes a job's override; the verify helper's remaining `None` callers are
+        # the unit tests below, so no live session can hand a running tunnel another
+        # name. (3.5.54: the scan loop is gone, every MASQUE shape races.)
+        body = MODE.split("#[cfg(test)]")[0]
+        self.assertEqual(0, body.count("noize_config(), None)"))
+        self.assertIn("let names = crate::sni::candidates()", body)
         self.assertNotIn("noize_config(), Some(", MODE)
 
     def test_it_dials_the_ring_and_ends_at_a_known_edge(self):
@@ -447,8 +451,8 @@ class Strings(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 655" in GRADLE, "")
-        self.assertTrue('versionName = "3.5.53"' in GRADLE, "")
+        self.assertTrue("versionCode = 656" in GRADLE, "")
+        self.assertTrue('versionName = "3.5.54"' in GRADLE, "")
 
 
 if __name__ == "__main__":

@@ -12,9 +12,10 @@ PROVISION_TEXT = (ROOT / "core/aether/src/provision.rs").read_text(encoding="utf
 
 
 def test_masque_h2_uses_configured_sni_for_probe_cache_and_session():
-    # the probe cache is saved with the name the session is using
+    # the probe cache is saved with the name the session is using: 3.5.54 saves
+    # the race's winning name (the one the tunnel was established with).
     block = MASQUE_TEXT.split("lastconn::save_masque(", 1)[1].split(");", 1)[0]
-    assert "&crate::sni::current()?," in block
+    assert "&win.sni," in block
     # the h2 session sends the sni the hop was established with, not the default
     block = MASQUE_TEXT.split("let tunnel_task = if h2", 1)[1].split("} else {", 1)[0]
     assert "\n            sni,\n" in block and "MASQUE_SNI" not in block
