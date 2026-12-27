@@ -247,9 +247,9 @@ async fn run_warp_in_warp(
     // pair carried real traffic: remember it so the next session connects fast instead of
     // re-hunting. The next run tries it first and falls back to a fresh scan through the
     // 2-strike blacklist when it no longer answers.
-    save_gool_pair(cache_path, peer, inner_peer);
+    save_gool_pair(cache_path, peer, inner_peer_now);
     log::info!(
-        "[+] gool: remembered the working pair {peer} (outer) + {inner_peer} (inner) for the next connect"
+        "[+] gool: remembered the working pair {peer} (outer) + {inner_peer_now} (inner) for the next connect"
     );
 
     #[derive(PartialEq)]
@@ -524,7 +524,7 @@ impl ExitAbort {
 
 impl Drop for ExitAbort {
     fn drop(&mut self) {
-        if let Some(mut exit) = self.0.take() {
+        if let Some(exit) = self.0.take() {
             exit.abort();
         }
     }
@@ -690,7 +690,7 @@ async fn establish_inner(
                 "[*] inner route {} came back ready after the race; shutting it down",
                 hop.route
             );
-            let mut exit = hop.exit;
+            let exit = hop.exit;
             exit.abort();
         }
     }
