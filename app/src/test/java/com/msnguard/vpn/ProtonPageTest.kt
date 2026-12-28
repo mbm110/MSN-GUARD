@@ -277,7 +277,7 @@ class ProtonPageTest {
             ProtonPage.Server(id = "3", name = "IR-FREE#1", country = "IR", city = "Tehran"),
         )
         val places = ProtonPage.cities(servers)
-        val name: (String) -> String = { code -> if (code == "IR") "Iran" else "Netherlands" }
+        val name: (String) -> String = { code -> when (code) { "IR" -> "Iran"; "CA" -> "Canada"; else -> "Netherlands" } }
         assertEquals(places, ProtonPage.matches(places, "", name))
         assertEquals(listOf("IR" to "Tehran"), ProtonPage.matches(places, "teh", name).map { it.country to it.city })
         assertEquals(listOf("IR" to "Tehran"), ProtonPage.matches(places, "ir", name).map { it.country to it.city })
@@ -285,7 +285,8 @@ class ProtonPageTest {
         val narrowed = ProtonPage.matches(places, "free#2", name)
         assertEquals(1, narrowed.size)
         assertEquals(listOf("NL-FREE#2"), narrowed[0].servers.map { it.name })
-        assertEquals("IR · Iran", ProtonPage.placeName(places.first { it.country == "IR" }, name))
+        assertEquals("IR · Tehran", ProtonPage.placeName(places.first { it.country == "IR" }, name))
+        assertEquals("CA · Canada", ProtonPage.placeName(ProtonPage.City("CA", "", emptyList()), name))
         assertEquals("NL · Amsterdam", ProtonPage.placeName(places.first { it.country == "NL" }, name))
     }
 

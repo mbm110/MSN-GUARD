@@ -17967,7 +17967,7 @@ class MainActivity : Activity() {
     }
 
     private fun openProtonSettingScreen() {
-        protonSettingPage?.let(pageHost::removeView)
+        protonSettingPage?.let { pageHost.removeView(it) }
         val page = FrameLayout(this).apply { setBackgroundColor(CANVAS); isClickable = true }
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         val content = LinearLayout(this).apply {
@@ -18003,7 +18003,7 @@ class MainActivity : Activity() {
     /** Rebuilds the page from [protonPageState] without the open animation. */
     private fun protonRerender() {
         val page = protonSettingPage ?: return
-        val scroll = page.getChildAt(0) as? ScrollView ?: return
+        val scroll = (page as? ViewGroup)?.getChildAt(0) as? ScrollView ?: return
         val content = scroll.getChildAt(0) as? LinearLayout ?: return
         while (content.childCount > 1) content.removeViewAt(1)
         protonRenderPage(content)
@@ -18054,12 +18054,12 @@ class MainActivity : Activity() {
         }
         card.addView(foxySectionHead(Strings.t(ProtonPage.ACCOUNTS)))
 
-        fun add(view: View) = add(view, 8)
         fun add(view: View, top: Int) {
             card.addView(view, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(top) })
         }
+        fun add(view: View) = add(view, 8)
 
         for (option in ProtonPage.options(state)) {
             when (option) {
@@ -18095,7 +18095,7 @@ class MainActivity : Activity() {
                     val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                     val field = protonField(Strings.t(ProtonPage.TOTP)).apply {
                         inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                        filters = arrayOf(android.text.InputFilter.LengthFilter(6))
+                        filters = arrayOf<android.text.InputFilter>(android.text.InputFilter.LengthFilter(6))
                         setText(protonPageState.totp)
                         addTextChangedListener(object : android.text.TextWatcher {
                             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
