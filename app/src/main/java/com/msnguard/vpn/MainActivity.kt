@@ -11582,6 +11582,19 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(26) })
 
+        // PROTON — its own top-level section below SHARD (the same shape as
+        // FOXY's). One row into the dedicated page. The Proton chain is not in
+        // this build: every option on that page ends at protonCommand.
+        content.addView(expandableSection(Strings.t("PROTON"), id = "PROTON", iconRes = R.drawable.ic_proton, iconSizeDp = 22) { body ->
+            body.addView(navRow(Strings.t("Proton Account & Setting"), protonAccountSummary()) { openProtonSettingScreen() }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) })
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(26) })
+
         // APPEARANCE, like BACKUP below it, is about the app rather than about a
         // tunnel, so it sits out here and not under Tunnel Controls.
         content.addView(expandableSection(Strings.t("APPEARANCE"), id = "APPEARANCE") { body ->
@@ -17302,6 +17315,7 @@ class MainActivity : Activity() {
             tunnelControlsPage != null -> closeTunnelControlsScreen()
             warpSettingPage != null -> closeWarpSettingScreen()
             foxySettingPage != null -> closeFoxySettingScreen()
+            protonSettingPage != null -> closeProtonSettingScreen()
             mtuPage != null -> closeMtuScreen()
             showingLogs -> closeLogsScreen()
             showingScanner -> closeScannerScreen()
@@ -17915,6 +17929,673 @@ class MainActivity : Activity() {
     }
 
     private fun closeFoxySettingScreen() { foxySettingPage?.let { animatePageClose(it) { foxySettingPage = null } }; openSettingsScreen() }
+
+    // ─────────────────────────── Proton settings page (3.5.59) ──────────────
+    //
+    // The Proton page is the reference Proton option set ported row for row
+    // into the Foxy page's style: same order, same defaults, same wording, same
+    // consent gate. The Proton chain is NOT in this build (the page is the
+    // whole piece), so every option below ends at protonCommand — the one
+    // deliberately empty door the chain piece will fill.
+
+    private var protonSettingPage: View? = null
+    private var protonPageState: ProtonPage.State = ProtonPage.State()
+    private val protonLogged = HashSet<String>()
+
+    /** The settings row's summary, matching what the page would show. */
+    private fun protonAccountSummary(): String = when {
+        protonPageState.accounts.isEmpty() -> Strings.t(ProtonPage.LOGIN)
+        protonPageState.accounts.any { it.needsLogin } -> Strings.t(ProtonPage.SESSION_REQUIRES_LOGIN)
+        else -> Strings.t(ProtonPage.SIGNED_IN)
+    }
+
+    /**
+     * 3.5.59: the one door to the Proton engine. The Proton chain is not in this
+     * build (the settings page is the whole piece), so every option on the page
+     * ends here and nothing opens a connection; wiring the chain is one
+     * deliberate edit in this function. The contract test pins this body empty,
+     * as it pins page two's first pick handler.
+     */
+    private fun protonCommand(
+        action: String,
+        profileId: String? = null,
+        jobId: String? = null,
+        challengeId: String? = null,
+        nodeId: String? = null,
+        input: String? = null,
+    ) {
+    }
+
+    private fun openProtonSettingScreen() {
+        protonSettingPage?.let(pageHost::removeView)
+        val page = FrameLayout(this).apply { setBackgroundColor(CANVAS); isClickable = true }
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(24))
+        }
+        content.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(createHeaderBackButton { closeProtonSettingScreen() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(label(Strings.t(ProtonPage.TITLE), 21f, INK, TypefaceStyle.MEDIUM).apply {
+                setPadding(dp(4), 0, 0, 0)
+                maxLines = 2
+            })
+        })
+        protonRenderPage(content)
+        scroll.addView(content, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        page.addView(scroll, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        page.setOnApplyWindowInsetsListener { _, insets ->
+            content.setPadding(dp(24), insets.systemWindowInsetTop + dp(16), dp(24), insets.systemWindowInsetBottom + dp(24)); insets
+        }
+        protonSettingPage = page; pageHost.addView(page); page.requestApplyInsets(); animatePageOpen(page)
+        staggerListItems(content)
+        // The reference asks for the current state as the panel opens.
+        protonCommand("get")
+    }
+
+    private fun closeProtonSettingScreen() { protonSettingPage?.let { animatePageClose(it) { protonSettingPage = null } }; openSettingsScreen() }
+
+    /** Rebuilds the page from [protonPageState] without the open animation. */
+    private fun protonRerender() {
+        val page = protonSettingPage ?: return
+        val scroll = page.getChildAt(0) as? ScrollView ?: return
+        val content = scroll.getChildAt(0) as? LinearLayout ?: return
+        while (content.childCount > 1) content.removeViewAt(1)
+        protonRenderPage(content)
+    }
+
+    /** Writes [line] to the connection log once per [key]; the page shows the same wording. */
+    private fun protonLogOnce(key: String, line: String) {
+        if (!protonLogged.add(key)) return
+        ConnectionLog.record(line)
+    }
+
+    /** A muted Proton hint line — the Foxy page's caption tone. */
+    private fun protonHint(text: String): TextView = label(text, 13f, foxyC(0xFFB9B9C7, 0xFF54606A))
+
+    /** A danger notice on the Proton page. */
+    private fun protonBanner(text: String): TextView = label(text, 13f, foxyC(0xFFFF5F56, 0xFFDC2626)).apply {
+        background = roundedBackground(Color.TRANSPARENT, 12, foxyC(0xFFFF5F56, 0xFFDC2626))
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+    }
+
+    /** A Foxy-plated Proton button: 0 idle · 1 violet · 2 black plate. */
+    private fun protonButton(text: String, tone: Int, onClick: () -> Unit): TextView {
+        val ready = tone == 1 || tone == 3
+        val btn = foxyActionButton(text, ready)
+        styleFoxyButton(btn, ready, tone)
+        btn.setOnClickListener { onClick() }
+        return btn
+    }
+
+    /** A recessed field off the card, the same step the Foxy page uses. */
+    private fun protonField(hint: String): EditText = EditText(this).apply {
+        this.hint = hint
+        textSize = 13.5f
+        setTextColor(INK)
+        setHintTextColor(MUTED)
+        setSingleLine(true)
+        setPadding(dp(14), 0, dp(14), 0)
+        background = roundedBackground(foxyFieldFill, 12, DIVIDER)
+    }
+
+    /** Builds the Proton accounts card for [protonPageState], option by option. */
+    private fun protonRenderPage(content: LinearLayout) {
+        val state = protonPageState
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Sculpt.sculptedBackground(resources.displayMetrics.density, foxyC(SURFACE_VARIANT.toLong(), 0xFFFFFFFF), 18, stroke = foxyC(DIVIDER.toLong(), 0xFFD7DFE5))
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+        }
+        card.addView(foxySectionHead(Strings.t(ProtonPage.ACCOUNTS)))
+
+        fun add(view: View) = add(view, 8)
+        fun add(view: View, top: Int) {
+            card.addView(view, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(top) })
+        }
+
+        for (option in ProtonPage.options(state)) {
+            when (option) {
+                "privacy" -> add(protonHint(Strings.t(ProtonPage.PRIVACY)), 10)
+                "guest" -> add(protonButton(Strings.t(ProtonPage.GUEST), 1) {
+                    if (!protonPageState.blocked) showProtonAuthDialog(guest = true)
+                }, 12)
+                "login" -> add(protonButton(Strings.t(ProtonPage.LOGIN), 2) {
+                    if (!protonPageState.blocked) showProtonAuthDialog(guest = false)
+                })
+                "add_account" -> add(protonButton(Strings.t(ProtonPage.ADD_ACCOUNT), 2) {
+                    if (!protonPageState.blocked) showProtonAddAccountMenu()
+                }, 12)
+                "refresh_status" -> add(protonButton(Strings.t(ProtonPage.REFRESH_STATUS), 0) {
+                    if (!protonPageState.blocked) protonCommand("get")
+                }, 12)
+                "cancel_job" -> add(protonButton(Strings.t(ProtonPage.CANCEL), 2) {
+                    if (!protonPageState.blocked) protonCommand("cancel", jobId = protonPageState.job.id)
+                }, 12)
+                "progress" -> {
+                    val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                        isIndeterminate = true
+                    }
+                    card.addView(bar, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(4),
+                    ).apply { topMargin = dp(12) })
+                }
+                "result_unconfirmed" -> add(protonHint(Strings.t(ProtonPage.RESULT_UNCONFIRMED)), 12)
+                "status" -> ProtonPage.statusText(protonPageState)?.let { text ->
+                    add(label(Strings.t(text), 13.5f, INK), 12)
+                }
+                "totp" -> {
+                    val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    val field = protonField(Strings.t(ProtonPage.TOTP)).apply {
+                        inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                        filters = arrayOf(android.text.InputFilter.LengthFilter(6))
+                        setText(protonPageState.totp)
+                        addTextChangedListener(object : android.text.TextWatcher {
+                            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                            override fun afterTextChanged(s: android.text.Editable?) {
+                                protonPageState = protonPageState.copy(totp = s?.toString().orEmpty())
+                            }
+                        })
+                    }
+                    row.addView(field, LinearLayout.LayoutParams(0, dp(48), 1f))
+                    row.addView(protonButton(Strings.t(ProtonPage.SUBMIT), 1) { submitProtonTotp() },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply { marginStart = dp(8) })
+                    add(row, 12)
+                }
+                "verification_hint" -> {
+                    protonLogOnce(
+                        "verification:" + protonPageState.job.id + ":" + protonPageState.job.challengeId,
+                        ProtonPage.VERIFICATION_LOG,
+                    )
+                    add(label(Strings.t(ProtonPage.VERIFICATION_HINT), 13f, INK), 12)
+                }
+                "verify" -> add(protonButton(Strings.t(ProtonPage.VERIFY), 1) {
+                    if (!protonPageState.blocked) {
+                        protonCommand(
+                            "verify",
+                            jobId = protonPageState.job.id,
+                            challengeId = protonPageState.job.challengeId,
+                        )
+                    }
+                })
+                "choose_node" -> add(label(Strings.t(ProtonPage.CHOOSE_NODE), 13f, INK), 12)
+                "node_row" -> for (node in protonPageState.job.nodes) add(protonNodeRow(node))
+                "empty" -> add(label(
+                    Strings.t(
+                        if (protonPageState.guestLoginSupported) ProtonPage.EMPTY else ProtonPage.EMPTY_LOGIN,
+                    ),
+                    13f, INK,
+                ), 12)
+                "account_row" -> for (account in protonPageState.accounts) {
+                    add(protonAccountRow(account), 12)
+                    if (account.cleanupPending) {
+                        add(label(Strings.t(ProtonPage.CLEANUP_PENDING), 12f, palette.amber), 4)
+                    }
+                }
+                "server_section" -> protonPageState.selectedAccount()?.let { account ->
+                    add(protonServerSection(account), 14)
+                }
+                "error_banner" -> {
+                    val text = protonPageState.error
+                        ?: protonPageState.verificationError
+                        ?: ProtonPage.failureText(protonPageState.job.failure)
+                    protonLogOnce(
+                        "stop:" + protonPageState.job.id + ":" + protonPageState.job.failure,
+                        ProtonPage.STOP_LOG_PREFIX + text,
+                    )
+                    add(protonBanner(Strings.t(text)), 12)
+                }
+                "remote_unknown_banner" -> add(protonBanner(Strings.t(ProtonPage.CANCELLED_REMOTE_UNKNOWN)), 12)
+                "verification_error_code" -> protonPageState.verificationCode?.let { code ->
+                    add(label(Strings.t(ProtonPage.VERIFICATION_ERROR) + ": " + code, 12.5f, INK), 12)
+                }
+                "warp_fallback_hint" -> add(protonHint(Strings.t(
+                    if (protonPageState.job.networkPhase == "starting") ProtonPage.FALLBACK_STARTING else ProtonPage.FALLBACK_ACTIVE,
+                )), 12)
+                "failed_step" -> ProtonPage.stageText(protonPageState)?.let { step ->
+                    add(label(Strings.t(ProtonPage.STAGE) + ": " + Strings.t(step), 12.5f, INK), 12)
+                }
+                "api_status" -> ProtonPage.apiText(protonPageState)?.let { text ->
+                    add(label(text, 12.5f, MUTED), 8)
+                }
+            }
+        }
+        content.addView(card, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(14) })
+    }
+
+    /** Reference _submitTotp: six digits exactly, nothing else is sent. */
+    private fun submitProtonTotp() {
+        if (!ProtonPage.totpValid(protonPageState.totp)) {
+            protonPageState = protonPageState.copy(error = ProtonPage.failureText("invalid_totp"))
+            protonRerender()
+            return
+        }
+        val code = protonPageState.totp
+        protonPageState = protonPageState.copy(totp = "")
+        protonCommand("totp", jobId = protonPageState.job.id, input = code)
+        protonRerender()
+    }
+
+    /** One node row of the waiting-node list. */
+    private fun protonNodeRow(node: ProtonPage.Node): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundedBackground(foxyFieldFill, 12, DIVIDER)
+        }
+        row.addView(label(node.name, 13.5f, INK, TypefaceStyle.MEDIUM))
+        if (node.place.isNotEmpty()) row.addView(label(node.place, 12f, MUTED))
+        row.setOnClickListener {
+            if (!protonPageState.blocked) {
+                protonCommand("select_node", jobId = protonPageState.job.id, nodeId = node.id)
+            }
+        }
+        return row
+    }
+
+    /** One account row: the radio, the status line, the tags and the menu. */
+    private fun protonAccountRow(account: ProtonPage.Account): View {
+        val state = protonPageState
+        val selected = state.isSelected(account)
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundedBackground(
+                if (selected) foxyC(0xFF202336, 0xFFF1F0FF) else foxyFieldFill,
+                14,
+                if (selected) foxyViolet() else DIVIDER,
+            )
+            isClickable = true
+        }
+        row.addView(android.widget.RadioButton(this).apply {
+            isChecked = selected
+            isEnabled = !state.blocked
+            isClickable = false
+        })
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(label(account.name.ifBlank { Strings.t(ProtonPage.ACCOUNT) }, 13.5f, INK, TypefaceStyle.MEDIUM))
+        box.addView(label(
+            Strings.t(if (account.needsLogin) ProtonPage.SESSION_REQUIRES_LOGIN else ProtonPage.SIGNED_IN),
+            12f, MUTED,
+        ))
+        val tags = state.tags(account)
+        if (tags.isNotEmpty()) {
+            box.addView(label(
+                tags.joinToString("  ·  ") { Strings.t(it.first) },
+                11.5f, if (tags.all { it.second }) foxyViolet() else palette.amber,
+            ))
+        }
+        row.addView(box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
+        row.addView(label("\u22EE", 18f, MUTED).apply {
+            contentDescription = Strings.t(ProtonPage.ACCOUNT_ACTIONS)
+            setPadding(dp(10), dp(6), dp(4), dp(6))
+            setOnClickListener { if (!protonPageState.blocked) showProtonAccountMenu(account) }
+        })
+        row.setOnClickListener {
+            if (!protonPageState.blocked) {
+                protonPageState = protonPageState.copy(selectedId = account.id)
+                protonRerender()
+            }
+        }
+        return row
+    }
+
+    /** The selected account's server section: header, hints and list. */
+    private fun protonServerSection(account: ProtonPage.Account): View {
+        val state = protonPageState
+        val section = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun lp(top: Int) = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(top) }
+
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(label(Strings.t(ProtonPage.CHOOSE_SERVER), 13.5f, INK, TypefaceStyle.MEDIUM),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val enabled = ProtonPage.serverActionsEnabled(state, account)
+        head.addView(protonButton(Strings.t(ProtonPage.refreshLabel(account)), if (enabled) 1 else 0) {
+            if (ProtonPage.serverActionsEnabled(protonPageState, account)) {
+                protonCommand("refresh", profileId = account.id)
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
+        section.addView(head)
+        if (state.serverChanged == account.id) section.addView(protonHint(Strings.t(ProtonPage.NEXT_CONNECTION)), lp(6))
+        if (state.isCurrent(account)) section.addView(protonHint(Strings.t(ProtonPage.DISCONNECT_TO_CHANGE)), lp(6))
+        val servers = state.serverList(account)
+        when {
+            servers != null -> section.addView(protonServerList(account, servers, enabled), lp(8))
+            state.unreadable.contains(account.id) -> section.addView(protonHint(Strings.t(ProtonPage.INVALID_DIRECTORY)), lp(8))
+            account.serverCount > 0 -> section.addView(
+                ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(10) },
+            )
+        }
+        return section
+    }
+
+    /** The Proton server list: search (when long), Automatic, city rows, room to scroll. */
+    private fun protonServerList(
+        account: ProtonPage.Account,
+        servers: List<ProtonPage.Server>,
+        enabled: Boolean,
+    ): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val chosen = protonPageState.selectedServer(account)
+        if (ProtonPage.serverMissing(servers, chosen)) {
+            box.addView(label(Strings.t(ProtonPage.SELECTED_SERVER_UNAVAILABLE), 12.5f, palette.amber),
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(6) })
+        }
+        val places = ProtonPage.cities(servers)
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (ProtonPage.searchVisible(places.size)) {
+            val search = protonField(Strings.t(ProtonPage.SEARCH_SERVERS)).apply {
+                setText(protonPageState.query)
+                inputType = InputType.TYPE_CLASS_TEXT
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                    override fun afterTextChanged(s: android.text.Editable?) {
+                        protonPageState = protonPageState.copy(query = s?.toString().orEmpty())
+                        protonFillServerRows(rows, account, servers, enabled)
+                    }
+                })
+            }
+            box.addView(search, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44),
+            ).apply { bottomMargin = dp(8) })
+        }
+        box.addView(rows, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        protonFillServerRows(rows, account, servers, enabled)
+        return box
+    }
+
+    /** Fills [rows] for the current search text: Automatic, then one row per city. */
+    private fun protonFillServerRows(
+        rows: LinearLayout,
+        account: ProtonPage.Account,
+        servers: List<ProtonPage.Server>,
+        enabled: Boolean,
+    ) {
+        rows.removeAllViews()
+        val state = protonPageState
+        val chosen = state.selectedServer(account)
+        val places = ProtonPage.matches(ProtonPage.cities(servers), state.query) { code -> protonCountryName(code) }
+        if (ProtonPage.automaticVisible(state.query)) {
+            rows.addView(protonPickRow(
+                title = Strings.t(ProtonPage.AUTOMATIC),
+                subtitle = Strings.t(ProtonPage.AUTOMATIC_HINT),
+                selected = chosen.isEmpty(),
+                enabled = enabled,
+            ) {
+                if (ProtonPage.serverActionsEnabled(protonPageState, account)) {
+                    protonCommand("choose_server", profileId = account.id, nodeId = null)
+                }
+            })
+        } else if (places.isEmpty()) {
+            rows.addView(label(Strings.t(ProtonPage.GATE_EMPTY), 13f, INK).apply {
+                setPadding(dp(4), dp(16), dp(4), dp(16))
+            })
+        }
+        val chosenServer = servers.firstOrNull { it.id == chosen }
+        for (place in places) {
+            val here = chosenServer != null && place.servers.any { it.id == chosenServer.id }
+            rows.addView(protonPickRow(
+                title = ProtonPage.placeName(place) { code -> protonCountryName(code) },
+                subtitle = if (here) chosenServer?.name.orEmpty().ifEmpty { null } else null,
+                selected = here,
+                enabled = enabled,
+                flag = place.country,
+            ) {
+                if (ProtonPage.serverActionsEnabled(protonPageState, account)) {
+                    showProtonServerMenu(account, place, chosen)
+                }
+            })
+        }
+        if (places.isNotEmpty()) {
+            // Room to scroll the last cities up, as the reference list keeps.
+            rows.addView(View(this), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(120),
+            ))
+        }
+    }
+
+    /** A selectable row with the reference's radio, flag, title and optional value. */
+    private fun protonPickRow(
+        title: String,
+        subtitle: String?,
+        selected: Boolean,
+        enabled: Boolean,
+        flag: String? = null,
+        onClick: () -> Unit,
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            isClickable = enabled
+            alpha = if (enabled) 1f else 0.5f
+            background = if (selected) roundedBackground(foxyC(0xFF202336, 0xFFF1F0FF), 12, foxyViolet()) else null
+        }
+        row.addView(android.widget.RadioButton(this).apply {
+            isChecked = selected
+            isEnabled = enabled
+            isClickable = false
+        })
+        if (!flag.isNullOrEmpty()) {
+            row.addView(label(foxyFlag(flag), 15f, INK).apply { setPadding(dp(2), 0, dp(6), 0) })
+        }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(label(title, 13.5f, if (enabled) INK else MUTED))
+        if (!subtitle.isNullOrEmpty()) box.addView(label(subtitle, 11.5f, MUTED))
+        row.addView(box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (enabled) row.setOnClickListener { onClick() }
+        return row
+    }
+
+    /** A country code from the server list → its English name, else the code. */
+    private fun protonCountryName(code: String): String {
+        val name = java.util.Locale("", code.trim().uppercase()).getDisplayCountry(java.util.Locale.ENGLISH)
+        return name.ifBlank { code }
+    }
+
+    /** The city's servers, a menu of names; picking one saves it for the next connect. */
+    private fun showProtonServerMenu(account: ProtonPage.Account, place: ProtonPage.City, chosen: String) {
+        val labels = place.servers.map { it.name.ifBlank { it.id } }.toTypedArray()
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(ProtonPage.placeName(place) { code -> protonCountryName(code) })
+            .setSingleChoiceItems(labels, place.servers.indexOfFirst { it.id == chosen }) { menu, which ->
+                menu.dismiss()
+                val server = place.servers[which]
+                if (ProtonPage.serverActionsEnabled(protonPageState, account)) {
+                    protonCommand("choose_server", profileId = account.id, nodeId = server.id)
+                }
+            }
+            .create()
+        dialog.show()
+        mirrorDialog(dialog)
+    }
+
+    /** "Add account" opens the reference's two-item menu: guest first, then sign in. */
+    private fun showProtonAddAccountMenu() {
+        val labels = ArrayList<String>()
+        if (protonPageState.guestLoginSupported) labels.add(Strings.t(ProtonPage.GUEST))
+        labels.add(Strings.t(ProtonPage.LOGIN))
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(Strings.t(ProtonPage.ADD_ACCOUNT))
+            .setItems(labels.toTypedArray()) { _, which ->
+                val guest = protonPageState.guestLoginSupported && which == 0
+                showProtonAuthDialog(guest = guest)
+            }
+            .create()
+        dialog.show()
+        mirrorDialog(dialog)
+    }
+
+    /** The account row's menu: Refresh list, Sign in again (when needed), Remove account. */
+    private fun showProtonAccountMenu(account: ProtonPage.Account) {
+        val enabled = ProtonPage.serverActionsEnabled(protonPageState, account)
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(10))
+        }
+        sheet.addView(label(Strings.t(ProtonPage.ACCOUNT_ACTIONS).uppercase(), 11.5f, MUTED, TypefaceStyle.MEDIUM))
+        val dialog = AlertDialog.Builder(this).setView(sheet).create()
+        for (key in ProtonPage.accountMenu(account)) {
+            val row = label(Strings.t(ProtonPage.ACCOUNT_MENU_LABELS[key] ?: key), 14f, if (enabled) INK else MUTED).apply {
+                setPadding(dp(4), dp(13), dp(4), dp(13))
+                alpha = if (enabled) 1f else 0.5f
+            }
+            if (enabled) {
+                row.setOnClickListener {
+                    dialog.dismiss()
+                    when (key) {
+                        "refresh" -> protonCommand("refresh", profileId = account.id)
+                        "login" -> showProtonAuthDialog(guest = false, profileId = account.id)
+                        else -> showProtonRemoveAccountDialog(account)
+                    }
+                }
+            }
+            sheet.addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+        }
+        dialog.show()
+        mirrorDialog(dialog)
+    }
+
+    /** "Remove account": Cancel · Forget locally · Sign out and remove. */
+    private fun showProtonRemoveAccountDialog(account: ProtonPage.Account) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(Strings.t(ProtonPage.REMOVE_ACCOUNT))
+            .setMessage(Strings.t(ProtonPage.REMOVE_ACCOUNT_CONFIRM))
+            .setNegativeButton(Strings.t(ProtonPage.CANCEL), null)
+            .setNeutralButton(Strings.t(ProtonPage.FORGET_LOCAL)) { _, _ ->
+                if (!protonPageState.blocked) protonCommand("forget", profileId = account.id)
+            }
+            .setPositiveButton(Strings.t(ProtonPage.SIGN_OUT_REMOVE)) { _, _ ->
+                if (!protonPageState.blocked) protonCommand("logout", profileId = account.id)
+            }
+            .create()
+        dialog.show()
+        mirrorDialog(dialog)
+    }
+
+    /** Opens a consent link in the browser; false when no browser took it. */
+    private fun openProtonUrl(url: String): Boolean = try {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    /** The guest / sign-in dialog: consent first, then the reference's fields and links. */
+    private fun showProtonAuthDialog(guest: Boolean, profileId: String? = null) {
+        var accepted = false
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(20), dp(24), dp(8))
+        }
+        box.addView(label(Strings.t(if (guest) ProtonPage.GUEST else ProtonPage.LOGIN), 19f, INK, TypefaceStyle.MEDIUM))
+        val usernameField: EditText?
+        val passwordField: EditText?
+        if (guest) {
+            usernameField = null
+            passwordField = null
+            box.addView(label(Strings.t(ProtonPage.GUEST_EXPLANATION), 13f, INK).apply {
+                setPadding(0, dp(12), 0, 0)
+            })
+        } else {
+            usernameField = protonField(Strings.t(ProtonPage.USERNAME))
+            box.addView(usernameField, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48),
+            ).apply { topMargin = dp(12) })
+            passwordField = protonField(Strings.t(ProtonPage.PASSWORD)).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            box.addView(passwordField, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48),
+            ).apply { topMargin = dp(12) })
+        }
+        box.addView(protonHint(Strings.t(ProtonPage.INDEPENDENT)).apply { setPadding(0, dp(12), 0, 0) })
+        val urlRows = listOf(
+            ProtonPage.TERMS to ProtonPage.TERMS_URL,
+            ProtonPage.PRIVACY_POLICY to ProtonPage.PRIVACY_URL,
+            ProtonPage.VPN_PRIVACY to ProtonPage.VPN_PRIVACY_URL,
+        )
+        for ((labelKey, url) in urlRows) {
+            val row = label(Strings.t(labelKey) + "  \u2197", 13.5f, foxyViolet(), TypefaceStyle.MEDIUM).apply {
+                setPadding(0, dp(10), 0, dp(10))
+                isClickable = true
+                setOnClickListener {
+                    if (!openProtonUrl(url)) {
+                        box.addView(label(url, 12f, MUTED).apply { setTextDirection(View.TEXT_DIRECTION_LTR) },
+                            LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ))
+                    }
+                }
+            }
+            box.addView(row)
+        }
+        var refresh: () -> Unit = {}
+        val check = CheckBox(this).apply {
+            isChecked = false
+            text = Strings.t(ProtonPage.CONSENT)
+            setTextColor(INK)
+            setOnCheckedChangeListener { _, checked ->
+                accepted = checked
+                refresh()
+            }
+        }
+        box.addView(check)
+        val dialog = AlertDialog.Builder(this)
+            .setView(ScrollView(this).apply { addView(box) })
+            .setNegativeButton(Strings.t(ProtonPage.CANCEL), null)
+            .setPositiveButton(Strings.t(if (guest) ProtonPage.AGREE_CONTINUE else ProtonPage.SUBMIT), null)
+            .create()
+        dialog.setOnShowListener {
+            val positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            refresh = { positive.isEnabled = ProtonPage.consentAccepted(accepted) }
+            refresh()
+            positive.setOnClickListener {
+                if (!ProtonPage.consentAccepted(accepted)) return@setOnClickListener
+                if (guest) {
+                    dialog.dismiss()
+                    protonCommand("guest")
+                    return@setOnClickListener
+                }
+                val name = usernameField?.text?.toString().orEmpty()
+                val secret = passwordField?.text?.toString().orEmpty()
+                if (!ProtonPage.credentialsReady(false, name, secret)) return@setOnClickListener
+                val payload = JSONObject().put("username", name).put("password", secret).toString()
+                usernameField?.setText("")
+                passwordField?.setText("")
+                dialog.dismiss()
+                protonCommand("login", profileId = profileId, input = payload)
+            }
+            passwordField?.setOnEditorActionListener { _, _, _ ->
+                positive.performClick()
+                true
+            }
+        }
+        dialog.show()
+        mirrorDialog(dialog)
+    }
 
     /** Localized label for a Foxy relayer provider constant. */
     private fun foxyRelayerProviderLabel(provider: String): String = when (provider.trim().uppercase()) {
