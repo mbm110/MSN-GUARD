@@ -315,8 +315,8 @@ class ProtonEngine(
                         job = fresh
                         cancel = signal
                         running = true
-                        Thread({ run(request, fresh, signal) }, "proton-setup").start()
                         reply = replyWithJob()
+                        Thread({ run(request, fresh, signal) }, "proton-setup").start()
                     }
                     "cancel" -> {
                         val current = job

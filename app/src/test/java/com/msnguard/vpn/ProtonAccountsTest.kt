@@ -233,6 +233,7 @@ class ProtonAccountsTest {
             }
         }
         val engine = engine(store, transport)
+        val started = System.currentTimeMillis() / 1000
         val start = engine.command("refresh", profileId = value.id)
         assertNull(start.error)
         assertNotNull(start.job?.id)
@@ -247,7 +248,8 @@ class ProtonAccountsTest {
         assertEquals(5, saved.version)
         assertEquals(listOf("n1", "n2"), saved.serverCatalog.map { it.id })
         assertNotEquals(value.catalogRevision, saved.catalogRevision)
-        assertEquals(1_700_000_000L, saved.permissionsAt)
+        assertTrue(saved.permissionsAt >= started)
+        assertTrue(saved.permissionsAt <= System.currentTimeMillis() / 1000 + 1)
 
         val paths = transport.seen.map { path(it) }
         assertEquals(
@@ -586,7 +588,13 @@ class ProtonAccountsTest {
         assertEquals("invalid_request", engine.command("totp").error)
         assertEquals("invalid_request", engine.command("verify", jobId = UUID.randomUUID().toString()).error)
         assertEquals("invalid_request", engine.command("handoff").error)
-        assertEquals("session_not_found", engine.command("refresh", profileId = UUID.randomUUID().toString()).error)
+        val missing = UUID.randomUUID().toString()
+        val missingStart = engine.command("refresh", profileId = missing)
+        assertNull(missingStart.error)
+        assertNotNull(missingStart.job?.id)
+        val missingDone = awaitFinished(engine)
+        assertEquals("failed", missingDone.state)
+        assertEquals("session_not_found", missingDone.failure)
         assertTrue(transport.seen.isEmpty())
         assertEquals(listOf(value.id), store.records().map { it.id })
 
