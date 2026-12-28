@@ -42,16 +42,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class ProtonAccountsTest {
 
-    private class FakeTransport(
-        private val handle: (ProtonHttpRequest) -> ProtonHttpResponse,
-    ) : ProtonTransport {
-        val seen: MutableList<ProtonHttpRequest> = Collections.synchronizedList(ArrayList())
-        override fun exchange(request: ProtonHttpRequest, cancel: ProtonCancel?): ProtonHttpResponse {
-            seen.add(request)
-            return handle(request)
-        }
-    }
-
     private val publicKey: String =
         Base64.getEncoder().encodeToString(ByteArray(32) { (it + 1).toByte() })
 
@@ -606,5 +596,15 @@ class ProtonAccountsTest {
             "invalid_request",
             empty.command("choose_server", profileId = value.id, nodeId = tooLong).error,
         )
+    }
+
+    private class FakeTransport(
+        private val handle: (ProtonHttpRequest) -> ProtonHttpResponse,
+    ) : ProtonTransport {
+        val seen: MutableList<ProtonHttpRequest> = Collections.synchronizedList(ArrayList())
+        override fun exchange(request: ProtonHttpRequest, cancel: ProtonCancel?): ProtonHttpResponse {
+            seen.add(request)
+            return handle(request)
+        }
     }
 }
