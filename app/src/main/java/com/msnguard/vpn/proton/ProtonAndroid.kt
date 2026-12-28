@@ -140,17 +140,19 @@ class ProtonOkHttpTransport : ProtonTransport {
         val call = client.newCall(builder.build())
         val hook: () -> Unit = { call.cancel() }
         cancel?.onCancel(hook)
-        try {
-            return call.execute().use { reply -> read(reply) }
+        val outcome = try {
+            call.execute().use { reply -> read(reply) }
         } catch (error: IOException) {
             if (cancel?.isCancelled == true) {
-                return ProtonHttpResponse(transportFailure = "cancelled")
+                ProtonHttpResponse(transportFailure = "cancelled")
+            } else {
+                val (reason, notSubmitted) = protonTransportFailure(error)
+                ProtonHttpResponse(transportFailure = reason, notSubmitted = notSubmitted)
             }
-            val (reason, notSubmitted) = protonTransportFailure(error)
-            ProtonHttpResponse(transportFailure = reason, notSubmitted = notSubmitted)
         } finally {
             cancel?.offCancel(hook)
         }
+        return outcome
     }
 
     private fun read(reply: Response): ProtonHttpResponse {

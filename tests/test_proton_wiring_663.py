@@ -217,7 +217,7 @@ class ProtonWiring(unittest.TestCase):
     def test_the_cancel_reaches_the_http_exchange_in_flight(self):
         api = src(API)
         self.assertIn(
-            "fun exchange(request: ProtonHttpRequest, cancel: ProtonCancel? = null): ProtonHttpResponse",
+            "fun exchange(request: ProtonHttpRequest, cancel: ProtonCancel?): ProtonHttpResponse",
             api,
         )
         self.assertIn("fun onCancel(listener: () -> Unit)", api)

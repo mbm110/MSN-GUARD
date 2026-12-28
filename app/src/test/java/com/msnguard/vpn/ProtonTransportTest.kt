@@ -57,6 +57,7 @@ class ProtonTransportTest {
     fun aUrlOutsideTheApiOriginIsRefusedBeforeAnyNetwork() {
         val response = ProtonOkHttpTransport().exchange(
             ProtonHttpRequest("GET", "https://example.invalid/auth/v4/sessions", emptyMap(), null),
+            null,
         )
         assertNotNull(response.transportFailure)
         assertEquals("api_transport_failed", response.transportFailure)

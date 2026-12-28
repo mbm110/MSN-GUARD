@@ -76,7 +76,7 @@ data class ProtonRecord(
     val keyRecoveryAt: Long = 0,
     val permissionsAt: Long,
 ) {
-    private fun invalid() {
+    private fun invalid(): Nothing {
         throw ProtonFailure("invalid_record")
     }
 

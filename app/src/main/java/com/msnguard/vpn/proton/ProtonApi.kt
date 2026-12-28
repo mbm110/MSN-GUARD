@@ -219,7 +219,7 @@ class ProtonHttpResponse(
 
 fun interface ProtonTransport {
     /** One HTTPS exchange; [cancel] lets the transport drop a call already in flight. */
-    fun exchange(request: ProtonHttpRequest, cancel: ProtonCancel? = null): ProtonHttpResponse
+    fun exchange(request: ProtonHttpRequest, cancel: ProtonCancel?): ProtonHttpResponse
 }
 
 /** What the workflow needs from a running job: progress, the TOTP answer and a verification answer. */
