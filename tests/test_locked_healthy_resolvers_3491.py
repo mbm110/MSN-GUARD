@@ -239,8 +239,8 @@ class EightStillBehavesLikeThreeFourNinety(unittest.TestCase):
 
 class VersionAndShape(unittest.TestCase):
     def test_version_moved_one_step(self):
-        self.assertIn("versionCode = 660", GRADLE)
-        self.assertIn('versionName = "3.5.58"', GRADLE)
+        self.assertIn("versionCode = 661", GRADLE)
+        self.assertIn('versionName = "3.5.59"', GRADLE)
 
 
 if __name__ == "__main__":

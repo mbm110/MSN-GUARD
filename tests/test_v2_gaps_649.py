@@ -37,8 +37,8 @@ MANAGER = read("app", "src", "main", "java", "com", "msnguard", "vpn", "ShardMan
 
 class Version(unittest.TestCase):
     def test_version_is_649_and_3_5_47(self):
-        self.assertIn("versionCode = 660", GRADLE)
-        self.assertIn('versionName = "3.5.58"', GRADLE)
+        self.assertIn("versionCode = 661", GRADLE)
+        self.assertIn('versionName = "3.5.59"', GRADLE)
 
     def test_no_stale_648_pin_survives_elsewhere(self):
         for f in os.listdir(os.path.join(ROOT, "tests")):

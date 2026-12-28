@@ -286,13 +286,13 @@ class Item4Plural(unittest.TestCase):
 
     def test_the_catalogue_size_did_not_change(self):
         # A rename, not an addition.
-        self.assertEqual(STRINGS.count(" to Triple("), 1387)
+        self.assertEqual(STRINGS.count(" to Triple("), 1479)
 
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertIn("versionCode = 660", GRADLE)
-        self.assertIn('versionName = "3.5.58"', GRADLE)
+        self.assertIn("versionCode = 661", GRADLE)
+        self.assertIn('versionName = "3.5.59"', GRADLE)
 
 
 if __name__ == "__main__":

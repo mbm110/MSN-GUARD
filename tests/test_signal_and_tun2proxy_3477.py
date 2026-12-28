@@ -183,8 +183,8 @@ class NothingElseMoved(unittest.TestCase):
         self.assertIn("Hev (mapdns", region)
 
     def test_the_build_is_3_4_77(self):
-        self.assertIn("versionCode = 660", GRADLE)
-        self.assertIn('versionName = "3.5.58"', GRADLE)
+        self.assertIn("versionCode = 661", GRADLE)
+        self.assertIn('versionName = "3.5.59"', GRADLE)
 
 
 if __name__ == "__main__":
