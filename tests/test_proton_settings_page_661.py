@@ -1,4 +1,4 @@
-"""3.5.59 / 661 — the Proton settings page, pinned where it is wired.
+"""3.5.60 / 662 — the Proton settings page, pinned where it is wired.
 
 The page is the reference Proton option set ported row for row into the Foxy
 page's style, and the Proton chain is NOT in this build: every option ends at
@@ -94,8 +94,8 @@ class ProtonPageContract(unittest.TestCase):
 
     def test_version_is_3_5_59_and_code_661(self):
         g = src(GRADLE)
-        self.assertIn('versionName = "3.5.59"', g)
-        self.assertIn("versionCode = 661", g)
+        self.assertIn('versionName = "3.5.60"', g)
+        self.assertIn("versionCode = 662", g)
 
     def test_every_page_string_is_in_both_catalogs(self):
         consts = page_consts(src(PAGE))

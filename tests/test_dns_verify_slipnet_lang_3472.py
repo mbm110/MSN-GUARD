@@ -68,8 +68,8 @@ def catalog_entry(key):
 
 class VersionPins(unittest.TestCase):
     def test_the_build_is_3_4_72(self):
-        self.assertIn("versionCode = 661", GRADLE)
-        self.assertIn('versionName = "3.5.59"', GRADLE)
+        self.assertIn("versionCode = 662", GRADLE)
+        self.assertIn('versionName = "3.5.60"', GRADLE)
 
 
 class Item1ADeadEngineEndsTheWait(unittest.TestCase):

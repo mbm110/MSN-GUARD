@@ -178,8 +178,8 @@ class CoreReach(unittest.TestCase):
 
     def test_version_is_3_5_33(self):
         gradle = (ROOT / 'app/build.gradle.kts').read_text()
-        self.assertIn('versionCode = 661', gradle)
-        self.assertIn('versionName = "3.5.59"', gradle)
+        self.assertIn('versionCode = 662', gradle)
+        self.assertIn('versionName = "3.5.60"', gradle)
 
 
 if __name__ == '__main__':
