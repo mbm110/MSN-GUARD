@@ -1,15 +1,16 @@
 """3.5.60 / 662 — the Proton settings page, pinned where it is wired.
 
 The page is the reference Proton option set ported row for row into the Foxy
-page's style, and the Proton chain is NOT in this build: every option ends at
-one deliberately empty door. These assertions name the real call site of every
-option, and the mutation test proves that deleting a real invocation turns the
-contract red.
+page's style. Its one door (protonCommand) is now wired to the in-process
+engine: the command runs on a worker thread and its snapshot comes back to the
+page. These assertions name the real call site of every option, and the
+mutation test proves that deleting a real invocation turns the contract red.
 
 Four contradictions were resolved by the user and are pinned here as resolved:
 1. the legal texts carry our app's name, not the reference's;
 2. the "guest sign-in unavailable" wording is the Android one;
-3. "verification unsupported" maps to the verification-failed wording;
+3. "verification unsupported" keeps its own wording and never becomes the
+   verification-failed error;
 4. a stop failure is the end: banner + log, no confirmation dialog.
 """
 import re
@@ -153,18 +154,22 @@ class ProtonPageContract(unittest.TestCase):
         ru = src(RU)
         rows = re.findall(r'^\s+"((?:[^"\\]|\\.)*)" to Triple\(', strings, re.M)
         rrows = re.findall(r'^\s+"((?:[^"\\]|\\.)*)" to "', ru, re.M)
-        self.assertEqual(len(rows), 1478)
-        self.assertEqual(len(rrows), 1478)
-        self.assertEqual(len(set(rows)), 1478)
+        self.assertEqual(len(rows), 1479)
+        self.assertEqual(len(rrows), 1479)
+        self.assertEqual(len(set(rows)), 1479)
         self.assertNotIn('"PROTON" to Triple(', strings)
         self.assertIn('"Proton VPN" to Triple(', strings)
         self.assertIn('Strings.t(ProtonPage.TITLE), id = "PROTON"', src(MAIN))
 
-    def test_the_empty_door_is_still_empty(self):
+    def test_the_door_is_wired_to_the_engine_off_the_main_thread(self):
         body = fn(src(MAIN), "    private fun protonCommand(")
         inner = body[body.index(") {") + 3:body.rindex("}")]
         code = "\n".join(l.split("//")[0] for l in inner.splitlines()).strip()
-        self.assertEqual("", code, "the Proton chain is not in this piece")
+        self.assertNotEqual("", code, "the door must call the engine now")
+        self.assertIn("Thread({", code)
+        self.assertIn("ProtonAndroid.engine(", code)
+        self.assertIn("engine.command(", code)
+        self.assertIn("protonMain.post { protonApply(", code)
 
     def test_every_option_makes_its_real_call(self):
         branches = page_branches(src(MAIN))
@@ -221,16 +226,20 @@ class ProtonPageContract(unittest.TestCase):
         )
         self.assertIn('"guest_unavailable" -> GUEST_UNAVAILABLE', src(PAGE))
 
-    def test_resolved_three_verification_unsupported_is_the_verification_error(self):
+    def test_resolved_three_verification_unsupported_keeps_its_own_state(self):
         p = src(PAGE)
+        self.assertIn('"human_verification_expired", "human_verification_failed" -> VERIFICATION_FAILED', p)
         self.assertIn(
-            '"human_verification_expired", "human_verification_failed", "verification_unavailable" -> VERIFICATION_FAILED',
+            '"verification_unavailable" -> if (supported) VERIFICATION_FAILED else VERIFICATION_UNAVAILABLE',
             p,
         )
+        self.assertIn("const val VERIFICATION_UNAVAILABLE =", p)
+        self.assertIn("const val HUMAN_VERIFICATION_SUPPORTED = false", p)
+        self.assertNotIn('"human_verification_expired", "human_verification_failed", "verification_unavailable"', p)
         self.assertNotIn('"verification_unavailable" -> UNAVAILABLE', p)
-        self.assertNotIn("verificationSupported", p)
+        self.assertIn("verificationSupported", p)
         self.assertIn('out.add("verification_hint")', p)
-        self.assertIn('out.add("verify")', p)
+        self.assertIn('if (s.verificationSupported) out.add("verify")', p)
         self.assertNotIn('out.add("verification_unavailable")', p)
         self.assertNotIn('"verification_unavailable" ->', page_branches(src(MAIN)))
 
