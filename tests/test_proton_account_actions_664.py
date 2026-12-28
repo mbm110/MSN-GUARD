@@ -43,6 +43,39 @@ SITE_COUNTS = {
 }
 
 
+def site(action, call, before=""):
+    """One real call site: its action, the call text, and the unique context it sits in."""
+    return (action, call, before + call)
+
+
+# Each of the 18 call sites in MainActivity.kt, pinned by its own context so
+# removing one site cannot be hidden by another site with the same text.
+SITES = (
+    site("get", 'protonCommand("get", jobId = state.job.id)'),
+    site("servers", 'protonCommand("servers", profileId = profileId, offset = offset)'),
+    site("cancel", 'protonCommand("cancel", jobId = next.job.id)'),
+    site("get", 'protonCommand("get")',
+         '// The reference asks for the current state as the panel opens.\n        '),
+    site("cancel", 'protonCommand("cancel", jobId = protonPageState.job.id)',
+         'if (protonPageState.running) '),
+    site("get", 'protonCommand("get")', 'if (!protonPageState.blocked) '),
+    site("cancel", 'protonCommand("cancel", jobId = protonPageState.job.id)',
+         'protonPageState.copy(verificationFailure = null)\n                        '),
+    site("verify", 'protonCommand(\n                            "verify",'),
+    site("totp", 'protonCommand("totp", jobId = protonPageState.job.id, input = code)'),
+    site("select_node", 'protonCommand("select_node", jobId = protonPageState.job.id, nodeId = node.id)'),
+    site("refresh", 'protonCommand("refresh", profileId = account.id)',
+         'if (ProtonPage.serverActionsEnabled(protonPageState, account)) {\n                '),
+    site("choose_server", 'protonCommand("choose_server", profileId = account.id, nodeId = null)'),
+    site("choose_server", 'protonCommand("choose_server", profileId = account.id, nodeId = server.id)'),
+    site("refresh", 'protonCommand("refresh", profileId = account.id)', '"refresh" -> '),
+    site("forget", 'protonCommand("forget", profileId = account.id)'),
+    site("logout", 'protonCommand("logout", profileId = account.id)'),
+    site("guest", 'protonCommand("guest")'),
+    site("login", 'protonCommand("login", profileId = profileId, input = payload)'),
+)
+
+
 def src(path):
     return path.read_text(encoding="utf-8")
 
@@ -125,30 +158,17 @@ class AccountActionsReachTheEngine(unittest.TestCase):
     def test_the_page_site_count_is_pinned_and_each_call_matters(self):
         m = src(MAIN)
         self.assertEqual(SITE_COUNTS, sites(m))
-        live = body(m)
-        calls = [
-            'protonCommand("get")',
-            'protonCommand("get", jobId = state.job.id)',
-            'protonCommand("cancel", jobId = next.job.id)',
-            'protonCommand("cancel", jobId = protonPageState.job.id)',
-            'protonCommand(\n                            "verify",',
-            'protonCommand("totp", jobId = protonPageState.job.id, input = code)',
-            'protonCommand("select_node", jobId = protonPageState.job.id, nodeId = node.id)',
-            'protonCommand("refresh", profileId = account.id)',
-            'protonCommand("choose_server", profileId = account.id, nodeId = null)',
-            'protonCommand("choose_server", profileId = account.id, nodeId = server.id)',
-            'protonCommand("forget", profileId = account.id)',
-            'protonCommand("logout", profileId = account.id)',
-            'protonCommand("guest")',
-            'protonCommand("login", profileId = profileId, input = payload)',
-            'protonCommand("servers", profileId = profileId, offset = offset)',
-        ]
-        for call in calls:
-            with self.subTest(call=call):
-                self.assertIn(call, live)
-        for call in calls:
-            with self.subTest(removed=call):
-                self.assertNotEqual(SITE_COUNTS, sites(live.replace(call, "")))
+        self.assertEqual(18, len(SITES))
+        for action, call, context in SITES:
+            with self.subTest(site=context):
+                # The context must match exactly one place in the real source.
+                self.assertEqual(1, m.count(context))
+                self.assertEqual(1, context.count(call))
+                # Removing this one site lowers its own action count by exactly one.
+                mutated = m.replace(context, context.replace(call, "", 1))
+                counts = sites(mutated)
+                self.assertEqual(SITE_COUNTS[action] - 1, counts.get(action, 0))
+                self.assertNotEqual(SITE_COUNTS, counts)
 
     def test_the_servers_page_helper_is_the_only_servers_call(self):
         m = src(MAIN)
