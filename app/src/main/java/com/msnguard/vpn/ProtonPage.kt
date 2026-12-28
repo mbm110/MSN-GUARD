@@ -246,7 +246,7 @@ internal object ProtonPage {
     val OPTION_IDS: List<String> = listOf(
         "privacy", "guest", "login", "add_account", "refresh_status", "cancel_job",
         "progress", "result_unconfirmed", "status", "totp", "verification_hint",
-        "verification_unavailable", "verify", "choose_node", "node_row", "empty", "account_row", "server_section",
+        "verify", "choose_node", "node_row", "empty", "account_row", "server_section",
         "error_banner", "remote_unknown_banner", "verification_error_code",
         "warp_fallback_hint", "failed_step", "api_status",
     )
@@ -318,8 +318,6 @@ internal object ProtonPage {
         val currentStatus: String? = null,
         val currentStatusLive: Boolean = false,
         val guestLoginSupported: Boolean = true,
-        /** This build has no human-verification flow yet: the page must not offer it. */
-        val verificationSupported: Boolean = false,
         val totp: String = "",
         val query: String = "",
     ) {
@@ -355,9 +353,6 @@ internal object ProtonPage {
     /** The page's status line, or null when the reference shows none. */
     fun statusText(s: State): String? {
         if (s.launchUnconfirmed) return null
-        // Reference hides the status line when the job failed only because this
-        // build cannot do human verification; the banner carries the reason.
-        if (s.state == "failed" && s.job.failure == "verification_unavailable" && !s.verificationSupported) return null
         return when (s.state) {
             "running" -> WORKING
             "waiting_totp" -> WAITING_TOTP
@@ -405,13 +400,8 @@ internal object ProtonPage {
         if (statusText(s) != null) out.add("status")
         if (s.state == "waiting_totp" && !s.launchUnconfirmed) out.add("totp")
         if (s.state == "waiting_verification" && !s.launchUnconfirmed) {
-            if (s.verificationSupported) {
-                out.add("verification_hint")
-                out.add("verify")
-            } else {
-                // Reference keeps the unsupported case apart: a message, no button.
-                out.add("verification_unavailable")
-            }
+            out.add("verification_hint")
+            out.add("verify")
         }
         if (s.state == "waiting_node" && !s.launchUnconfirmed) {
             out.add("choose_node")
@@ -453,10 +443,7 @@ internal object ProtonPage {
         "revocation_failed_remote_state_unknown" -> REMOTE_UNKNOWN
         "rate_limited" -> RATE_LIMITED
         "api_timeout", "api_transport_failed", "api_tls_failed" -> NETWORK
-        "human_verification_expired", "human_verification_failed" -> VERIFICATION_FAILED
-        // Kept apart from the verification-failed wording: this build cannot do
-        // the verification at all, so it says so as "not available here".
-        "verification_unavailable" -> UNAVAILABLE
+        "human_verification_expired", "human_verification_failed", "verification_unavailable" -> VERIFICATION_FAILED
         "verification_network_failed", "verification_proxy_unavailable" -> VERIFICATION_FAILED
         "warp_identity_required", "identity_required" -> FALLBACK_ACCOUNT
         "underlay_unavailable", "underlay_start_failed", "warp_fallback_timeout",

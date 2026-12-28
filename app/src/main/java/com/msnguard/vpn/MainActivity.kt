@@ -18117,7 +18117,6 @@ class MainActivity : Activity() {
                     )
                     add(label(Strings.t(ProtonPage.VERIFICATION_HINT), 13f, INK), 12)
                 }
-                "verification_unavailable" -> add(label(Strings.t(ProtonPage.UNAVAILABLE), 13f, INK), 12)
                 "verify" -> add(protonButton(Strings.t(ProtonPage.VERIFY), 1) {
                     if (!protonPageState.blocked) {
                         protonCommand(

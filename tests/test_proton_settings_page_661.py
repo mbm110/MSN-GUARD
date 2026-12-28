@@ -75,7 +75,6 @@ REQUIRED = {
     "status": ["ProtonPage.statusText(protonPageState)"],
     "totp": ["submitProtonTotp()"],
     "verification_hint": ["ProtonPage.VERIFICATION_HINT", "protonLogOnce("],
-    "verification_unavailable": ["Strings.t(ProtonPage.UNAVAILABLE)"],
     "verify": ['"verify"', "protonPageState.job.challengeId"],
     "choose_node": ["ProtonPage.CHOOSE_NODE"],
     "node_row": ["protonNodeRow(node)"],
@@ -222,16 +221,18 @@ class ProtonPageContract(unittest.TestCase):
         )
         self.assertIn('"guest_unavailable" -> GUEST_UNAVAILABLE', src(PAGE))
 
-    def test_corrected_three_verification_unsupported_stays_apart(self):
+    def test_resolved_three_verification_unsupported_is_the_verification_error(self):
         p = src(PAGE)
-        self.assertIn('"verification_unavailable" -> UNAVAILABLE', p)
-        self.assertIn('"human_verification_expired", "human_verification_failed" -> VERIFICATION_FAILED', p)
-        self.assertNotIn('"verification_unavailable" -> VERIFICATION_FAILED', p)
-        self.assertIn('if (s.verificationSupported) {', p)
-        self.assertIn('out.add("verification_unavailable")', p)
-        branches = page_branches(src(MAIN))
-        self.assertIn("Strings.t(ProtonPage.UNAVAILABLE)", branches["verification_unavailable"])
-        self.assertNotIn("String.t(", branches["verification_unavailable"])
+        self.assertIn(
+            '"human_verification_expired", "human_verification_failed", "verification_unavailable" -> VERIFICATION_FAILED',
+            p,
+        )
+        self.assertNotIn('"verification_unavailable" -> UNAVAILABLE', p)
+        self.assertNotIn("verificationSupported", p)
+        self.assertIn('out.add("verification_hint")', p)
+        self.assertIn('out.add("verify")', p)
+        self.assertNotIn('out.add("verification_unavailable")', p)
+        self.assertNotIn('"verification_unavailable" ->', page_branches(src(MAIN)))
 
     def test_resolved_four_a_stop_is_banner_and_log_with_no_dialog(self):
         branches = page_branches(src(MAIN))
