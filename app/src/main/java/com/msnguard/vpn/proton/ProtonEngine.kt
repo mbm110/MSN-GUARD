@@ -3,6 +3,9 @@ package com.msnguard.vpn.proton
 import org.json.JSONObject
 import java.util.UUID
 
+/** A page's request bytes are tiny; anything bigger is refused before parsing. */
+const val MAX_INPUT_BYTES = 40 * 1024
+
 /** The page-facing picture of one setup job. */
 data class ProtonJobView(
     val id: String,
@@ -129,6 +132,21 @@ class ProtonJob(val id: String = UUID.randomUUID().toString()) : ProtonInteracti
         }
     }
 
+    /** The job's end with no account left behind: forget and sign-out. */
+    fun finishRemoved() {
+        synchronized(gate) {
+            waitingKind = null
+            waitingChallenge = null
+            waitingExpiresAt = null
+            answer = null
+            challengeId = null
+            profileId = null
+            state = "completed"
+            phase = "complete"
+            gate.notifyAll()
+        }
+    }
+
     private fun waitFor(kind: String, challenge: String?, seconds: Long, cancel: ProtonCancel): String {
         val expires = System.currentTimeMillis() + seconds * 1000L
         synchronized(gate) {
@@ -175,9 +193,11 @@ class ProtonJob(val id: String = UUID.randomUUID().toString()) : ProtonInteracti
 }
 
 /**
- * The one job slot of the Proton setup: starts guest and sign-in jobs, carries
- * the page's answers to them, and hands the page a snapshot. Nothing here opens
- * a connection; a finished job is a saved, encrypted account record.
+ * The one job slot of the Proton setup: starts guest, sign-in, refresh and
+ * sign-out jobs, answers the local account actions (server pages, server
+ * choice, forget) from the sealed records, carries the page's answers to a
+ * running job, and hands the page a snapshot. Nothing here opens a connection;
+ * a finished job is a saved, encrypted account record.
  */
 class ProtonEngine(
     private val store: ProtonStore,
@@ -192,6 +212,10 @@ class ProtonEngine(
         val profiles: List<AccountSummary>,
         val unreadable: Set<String>,
         val error: String?,
+        val servers: List<ProtonNodeMeta> = emptyList(),
+        val serverOffset: Int = 0,
+        val serverTotal: Int = 0,
+        val serverRevision: String? = null,
     )
 
     private val lock = Any()
@@ -200,20 +224,22 @@ class ProtonEngine(
     private var running = false
 
     fun snapshot(error: String? = null): Snapshot {
-        var view: ProtonJobView? = null
+        if (error != null) return Snapshot(null, emptyList(), emptySet(), error)
+        synchronized(lock) {
+            return replyWithJob()
+        }
+    }
+
+    private fun replyWithJob(): Snapshot {
+        val view = job?.view()
         var profiles: List<AccountSummary> = emptyList()
         var unreadable: Set<String> = emptySet()
-        var failure = error
-        synchronized(lock) {
-            view = job?.view()
-            if (failure == null) {
-                try {
-                    profiles = store.summaries()
-                    unreadable = store.unreadable()
-                } catch (item: ProtonFailure) {
-                    failure = item.reason
-                }
-            }
+        var failure: String? = null
+        try {
+            profiles = store.summaries()
+            unreadable = store.unreadable()
+        } catch (item: ProtonFailure) {
+            failure = item.reason
         }
         return Snapshot(view, profiles, unreadable, failure)
     }
@@ -225,18 +251,57 @@ class ProtonEngine(
         challengeId: String? = null,
         nodeId: String? = null,
         input: String? = null,
+        offset: Int = 0,
     ): Snapshot {
-        var error: String? = null
+        var refusal: String? = null
+        var reply: Snapshot? = null
         synchronized(lock) {
             try {
+                validate(action, profileId, jobId, challengeId, nodeId, input, offset)
                 when (action) {
-                    "get" -> {
-                        val current = job
-                        if (jobId != null && (current == null || current.id != jobId)) {
-                            throw ProtonFailure("job_not_found")
-                        }
+                    "servers" -> {
+                        val id = profileId ?: throw ProtonFailure("missing_profile")
+                        val record = store.load(id)
+                        var catalog = record.serverCatalog
+                        if (nodeId != null) catalog = catalog.filter { it.id == nodeId }
+                        val total = catalog.size
+                        if (offset > total) throw ProtonFailure("invalid_request")
+                        reply = Snapshot(
+                            job = null,
+                            profiles = emptyList(),
+                            unreadable = emptySet(),
+                            error = null,
+                            servers = catalog.drop(offset).take(CATALOG_PAGE_SIZE),
+                            serverOffset = offset,
+                            serverTotal = total,
+                            serverRevision = record.catalogRevision,
+                        )
                     }
-                    "guest", "login" -> {
+                    "choose_server" -> {
+                        if (running) throw ProtonFailure("job_busy")
+                        val id = profileId ?: throw ProtonFailure("missing_profile")
+                        val record = store.load(id)
+                        if (nodeId != null && record.serverCatalog.none { it.id == nodeId }) {
+                            throw ProtonFailure("invalid_node")
+                        }
+                        store.save(record.copy(version = 5, serverId = nodeId))
+                        val done = ProtonJob()
+                        done.finish(id, null, false)
+                        job = done
+                        cancel = ProtonCancel()
+                        reply = replyWithJob()
+                    }
+                    "forget" -> {
+                        if (running) throw ProtonFailure("job_busy")
+                        val id = profileId ?: throw ProtonFailure("missing_profile")
+                        ProtonWorkflow.forget(store, id)
+                        val done = ProtonJob()
+                        done.finishRemoved()
+                        job = done
+                        cancel = ProtonCancel()
+                        reply = replyWithJob()
+                    }
+                    "guest", "login", "refresh", "logout" -> {
                         if (running) throw ProtonFailure("job_busy")
                         val request = ProtonRequest(
                             action = action,
@@ -251,6 +316,7 @@ class ProtonEngine(
                         cancel = signal
                         running = true
                         Thread({ run(request, fresh, signal) }, "proton-setup").start()
+                        reply = replyWithJob()
                     }
                     "cancel" -> {
                         val current = job
@@ -262,27 +328,105 @@ class ProtonEngine(
                         if (current == null || current.id != jobId) throw ProtonFailure("job_not_found")
                         current.deliver(action, challengeId, input.orEmpty())
                     }
+                    "get" -> {
+                        val current = job
+                        if (jobId != null && (current == null || current.id != jobId)) {
+                            throw ProtonFailure("job_not_found")
+                        }
+                    }
                     else -> throw ProtonFailure("invalid_request")
                 }
+                if (reply == null) reply = replyWithJob()
             } catch (failure: ProtonFailure) {
-                error = failure.reason
+                refusal = failure.reason
             }
         }
-        return snapshot(error)
+        if (refusal != null) return Snapshot(null, emptyList(), emptySet(), refusal)
+        return reply ?: Snapshot(null, emptyList(), emptySet(), "invalid_request")
+    }
+
+    /** The request's own shape is checked before any file, thread or socket is touched. */
+    private fun validate(
+        action: String,
+        profileId: String?,
+        jobId: String?,
+        challengeId: String?,
+        nodeId: String?,
+        input: String?,
+        offset: Int,
+    ) {
+        val allowed = setOf(
+            "guest", "login", "get", "cancel", "totp", "verify", "select_node",
+            "refresh", "logout", "forget", "servers", "choose_server",
+        )
+        val needsJob = action == "cancel" || action == "totp" || action == "verify" || action == "select_node"
+        val needsProfile = action == "refresh" || action == "logout" || action == "forget" ||
+            action == "servers" || action == "choose_server"
+        val badProfile = profileId != null && !validUuid(profileId)
+        val badJob = jobId != null && !validUuid(jobId)
+        val badChallenge = challengeId != null && !validUuid(challengeId)
+        val badNode = nodeId != null && !validServerId(nodeId)
+        if (action !in allowed || badProfile || badJob || badChallenge || badNode ||
+            offset < 0 || offset > MAX_CATALOG_NODES || (offset != 0 && action != "servers") ||
+            (needsJob && jobId == null) || (needsProfile && profileId == null) ||
+            (action == "verify" && challengeId == null) || (action == "select_node" && nodeId == null)
+        ) {
+            throw ProtonFailure("invalid_request")
+        }
+        val bytes = input?.toByteArray(Charsets.UTF_8)?.size ?: 0
+        if (bytes > MAX_INPUT_BYTES ||
+            (action != "login" && action != "totp" && action != "verify" && !input.isNullOrEmpty())
+        ) {
+            throw ProtonFailure("invalid_sensitive_input")
+        }
     }
 
     private fun run(request: ProtonRequest, target: ProtonJob, signal: ProtonCancel) {
         var result: String? = null
+        var removed = false
         var error: ProtonFailure? = null
+        var opened: ProtonClient? = null
         try {
-            val client = ProtonClient(transport, device.identity(), device, ProtonSession())
-            result = ProtonWorkflow.provision(client, request, request.input, store, target, signal, selectedId())
+            val built = ProtonClient(transport, device.identity(), device, ProtonSession())
+            opened = built
+            when (request.action) {
+                "refresh" -> result = ProtonWorkflow.refresh(
+                    built,
+                    request.profileId ?: throw ProtonFailure("missing_profile"),
+                    store,
+                    target,
+                    signal,
+                )
+                "logout" -> {
+                    ProtonWorkflow.logout(
+                        built,
+                        request.profileId ?: throw ProtonFailure("missing_profile"),
+                        store,
+                        target,
+                        signal,
+                    )
+                    removed = true
+                }
+                else -> result = ProtonWorkflow.provision(
+                    built, request, request.input, store, target, signal, selectedId(),
+                )
+            }
         } catch (failure: ProtonFailure) {
             error = failure
         } catch (_: Throwable) {
             error = ProtonFailure("worker_failed_remote_state_unknown")
         }
-        target.finish(result, error, signal.isCancelled)
+        val client = opened
+        if (error != null && client != null) {
+            val cleanup = ProtonCancel()
+            val clean = if (request.action == "refresh") {
+                client.revokeRetired(cleanup)
+            } else {
+                client.revokeAll(cleanup)
+            }
+            if (!clean) error = ProtonFailure("cleanup_failed_remote_state_unknown")
+        }
+        if (removed) target.finishRemoved() else target.finish(result, error, signal.isCancelled)
         synchronized(lock) {
             running = false
         }

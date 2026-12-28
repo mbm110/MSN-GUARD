@@ -339,4 +339,265 @@ object ProtonWorkflow {
             store.save(current)
         }
     }
+
+    // ── saved-account actions ──────────────────────────────────────────────
+
+    private fun removalRecords(store: ProtonStore, id: String): List<ProtonRecord> {
+        val target = try {
+            store.load(id)
+        } catch (failure: ProtonFailure) {
+            if (failure.reason == "session_not_found") return emptyList()
+            throw failure
+        }
+        return store.records()
+            .filter { it.session.userId == target.session.userId }
+            .sortedWith(compareBy<ProtonRecord>({ it.id == id }, { it.id }))
+    }
+
+    private fun removeLocal(store: ProtonStore, id: String) {
+        try {
+            store.delete(id)
+        } catch (failure: ProtonFailure) {
+            if (failure.reason != "session_not_found") throw failure
+        }
+    }
+
+    /** Local-only removal: the account record and every record sharing its user id. */
+    fun forget(store: ProtonStore, id: String) {
+        val records = removalRecords(store, id)
+        val ids = if (records.isEmpty()) listOf(id) else records.map { it.id }
+        for (item in ids) removeLocal(store, item)
+    }
+
+    /** Sign-out: mark every owned record pending, revoke every handle, then remove the records. */
+    fun logout(
+        client: ProtonClient,
+        id: String,
+        store: ProtonStore,
+        interaction: ProtonInteraction,
+        cancel: ProtonCancel,
+    ) {
+        cancel.throwIfCancelled()
+        val records = removalRecords(store, id)
+        for (record in records) store.save(record.copy(rotationPending = true))
+        interaction.phase("session_revoke")
+        val revoked = HashSet<String>()
+        for (record in records.reversed()) {
+            val handles = ArrayList<ProtonRetired>()
+            handles.addAll(record.retiredSessions)
+            retiredHandle(record.session, record.apiIdentity)?.let { handles.add(it) }
+            for (handle in handles) {
+                if (!revoked.add(handle.session.uid)) continue
+                cancel.throwIfCancelled()
+                client.identity = handle.apiIdentity
+                client.session = handle.session
+                if (!client.revokeAll(cancel)) {
+                    throw ProtonFailure("revocation_failed_remote_state_unknown")
+                }
+            }
+        }
+        if (records.isEmpty()) {
+            removeLocal(store, id)
+        } else {
+            for (record in records) removeLocal(store, record.id)
+        }
+    }
+
+    /** Explicit account refresh: recover a saved session if needed, then reload permissions and the directory. */
+    fun refresh(
+        client: ProtonClient,
+        id: String,
+        store: ProtonStore,
+        interaction: ProtonInteraction,
+        cancel: ProtonCancel,
+    ): String {
+        cancel.throwIfCancelled()
+        val record = store.load(id)
+        if (record.rotationPending) throw ProtonFailure("reauthentication_required")
+        client.session = record.session
+        client.identity = record.apiIdentity
+        val access = ProtonAccess(client, store, record)
+        access.cleanup(cancel)
+        access.permissions(interaction, cancel)
+        access.directory(interaction, cancel)
+        access.record = access.record.copy(
+            version = 5,
+            serverId = access.record.selectedServer(),
+        )
+        access.save(cancel)
+        client.session = ProtonSession()
+        return access.record.id
+    }
+
+    /**
+     * Protected requests on a saved account. The rotation journal is written
+     * before the one refresh request; a known replacement is saved before any
+     * further protected operation, and a failed refresh keeps whatever handle
+     * it created for explicit cleanup only.
+     */
+    private class ProtonAccess(
+        private val client: ProtonClient,
+        private val store: ProtonStore,
+        var record: ProtonRecord,
+    ) {
+        private var recovered = false
+
+        private fun check(cancel: ProtonCancel) {
+            cancel.throwIfCancelled()
+        }
+
+        fun cleanup(cancel: ProtonCancel) {
+            while (true) {
+                check(cancel)
+                val handle = record.retiredSessions.firstOrNull() ?: break
+                val cleanupClient = client.forHandle(handle.apiIdentity, handle.session)
+                if (!cleanupClient.revokeAll(cancel)) {
+                    throw ProtonFailure("cleanup_failed_remote_state_unknown")
+                }
+                record = record.copy(retiredSessions = record.retiredSessions.drop(1))
+                store.save(record)
+                check(cancel)
+            }
+        }
+
+        private fun recover(interaction: ProtonInteraction, cancel: ProtonCancel) {
+            check(cancel)
+            if (recovered || record.rotationPending || client.uncertain) throw ProtonFailure("reauthentication_required")
+            recovered = true
+            record = record.copy(rotationPending = true)
+            store.save(record)
+            try {
+                ProtonWorkflow.refreshSession(client, interaction, cancel)
+            } catch (error: ProtonFailure) {
+                if (client.session.uid != record.session.uid ||
+                    client.session.accessToken != record.session.accessToken
+                ) {
+                    retiredHandle(client.session, client.identity)?.let { handle ->
+                        val kept = record.retiredSessions.filter { it.session.uid != handle.session.uid }
+                        record = record.copy(retiredSessions = kept + handle)
+                        store.save(record)
+                    }
+                }
+                client.retired.clear()
+                throw error
+            }
+            client.session.validate()
+            if (client.session.userId != record.session.userId) {
+                throw ProtonFailure("protected_user_mismatch")
+            }
+            var updated = record.copy(session = client.session)
+            if (record.session.uid != client.session.uid) {
+                updated = updated.copy(
+                    version = 5,
+                    serverId = updated.selectedServer(),
+                    certificateChain = "",
+                    expiresAt = 0,
+                    refreshAt = 0,
+                )
+            }
+            var handles = updated.retiredSessions
+            for (retired in client.retired) {
+                if (handles.any { it.session.uid == retired.uid }) continue
+                retiredHandle(retired, client.identity)?.let { handles = handles + it }
+            }
+            updated = updated.copy(retiredSessions = handles, rotationPending = false)
+            record = updated
+            store.save(record)
+            client.retired.clear()
+            check(cancel)
+            cleanup(cancel)
+        }
+
+        private fun get(
+            path: String,
+            interaction: ProtonInteraction,
+            cancel: ProtonCancel,
+        ): JSONObject {
+            check(cancel)
+            return try {
+                client.request("GET", path, null, interaction, cancel)
+            } catch (error: ProtonFailure) {
+                if (error.httpStatus == 401 && !client.uncertain && !recovered) {
+                    recover(interaction, cancel)
+                    client.request("GET", path, null, interaction, cancel)
+                } else {
+                    throw error
+                }
+            }
+        }
+
+        fun permissions(
+            interaction: ProtonInteraction,
+            cancel: ProtonCancel,
+        ) {
+            check(cancel)
+            val guest = record.identity == "guest"
+            val result = try {
+                ProtonWorkflow.permissions(client, interaction, cancel, record.session.userId, guest)
+            } catch (error: ProtonFailure) {
+                if (error.httpStatus == 401 && !client.uncertain && !recovered) {
+                    recover(interaction, cancel)
+                    ProtonWorkflow.permissions(client, interaction, cancel, record.session.userId, guest)
+                } else {
+                    throw error
+                }
+            }
+            val oldTier = record.maxTier
+            record = record.copy(maxTier = result)
+            if (oldTier != record.maxTier) {
+                record = record.copy(
+                    version = 5,
+                    serverId = record.selectedServer(),
+                    certificateChain = "",
+                    expiresAt = 0,
+                    refreshAt = 0,
+                )
+            }
+            record = record.copy(
+                version = 5,
+                serverId = record.selectedServer(),
+                permissionsAt = System.currentTimeMillis() / 1000,
+            )
+            if (oldTier != record.maxTier) save(cancel)
+        }
+
+        fun directory(
+            interaction: ProtonInteraction,
+            cancel: ProtonCancel,
+        ) {
+            interaction.phase("directory")
+            check(cancel)
+            val config = get("/vpn/v2/clientconfig", interaction, cancel)
+            val ports = config.optJSONObject("DefaultPorts")
+                ?.optJSONObject("WireGuard")
+                ?.optJSONArray("UDP")
+            if (ports == null) throw ProtonFailure("invalid_client_configuration")
+            val directory = try {
+                client.directory(null, interaction, cancel)
+            } catch (error: ProtonFailure) {
+                if (error.httpStatus == 401 && !client.uncertain && !recovered) {
+                    recover(interaction, cancel)
+                    client.directory(null, interaction, cancel)
+                } else {
+                    throw error
+                }
+            }
+            check(cancel)
+            val data = directory.first ?: throw ProtonFailure("invalid_server_directory")
+            val configBody = JSONObject().put("DefaultPorts", config.opt("DefaultPorts"))
+            val nodes = ProtonDirectory.collectForTier(data, configBody, record.maxTier)
+            record = record.copy(
+                version = 5,
+                serverId = record.selectedServer(),
+                serverCatalog = nodes.map { it.meta },
+                catalogRevision = UUID.randomUUID().toString(),
+            )
+        }
+
+        fun save(cancel: ProtonCancel) {
+            check(cancel)
+            store.save(record)
+            check(cancel)
+        }
+    }
 }

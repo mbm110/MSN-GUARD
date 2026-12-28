@@ -17937,9 +17937,9 @@ class MainActivity : Activity() {
     //
     // The Proton page is the reference Proton option set ported row for row
     // into the Foxy page's style: same order, same defaults, same wording, same
-    // consent gate. The Proton chain is NOT in this build (the page is the
-    // whole piece), so every option below ends at protonCommand — the one
-    // deliberately empty door the chain piece will fill.
+    // consent gate. Account actions (refresh, server choice, forget, sign-out, node choice)
+    // run on the in-process engine through protonCommand; the connection chain
+    // itself is not part of this piece.
 
     private var protonSettingPage: View? = null
     private var protonPageState: ProtonPage.State = ProtonPage.State()
@@ -17954,8 +17954,24 @@ class MainActivity : Activity() {
     /** The live verification failure (job id to engine code); a cancel clears it. */
     private var protonVerification: Pair<String, String>? = null
 
-    /** The actions the engine answers in this piece; the rest stay the chain's. */
-    private val protonWiredActions = setOf("get", "guest", "login", "cancel", "totp", "verify", "select_node")
+    /** Account files the store reported unreadable on the last status reply. */
+    private var protonUnreadable: Set<String> = emptySet()
+
+    /** Server pages read for the selected account during this page visit. */
+    private val protonServerLoaded = HashSet<String>()
+    private val protonServerPending = HashSet<String>()
+    private val protonServerInvalid = HashSet<String>()
+    private val protonServerPages = HashMap<String, ArrayList<ProtonPage.Server>>()
+    private val protonServerMeta = HashMap<String, Pair<Int, String>>()
+
+    /** Job ids whose completion was already applied to the page. */
+    private val protonCompletedJobs = HashSet<String>()
+
+    /** The actions the engine answers; every page command uses one of them. */
+    private val protonWiredActions = setOf(
+        "get", "guest", "login", "cancel", "totp", "verify", "select_node",
+        "refresh", "logout", "forget", "servers", "choose_server",
+    )
 
     /** Polls the running job every two seconds, as the reference panel does. */
     private val protonPoll = Runnable {
@@ -17983,6 +17999,7 @@ class MainActivity : Activity() {
         challengeId: String? = null,
         nodeId: String? = null,
         input: String? = null,
+        offset: Int = 0,
     ) {
         val context = applicationContext
         protonPageState = protonPageState.copy(busy = true, error = null)
@@ -17993,7 +18010,7 @@ class MainActivity : Activity() {
             try {
                 val engine = ProtonAndroid.engine(context)
                 snapshot = if (action in protonWiredActions) {
-                    engine.command(action, profileId, jobId, challengeId, nodeId, input)
+                    engine.command(action, profileId, jobId, challengeId, nodeId, input, offset)
                 } else {
                     engine.snapshot("unavailable")
                 }
@@ -18004,12 +18021,44 @@ class MainActivity : Activity() {
             }
             val reply = snapshot
             val refused = failure
-            protonMain.post { protonApply(reply, refused) }
+            protonMain.post { protonApply(reply, refused, action, profileId, offset) }
         }, "proton-command").start()
     }
 
+    /** One page of an account's saved server list, read by the engine from local storage. */
+    private fun protonServersPage(profileId: String, offset: Int) {
+        protonCommand("servers", profileId = profileId, offset = offset)
+    }
+
+    /** Starts reading the selected account's saved list once per page visit. */
+    private fun protonLoadServers() {
+        if (protonSettingPage == null) return
+        val state = protonPageState
+        val account = state.selectedAccount() ?: return
+        val id = account.id
+        if (!ProtonPage.shouldLoadServers(
+                account = account,
+                blocked = state.blocked,
+                loaded = protonServerLoaded.contains(id),
+                pending = protonServerPending.contains(id),
+            )
+        ) {
+            return
+        }
+        protonServerPending.add(id)
+        protonServerPages[id] = ArrayList()
+        protonServerMeta.remove(id)
+        protonServersPage(id, 0)
+    }
+
     /** Writes one engine snapshot back onto the page. */
-    private fun protonApply(snapshot: ProtonEngine.Snapshot?, failure: String?) {
+    private fun protonApply(
+        snapshot: ProtonEngine.Snapshot?,
+        failure: String?,
+        action: String?,
+        profileId: String?,
+        offset: Int,
+    ) {
         val current = protonPageState
         val error = snapshot?.error ?: failure
         val view = snapshot?.job
@@ -18025,10 +18074,10 @@ class MainActivity : Activity() {
                 apiCode = view.apiCode,
                 httpStatus = view.httpStatus,
             )
-        } else if (!current.launchUnconfirmed && (error == null || error == "job_not_found")) {
+        } else if (!current.launchUnconfirmed && action != "servers" && (error == null || error == "job_not_found")) {
             job = ProtonPage.Job()
         }
-        val accounts = if (snapshot != null && error == null) {
+        val accounts = if (snapshot != null && error == null && action != "servers") {
             snapshot.profiles.map { profile ->
                 ProtonPage.Account(
                     id = profile.id,
@@ -18043,14 +18092,83 @@ class MainActivity : Activity() {
         } else {
             current.accounts
         }
+        val alive = accounts.map { it.id }.toSet()
+        var servers = if (snapshot != null && error == null && action != "servers") {
+            current.servers.filterKeys { it in alive }
+        } else {
+            current.servers
+        }
+        val finishedJob = job.id
+        val completed = job.state == "completed" && finishedJob != null &&
+            protonCompletedJobs.add(finishedJob)
+        if (completed && action != "choose_server") {
+            protonServerLoaded.clear()
+            protonServerPending.clear()
+            protonServerPages.clear()
+            protonServerMeta.clear()
+            protonServerInvalid.clear()
+        }
+        if (snapshot != null && error == null && action != "servers") {
+            protonUnreadable = snapshot.unreadable
+        }
+        var continueAccount: String? = null
+        var continueOffset = 0
+        if (action == "servers" && profileId != null && protonServerPending.contains(profileId)) {
+            val pending = protonServerPages.getOrPut(profileId) { ArrayList() }
+            val page = snapshot?.servers?.map { node ->
+                ProtonPage.Server(id = node.id, name = node.name, country = node.country, city = node.city)
+            }
+            val accepted = snapshot != null && error == null && page != null &&
+                ProtonPage.acceptServerPage(
+                    expectedOffset = offset,
+                    servers = page,
+                    offset = snapshot.serverOffset,
+                    total = snapshot.serverTotal,
+                    revision = snapshot.serverRevision,
+                    known = protonServerMeta[profileId],
+                )
+            if (accepted && snapshot != null && page != null) {
+                val total = snapshot.serverTotal
+                val revision = snapshot.serverRevision
+                if (offset == 0 && revision != null) protonServerMeta[profileId] = total to revision
+                pending.addAll(page)
+                if (offset + page.size < total) {
+                    continueAccount = profileId
+                    continueOffset = offset + page.size
+                } else {
+                    protonServerPending.remove(profileId)
+                    protonServerLoaded.add(profileId)
+                    protonServerMeta.remove(profileId)
+                    protonServerPages.remove(profileId)
+                    protonServerInvalid.remove(profileId)
+                    servers = servers + (profileId to pending.toList())
+                }
+            } else {
+                protonServerPending.remove(profileId)
+                protonServerLoaded.add(profileId)
+                protonServerPages.remove(profileId)
+                protonServerMeta.remove(profileId)
+                protonServerInvalid.add(profileId)
+                servers = servers - profileId
+            }
+        }
         val verified = protonVerification
-        val selected = if (job.state == "completed" && job.profileId != null) job.profileId else current.selectedId
+        val carried = current.selectedId ?: ProtonAndroid.selectedId
+        val offered = if (completed && job.profileId != null) job.profileId else carried
+        val selected = ProtonPage.keepSelection(offered, accounts)
         if (selected != current.selectedId) ProtonAndroid.selectedId = selected
+        val serverChanged = if (action == "choose_server" && error == null && job.state == "completed") {
+            profileId ?: current.serverChanged
+        } else {
+            current.serverChanged
+        }
         val next = current.copy(
             job = job,
             accounts = accounts,
-            unreadable = if (snapshot != null && error == null) snapshot.unreadable else current.unreadable,
+            servers = servers,
+            unreadable = protonUnreadable + protonServerInvalid,
             selectedId = selected,
+            serverChanged = serverChanged,
             busy = false,
             error = error?.let { ProtonPage.failureText(it, current.verificationSupported) },
             verificationFailure = if (verified != null && verified.first == job.id) verified.second else null,
@@ -18058,6 +18176,11 @@ class MainActivity : Activity() {
         protonPageState = next
         protonRerender()
         protonSchedulePoll()
+        if (continueAccount != null) {
+            protonServersPage(continueAccount, continueOffset)
+            return
+        }
+        protonLoadServers()
         if (!next.verificationSupported && next.state == "waiting_verification" &&
             !next.busy && !next.launchUnconfirmed && next.job.id != null &&
             protonUnsupportedVerificationJobs.add(next.job.id)
@@ -18119,6 +18242,18 @@ class MainActivity : Activity() {
     private fun closeProtonSettingScreen() {
         protonMain.removeCallbacks(protonPoll)
         if (protonPageState.running) protonCommand("cancel", jobId = protonPageState.job.id)
+        protonServerLoaded.clear()
+        protonServerPending.clear()
+        protonServerPages.clear()
+        protonServerMeta.clear()
+        protonServerInvalid.clear()
+        protonCompletedJobs.clear()
+        protonPageState = protonPageState.copy(
+            servers = emptyMap(),
+            unreadable = protonUnreadable,
+            serverChanged = null,
+            query = "",
+        )
         protonSettingPage?.let { animatePageClose(it) { protonSettingPage = null } }
         openSettingsScreen()
     }
@@ -18394,6 +18529,7 @@ class MainActivity : Activity() {
                 protonPageState = protonPageState.copy(selectedId = account.id)
                 ProtonAndroid.selectedId = account.id
                 protonRerender()
+                protonLoadServers()
             }
         }
         return row

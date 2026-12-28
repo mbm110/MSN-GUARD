@@ -1,14 +1,17 @@
 package com.msnguard.vpn
 
+import com.msnguard.vpn.proton.CATALOG_PAGE_SIZE
+import com.msnguard.vpn.proton.MAX_CATALOG_NODES
+
 /**
  * 3.5.59 — the Proton settings page's model.
  *
  * The page is the reference Proton option set ported one-for-one: the same
  * rows, the same order, the same defaults, the same failure wording. Every
  * decision the page makes lives here, so a JVM test can pin it without a
- * device. Nothing here opens a connection: the Proton chain is the next piece,
- * and every option on the page ends at MainActivity.protonCommand, whose body
- * this build keeps empty on purpose.
+ * device. Nothing here opens a connection. Account actions (refresh, server choice, forget, sign-out, node choice)
+ * are answered by the in-process engine through MainActivity.protonCommand; the
+ * connection chain is a later piece.
  */
 internal object ProtonPage {
 
@@ -554,4 +557,33 @@ internal object ProtonPage {
     /** The chosen id is no longer in the list the engine returned. */
     fun serverMissing(servers: List<Server>, chosen: String): Boolean =
         chosen.isNotEmpty() && servers.none { it.id == chosen }
+
+    /** A server page is taken only when it matches the list it belongs to. */
+    fun acceptServerPage(
+        expectedOffset: Int,
+        servers: List<Server>,
+        offset: Int,
+        total: Int,
+        revision: String?,
+        known: Pair<Int, String>?,
+    ): Boolean {
+        if (revision.isNullOrEmpty()) return false
+        if (offset != expectedOffset || offset < 0 || offset > total) return false
+        if (total !in 0..MAX_CATALOG_NODES) return false
+        if (servers.size > CATALOG_PAGE_SIZE) return false
+        if (servers.size != minOf(CATALOG_PAGE_SIZE, total - offset)) return false
+        if (servers.map { it.id }.toSet().size != servers.size) return false
+        if (offset == 0) return true
+        return known != null && known.first == total && known.second == revision
+    }
+
+    /** The account id still on the page after a fresh account list, or null once it is gone. */
+    fun keepSelection(offered: String?, accounts: List<Account>): String? {
+        val id = offered ?: return null
+        return if (accounts.any { it.related.contains(id) }) id else null
+    }
+
+    /** The selected account's saved list is read once per page visit, and only from local storage. */
+    fun shouldLoadServers(account: Account?, blocked: Boolean, loaded: Boolean, pending: Boolean): Boolean =
+        account != null && !blocked && account.serverCount > 0 && !loaded && !pending
 }
