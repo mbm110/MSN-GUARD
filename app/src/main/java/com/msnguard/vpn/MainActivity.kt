@@ -17977,6 +17977,12 @@ class MainActivity : Activity() {
         content.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(createHeaderBackButton { closeProtonSettingScreen() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            // The official mark rides beside the title at the same 22dp the
+            // PSIPHON section icon takes in Settings (iconSizeDp = 22).
+            addView(android.widget.ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_proton)
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(7) })
             addView(label(Strings.t(ProtonPage.TITLE), 21f, INK, TypefaceStyle.MEDIUM).apply {
                 setPadding(dp(4), 0, 0, 0)
                 maxLines = 2
@@ -18020,7 +18026,7 @@ class MainActivity : Activity() {
 
     /** A danger notice on the Proton page. */
     private fun protonBanner(text: String): TextView = label(text, 13f, foxyC(0xFFFF5F56, 0xFFDC2626)).apply {
-        background = roundedBackground(Color.TRANSPARENT, 12, foxyC(0xFFFF5F56, 0xFFDC2626))
+        background = roundedBackground(Color.TRANSPARENT, 16, foxyC(0xFFFF5F56, 0xFFDC2626))
         setPadding(dp(14), dp(12), dp(14), dp(12))
     }
 
@@ -18060,23 +18066,29 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(top) })
         }
         fun add(view: View) = add(view, 8)
+        // The Foxy page's big action button: full width, 44dp tall.
+        fun addAction(view: View, top: Int) {
+            card.addView(view, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44),
+            ).apply { topMargin = dp(top) })
+        }
 
         for (option in ProtonPage.options(state)) {
             when (option) {
                 "privacy" -> add(protonHint(Strings.t(ProtonPage.PRIVACY)), 10)
-                "guest" -> add(protonButton(Strings.t(ProtonPage.GUEST), 1) {
+                "guest" -> addAction(protonButton(Strings.t(ProtonPage.GUEST), 1) {
                     if (!protonPageState.blocked) showProtonAuthDialog(guest = true)
                 }, 12)
-                "login" -> add(protonButton(Strings.t(ProtonPage.LOGIN), 2) {
+                "login" -> addAction(protonButton(Strings.t(ProtonPage.LOGIN), 2) {
                     if (!protonPageState.blocked) showProtonAuthDialog(guest = false)
-                })
-                "add_account" -> add(protonButton(Strings.t(ProtonPage.ADD_ACCOUNT), 2) {
+                }, 8)
+                "add_account" -> addAction(protonButton(Strings.t(ProtonPage.ADD_ACCOUNT), 2) {
                     if (!protonPageState.blocked) showProtonAddAccountMenu()
                 }, 12)
-                "refresh_status" -> add(protonButton(Strings.t(ProtonPage.REFRESH_STATUS), 0) {
+                "refresh_status" -> addAction(protonButton(Strings.t(ProtonPage.REFRESH_STATUS), 0) {
                     if (!protonPageState.blocked) protonCommand("get")
                 }, 12)
-                "cancel_job" -> add(protonButton(Strings.t(ProtonPage.CANCEL), 2) {
+                "cancel_job" -> addAction(protonButton(Strings.t(ProtonPage.CANCEL), 2) {
                     if (!protonPageState.blocked) protonCommand("cancel", jobId = protonPageState.job.id)
                 }, 12)
                 "progress" -> {
@@ -18105,9 +18117,9 @@ class MainActivity : Activity() {
                             }
                         })
                     }
-                    row.addView(field, LinearLayout.LayoutParams(0, dp(48), 1f))
+                    row.addView(field, LinearLayout.LayoutParams(0, dp(44), 1f))
                     row.addView(protonButton(Strings.t(ProtonPage.SUBMIT), 1) { submitProtonTotp() },
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply { marginStart = dp(8) })
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)).apply { marginStart = dp(8) })
                     add(row, 12)
                 }
                 "verification_hint" -> {
@@ -18117,7 +18129,7 @@ class MainActivity : Activity() {
                     )
                     add(label(Strings.t(ProtonPage.VERIFICATION_HINT), 13f, INK), 12)
                 }
-                "verify" -> add(protonButton(Strings.t(ProtonPage.VERIFY), 1) {
+                "verify" -> addAction(protonButton(Strings.t(ProtonPage.VERIFY), 1) {
                     if (!protonPageState.blocked) {
                         protonCommand(
                             "verify",
@@ -18125,7 +18137,7 @@ class MainActivity : Activity() {
                             challengeId = protonPageState.job.challengeId,
                         )
                     }
-                })
+                }, 8)
                 "choose_node" -> add(label(Strings.t(ProtonPage.CHOOSE_NODE), 13f, INK), 12)
                 "node_row" -> for (node in protonPageState.job.nodes) add(protonNodeRow(node))
                 "empty" -> add(label(
@@ -18191,8 +18203,14 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedBackground(foxyFieldFill, 12, DIVIDER)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            minimumHeight = dp(52)
+            background = Sculpt.sculptedBackground(
+                resources.displayMetrics.density,
+                foxyC(SURFACE.toLong(), 0xFFFFFFFF),
+                16,
+                stroke = foxyC(DIVIDER.toLong(), 0xFFD7DFE5),
+            )
         }
         row.addView(label(node.name, 13.5f, INK, TypefaceStyle.MEDIUM))
         if (node.place.isNotEmpty()) row.addView(label(node.place, 12f, MUTED))
@@ -18211,11 +18229,13 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedBackground(
-                if (selected) foxyC(0xFF202336, 0xFFF1F0FF) else foxyFieldFill,
-                14,
-                if (selected) foxyViolet() else DIVIDER,
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            minimumHeight = dp(52)
+            background = Sculpt.sculptedBackground(
+                resources.displayMetrics.density,
+                if (selected) foxyC(0xFF202336, 0xFFF1F0FF) else foxyC(SURFACE.toLong(), 0xFFFFFFFF),
+                16,
+                stroke = if (selected) foxyViolet() else foxyC(DIVIDER.toLong(), 0xFFD7DFE5),
             )
             isClickable = true
         }
@@ -18270,7 +18290,7 @@ class MainActivity : Activity() {
             if (ProtonPage.serverActionsEnabled(protonPageState, account)) {
                 protonCommand("refresh", profileId = account.id)
             }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)))
         section.addView(head)
         if (state.serverChanged == account.id) section.addView(protonHint(Strings.t(ProtonPage.NEXT_CONNECTION)), lp(6))
         if (state.isCurrent(account)) section.addView(protonHint(Strings.t(ProtonPage.DISCONNECT_TO_CHANGE)), lp(6))
@@ -18388,10 +18408,16 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            minimumHeight = dp(52)
             isClickable = enabled
             alpha = if (enabled) 1f else 0.5f
-            background = if (selected) roundedBackground(foxyC(0xFF202336, 0xFFF1F0FF), 12, foxyViolet()) else null
+            background = Sculpt.sculptedBackground(
+                resources.displayMetrics.density,
+                if (selected) foxyC(0xFF202336, 0xFFF1F0FF) else foxyC(SURFACE.toLong(), 0xFFFFFFFF),
+                16,
+                stroke = if (selected) foxyViolet() else foxyC(DIVIDER.toLong(), 0xFFD7DFE5),
+            )
         }
         row.addView(android.widget.RadioButton(this).apply {
             isChecked = selected
