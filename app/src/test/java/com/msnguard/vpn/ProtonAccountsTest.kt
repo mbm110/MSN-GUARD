@@ -431,6 +431,8 @@ class ProtonAccountsTest {
         )
         store.save(a1)
         store.save(a2)
+        assertEquals("uid-0", store.load(a1.id).retiredSessions.first().session.uid)
+        assertEquals("access-0", store.load(a1.id).retiredSessions.first().session.accessToken)
         val deleted = Collections.synchronizedList(ArrayList<String>())
         val tokens = Collections.synchronizedList(ArrayList<String>())
         val pendingSeen = AtomicBoolean(false)

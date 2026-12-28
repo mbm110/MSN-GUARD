@@ -146,7 +146,8 @@ data class ProtonRecord(
         for (item in retiredSessions) {
             retired.put(
                 JSONObject()
-                    .put("session", item.session.toJson())
+                    .put("uid", item.session.uid)
+                    .put("accessToken", item.session.accessToken)
                     .put("apiIdentity", item.apiIdentity.toJson()),
             )
         }
@@ -219,11 +220,13 @@ data class ProtonRecord(
             val retired = ArrayList<ProtonRetired>(retiredArray.length())
             for (index in 0 until retiredArray.length()) {
                 val item = retiredArray.optJSONObject(index) ?: return null
-                val oldSession = item.optJSONObject("session")?.toSession() ?: return null
+                val nested = if (item.has("session")) item.optJSONObject("session") else null
+                val oldUid = item.stringOrNull("uid") ?: nested?.stringOrNull("uid") ?: return null
+                val oldAccess = item.stringOrNull("accessToken") ?: nested?.stringOrNull("accessToken") ?: return null
                 val oldIdentity = item.optJSONObject("apiIdentity") ?: return null
                 retired.add(
                     ProtonRetired(
-                        oldSession,
+                        ProtonSession(uid = oldUid, accessToken = oldAccess, refreshToken = "", userId = ""),
                         ProtonIdentity(
                             appVersion = oldIdentity.stringOrNull("appVersion") ?: return null,
                             userAgent = oldIdentity.stringOrNull("userAgent") ?: return null,
