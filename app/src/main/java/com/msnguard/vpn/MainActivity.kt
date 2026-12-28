@@ -18119,6 +18119,7 @@ class MainActivity : Activity() {
                 ProtonPage.Server(id = node.id, name = node.name, country = node.country, city = node.city)
             }
             val accepted = snapshot != null && error == null && page != null &&
+                page.all { item -> pending.none { it.id == item.id } } &&
                 ProtonPage.acceptServerPage(
                     expectedOffset = offset,
                     servers = page,

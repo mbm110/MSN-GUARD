@@ -338,10 +338,13 @@ class ProtonPageTest {
     fun serverPagesMustMatchTheListTheyBelongTo() {
         val one = listOf(ProtonPage.Server(id = "a"), ProtonPage.Server(id = "b"))
         assertTrue(ProtonPage.acceptServerPage(0, one, 0, 2, "rev-1", null))
+        assertTrue(ProtonPage.acceptServerPage(0, one, 0, 5, "rev-1", null))
         assertFalse(ProtonPage.acceptServerPage(0, one, 0, 2, null, null))
         assertFalse(ProtonPage.acceptServerPage(0, one, 0, 2, "", null))
         assertFalse(ProtonPage.acceptServerPage(0, one, 1, 3, "rev-1", null))
-        assertFalse(ProtonPage.acceptServerPage(0, one, 0, 3, "rev-1", null))
+        assertFalse(ProtonPage.acceptServerPage(0, one, 0, 1, "rev-1", null))
+        assertFalse(ProtonPage.acceptServerPage(0, emptyList(), 0, 2, "rev-1", null))
+        assertTrue(ProtonPage.acceptServerPage(0, emptyList(), 0, 0, "rev-1", null))
         assertFalse(ProtonPage.acceptServerPage(0, one, -1, 2, "rev-1", null))
         assertFalse(ProtonPage.acceptServerPage(0, one, 0, 20001, "rev-1", null))
         val many = (0 until 129).map { ProtonPage.Server(id = "s$it") }

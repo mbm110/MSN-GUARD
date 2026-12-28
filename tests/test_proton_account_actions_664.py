@@ -171,6 +171,7 @@ class AccountActionsReachTheEngine(unittest.TestCase):
         for pin in (
             "action == \"servers\"",
             "ProtonPage.acceptServerPage(",
+            "page.all { item -> pending.none { it.id == item.id } }",
             "protonServerPending.contains(profileId)",
             "protonServerPages.getOrPut(profileId) { ArrayList() }",
             "snapshot.serverOffset",
@@ -482,7 +483,8 @@ class AccountActionsReachTheEngine(unittest.TestCase):
             "if (offset != expectedOffset || offset < 0 || offset > total) return false",
             "if (total !in 0..MAX_CATALOG_NODES) return false",
             "if (servers.size > CATALOG_PAGE_SIZE) return false",
-            "if (servers.size != minOf(CATALOG_PAGE_SIZE, total - offset)) return false",
+            "if (servers.isEmpty() && offset < total) return false",
+            "if (offset + servers.size > total) return false",
             "if (servers.map { it.id }.toSet().size != servers.size) return false",
             "if (offset == 0) return true",
             "return known != null && known.first == total && known.second == revision",
