@@ -72,7 +72,13 @@ class ProtonWiring(unittest.TestCase):
         wired = re.search(r"protonWiredActions = setOf\(([^)]*)\)", m)
         self.assertIsNotNone(wired, "the wired action list is missing")
         actions = set(re.findall(r'"(\w+)"', wired.group(1)))
-        self.assertEqual({"get", "guest", "login", "cancel", "totp", "verify", "select_node"}, actions)
+        self.assertEqual(
+            {
+                "get", "guest", "login", "cancel", "totp", "verify", "select_node",
+                "refresh", "logout", "forget", "servers", "choose_server",
+            },
+            actions,
+        )
         code = body(fn(m, "    private fun protonCommand("))
         self.assertIn('if (action in protonWiredActions)', code)
         self.assertIn("engine.snapshot(\"unavailable\")", code)

@@ -333,4 +333,50 @@ class ProtonPageTest {
         assertEquals("NL", ProtonPage.Node(id = "n", country = "NL").place)
         assertEquals("", ProtonPage.Node(id = "n").place)
     }
+
+    @Test
+    fun serverPagesMustMatchTheListTheyBelongTo() {
+        val one = listOf(ProtonPage.Server(id = "a"), ProtonPage.Server(id = "b"))
+        assertTrue(ProtonPage.acceptServerPage(0, one, 0, 2, "rev-1", null))
+        assertFalse(ProtonPage.acceptServerPage(0, one, 0, 2, null, null))
+        assertFalse(ProtonPage.acceptServerPage(0, one, 0, 2, "", null))
+        assertFalse(ProtonPage.acceptServerPage(0, one, 1, 3, "rev-1", null))
+        assertFalse(ProtonPage.acceptServerPage(0, one, 0, 3, "rev-1", null))
+        assertFalse(ProtonPage.acceptServerPage(0, one, -1, 2, "rev-1", null))
+        assertFalse(ProtonPage.acceptServerPage(0, one, 0, 20001, "rev-1", null))
+        val many = (0 until 129).map { ProtonPage.Server(id = "s$it") }
+        assertFalse(ProtonPage.acceptServerPage(0, many, 0, 129, "rev-1", null))
+        val repeated = listOf(ProtonPage.Server(id = "a"), ProtonPage.Server(id = "a"))
+        assertFalse(ProtonPage.acceptServerPage(0, repeated, 0, 2, "rev-1", null))
+        val tail = listOf(ProtonPage.Server(id = "y"), ProtonPage.Server(id = "z"))
+        assertTrue(ProtonPage.acceptServerPage(128, tail, 128, 130, "rev-1", 130 to "rev-1"))
+        assertFalse(ProtonPage.acceptServerPage(128, tail, 128, 130, "rev-1", null))
+        assertFalse(ProtonPage.acceptServerPage(128, tail, 128, 130, "rev-1", 131 to "rev-1"))
+        assertFalse(ProtonPage.acceptServerPage(128, tail, 128, 130, "rev-1", 130 to "rev-2"))
+        assertTrue(ProtonPage.acceptServerPage(130, emptyList(), 130, 130, "rev-1", 130 to "rev-1"))
+    }
+
+    @Test
+    fun selectionSurvivesOnlyWhileTheAccountIsOffered() {
+        val accounts = listOf(
+            ProtonPage.Account(id = "a1", relatedIds = listOf("a1", "legacy")),
+            ProtonPage.Account(id = "a2"),
+        )
+        assertNull(ProtonPage.keepSelection(null, accounts))
+        assertEquals("a1", ProtonPage.keepSelection("a1", accounts))
+        assertEquals("legacy", ProtonPage.keepSelection("legacy", accounts))
+        assertNull(ProtonPage.keepSelection("gone", accounts))
+        assertNull(ProtonPage.keepSelection("a1", emptyList()))
+    }
+
+    @Test
+    fun serversLoadOnceForTheSelectedAccount() {
+        val account = ProtonPage.Account(id = "a1", serverCount = 12)
+        assertTrue(ProtonPage.shouldLoadServers(account, blocked = false, loaded = false, pending = false))
+        assertFalse(ProtonPage.shouldLoadServers(null, blocked = false, loaded = false, pending = false))
+        assertFalse(ProtonPage.shouldLoadServers(account, blocked = true, loaded = false, pending = false))
+        assertFalse(ProtonPage.shouldLoadServers(account.copy(serverCount = 0), blocked = false, loaded = false, pending = false))
+        assertFalse(ProtonPage.shouldLoadServers(account, blocked = false, loaded = true, pending = false))
+        assertFalse(ProtonPage.shouldLoadServers(account, blocked = false, loaded = false, pending = true))
+    }
 }
