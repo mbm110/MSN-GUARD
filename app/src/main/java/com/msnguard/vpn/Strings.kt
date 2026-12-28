@@ -1680,7 +1680,6 @@ object Strings {
         "Proton Account & Setting" to Triple("Proton Account & Setting", "حساب و تنظیمات پروتون", "Proton 账号与设置"),
         "Refresh status" to Triple("Refresh status", "تازه‌سازی وضعیت", "刷新状态"),
         "No compatible servers in this view" to Triple("No compatible servers in this view", "سرور سازگاری با این فیلتر نیست", "当前筛选下没有兼容服务器"),
-        "PROTON" to Triple("PROTON", "پروتون", "Proton"),
     )
 
     /** Translate [key] into the active language, falling back to English. */

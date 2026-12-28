@@ -75,6 +75,7 @@ REQUIRED = {
     "status": ["ProtonPage.statusText(protonPageState)"],
     "totp": ["submitProtonTotp()"],
     "verification_hint": ["ProtonPage.VERIFICATION_HINT", "protonLogOnce("],
+    "verification_unavailable": ["Strings.t(ProtonPage.UNAVAILABLE)"],
     "verify": ['"verify"', "protonPageState.job.challengeId"],
     "choose_node": ["ProtonPage.CHOOSE_NODE"],
     "node_row": ["protonNodeRow(node)"],
@@ -115,14 +116,14 @@ class ProtonPageContract(unittest.TestCase):
     def test_the_section_is_below_shard_and_above_appearance_with_the_22dp_icon(self):
         m = src(MAIN)
         shard = m.index('expandableSection(Strings.t("SHARD"), id = "SHARD"')
-        proton = m.index('expandableSection(Strings.t("PROTON"), id = "PROTON"')
+        proton = m.index('expandableSection(Strings.t(ProtonPage.TITLE), id = "PROTON"')
         look = m.index('expandableSection(Strings.t("APPEARANCE"), id = "APPEARANCE"')
         self.assertLess(shard, proton)
         self.assertLess(proton, look)
         section = m[proton:m.index("topMargin = dp(26)", proton)]
         self.assertIn("iconRes = R.drawable.ic_proton", section)
         self.assertIn("iconSizeDp = 22", section)
-        self.assertIn('navRow(Strings.t("Proton Account & Setting"), protonAccountSummary()) { openProtonSettingScreen() }', section)
+        self.assertIn('navRow(Strings.t(ProtonPage.ROW_TITLE), protonAccountSummary()) { openProtonSettingScreen() }', section)
         self.assertIn("topMargin = dp(8)", section)
         psiphon = m[m.index('expandableSection(Strings.t("PSIPHON")'):]
         self.assertIn("iconSizeDp = 22", psiphon[:psiphon.index("topMargin = dp(26)")])
@@ -136,6 +137,29 @@ class ProtonPageContract(unittest.TestCase):
         self.assertIn("pageHost.addView(page)", opener)
         self.assertIn("animatePageOpen(page)", opener)
         self.assertIn("protonSettingPage != null -> closeProtonSettingScreen()", m)
+
+    def test_an_empty_row_has_no_made_up_summary(self):
+        m = src(MAIN)
+        summary = fn(m, "    private fun protonAccountSummary(): String? = when {")
+        self.assertIn("protonPageState.accounts.isEmpty() -> null", summary)
+        self.assertIn("Strings.t(ProtonPage.SESSION_REQUIRES_LOGIN)", summary)
+        self.assertIn("Strings.t(ProtonPage.SIGNED_IN)", summary)
+        self.assertIn('Strings.t(ProtonPage.ROW_TITLE), protonAccountSummary()', m)
+        row = fn(m, "    private fun protonAccountRow(account: ProtonPage.Account): View {")
+        self.assertIn("Strings.t(ProtonPage.AVAILABLE_SERVERS)", row)
+        self.assertIn("protonPageState.accounts.isEmpty() -> null", m)
+
+    def test_exactly_91_rows_were_added(self):
+        strings = src(STRINGS)
+        ru = src(RU)
+        rows = re.findall(r'^\s+"((?:[^"\\]|\\.)*)" to Triple\(', strings, re.M)
+        rrows = re.findall(r'^\s+"((?:[^"\\]|\\.)*)" to "', ru, re.M)
+        self.assertEqual(len(rows), 1478)
+        self.assertEqual(len(rrows), 1478)
+        self.assertEqual(len(set(rows)), 1478)
+        self.assertNotIn('"PROTON" to Triple(', strings)
+        self.assertIn('"Proton VPN" to Triple(', strings)
+        self.assertIn('Strings.t(ProtonPage.TITLE), id = "PROTON"', src(MAIN))
 
     def test_the_empty_door_is_still_empty(self):
         body = fn(src(MAIN), "    private fun protonCommand(")
@@ -198,10 +222,16 @@ class ProtonPageContract(unittest.TestCase):
         )
         self.assertIn('"guest_unavailable" -> GUEST_UNAVAILABLE', src(PAGE))
 
-    def test_resolved_three_verification_unsupported_maps_to_verification_failed(self):
+    def test_corrected_three_verification_unsupported_stays_apart(self):
         p = src(PAGE)
-        self.assertIn('"verification_unavailable" -> VERIFICATION_FAILED', p)
-        self.assertIn('"human_verification_expired", "human_verification_failed", "verification_unavailable" -> VERIFICATION_FAILED', p)
+        self.assertIn('"verification_unavailable" -> UNAVAILABLE', p)
+        self.assertIn('"human_verification_expired", "human_verification_failed" -> VERIFICATION_FAILED', p)
+        self.assertNotIn('"verification_unavailable" -> VERIFICATION_FAILED', p)
+        self.assertIn('if (s.verificationSupported) {', p)
+        self.assertIn('out.add("verification_unavailable")', p)
+        branches = page_branches(src(MAIN))
+        self.assertIn("Strings.t(ProtonPage.UNAVAILABLE)", branches["verification_unavailable"])
+        self.assertNotIn("String.t(", branches["verification_unavailable"])
 
     def test_resolved_four_a_stop_is_banner_and_log_with_no_dialog(self):
         branches = page_branches(src(MAIN))

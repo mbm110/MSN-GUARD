@@ -51,13 +51,30 @@ class ProtonPageTest {
     }
 
     @Test
-    fun verificationStatesShowTheHintAndTheVerifyButton() {
+    fun verificationStatesShowTheHintAndTheVerifyButtonWhenSupported() {
         val state = ProtonPage.State(
             job = ProtonPage.Job(id = "j1", state = "waiting_verification", challengeId = "c1"),
+            verificationSupported = true,
         )
         val visible = ProtonPage.options(state)
         assertTrue(visible.containsAll(listOf("cancel_job", "progress", "status", "verification_hint", "verify")))
         assertTrue(visible.indexOf("verification_hint") < visible.indexOf("verify"))
+    }
+
+    @Test
+    fun anUnsupportedVerificationSaysSoApartFromTheVerificationError() {
+        val state = ProtonPage.State(
+            job = ProtonPage.Job(id = "j1", state = "waiting_verification", challengeId = "c1"),
+        )
+        val visible = ProtonPage.options(state)
+        assertTrue(visible.contains("verification_unavailable"))
+        assertFalse(visible.contains("verification_hint"))
+        assertFalse(visible.contains("verify"))
+        assertEquals(ProtonPage.UNAVAILABLE, ProtonPage.failureText("verification_unavailable"))
+        assertEquals(ProtonPage.VERIFICATION_FAILED, ProtonPage.failureText("human_verification_failed"))
+        val failed = ProtonPage.State(job = ProtonPage.Job(state = "failed", failure = "verification_unavailable"))
+        assertNull(ProtonPage.statusText(failed))
+        assertEquals(ProtonPage.FAILED, ProtonPage.statusText(failed.copy(verificationSupported = true)))
     }
 
     @Test
@@ -191,7 +208,8 @@ class ProtonPageTest {
         assertEquals(ProtonPage.EXPIRED, ProtonPage.failureText("interaction_expired"))
         assertEquals(ProtonPage.REMOTE_UNKNOWN, ProtonPage.failureText("worker_failed_remote_state_unknown"))
         assertEquals(ProtonPage.NETWORK, ProtonPage.failureText("api_tls_failed"))
-        assertEquals(ProtonPage.VERIFICATION_FAILED, ProtonPage.failureText("verification_unavailable"))
+        assertEquals(ProtonPage.UNAVAILABLE, ProtonPage.failureText("verification_unavailable"))
+        assertEquals(ProtonPage.VERIFICATION_FAILED, ProtonPage.failureText("human_verification_failed"))
         assertEquals(ProtonPage.FALLBACK_ACCOUNT, ProtonPage.failureText("identity_required"))
         assertEquals(ProtonPage.FALLBACK_FAILED, ProtonPage.failureText("account_network_budget_exhausted"))
         assertEquals(ProtonPage.UNAVAILABLE, ProtonPage.failureText("unavailable"))

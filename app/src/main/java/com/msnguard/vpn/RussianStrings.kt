@@ -1406,7 +1406,7 @@ internal object RussianStrings {
         "Handling of UDP/443 in mux tunnel" to "Обработка UDP/443 в мультиплексном туннеле",
         // 3.5.56: the title of the dialog that lists every refused link's reason.
         "Import refused" to "Импорт отклонён",
-        // 3.5.59: the Proton settings page — the same 148 keys in Russian.
+        // 3.5.59: the Proton settings page — the same 91 keys in Russian.
         "Sign in to add a Proton account." to "Войдите, чтобы добавить аккаунт Proton.",
         "Could not reach Proton. Select an existing WARP account and retry." to "Не удалось связаться с Proton. Выберите существующий аккаунт WARP и повторите попытку.",
         "Could not connect through WARP. Check the selected WARP account and network, then retry." to "Не удалось подключиться через WARP. Проверьте выбранный аккаунт WARP и сеть, затем повторите попытку.",
@@ -1498,7 +1498,6 @@ internal object RussianStrings {
         "Proton Account & Setting" to "Аккаунт Proton и настройки",
         "Refresh status" to "Обновить статус",
         "No compatible servers in this view" to "Нет совместимых серверов для этого фильтра",
-        "PROTON" to "Протон",
     )
 
     fun t(english: String): String = table[english]?.ifBlank { english } ?: english

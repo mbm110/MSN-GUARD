@@ -11585,8 +11585,8 @@ class MainActivity : Activity() {
         // PROTON — its own top-level section below SHARD (the same shape as
         // FOXY's). One row into the dedicated page. The Proton chain is not in
         // this build: every option on that page ends at protonCommand.
-        content.addView(expandableSection(Strings.t("PROTON"), id = "PROTON", iconRes = R.drawable.ic_proton, iconSizeDp = 22) { body ->
-            body.addView(navRow(Strings.t("Proton Account & Setting"), protonAccountSummary()) { openProtonSettingScreen() }, LinearLayout.LayoutParams(
+        content.addView(expandableSection(Strings.t(ProtonPage.TITLE), id = "PROTON", iconRes = R.drawable.ic_proton, iconSizeDp = 22) { body ->
+            body.addView(navRow(Strings.t(ProtonPage.ROW_TITLE), protonAccountSummary()) { openProtonSettingScreen() }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(8) })
@@ -17943,8 +17943,8 @@ class MainActivity : Activity() {
     private val protonLogged = HashSet<String>()
 
     /** The settings row's summary, matching what the page would show. */
-    private fun protonAccountSummary(): String = when {
-        protonPageState.accounts.isEmpty() -> Strings.t(ProtonPage.LOGIN)
+    private fun protonAccountSummary(): String? = when {
+        protonPageState.accounts.isEmpty() -> null
         protonPageState.accounts.any { it.needsLogin } -> Strings.t(ProtonPage.SESSION_REQUIRES_LOGIN)
         else -> Strings.t(ProtonPage.SIGNED_IN)
     }
@@ -18117,6 +18117,7 @@ class MainActivity : Activity() {
                     )
                     add(label(Strings.t(ProtonPage.VERIFICATION_HINT), 13f, INK), 12)
                 }
+                "verification_unavailable" -> add(label(Strings.t(ProtonPage.UNAVAILABLE), 13f, INK), 12)
                 "verify" -> add(protonButton(Strings.t(ProtonPage.VERIFY), 1) {
                     if (!protonPageState.blocked) {
                         protonCommand(
@@ -18226,8 +18227,10 @@ class MainActivity : Activity() {
         })
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(label(account.name.ifBlank { Strings.t(ProtonPage.ACCOUNT) }, 13.5f, INK, TypefaceStyle.MEDIUM))
+        val serverCount = state.serverList(account)?.size ?: account.serverCount
         box.addView(label(
-            Strings.t(if (account.needsLogin) ProtonPage.SESSION_REQUIRES_LOGIN else ProtonPage.SIGNED_IN),
+            if (account.needsLogin) Strings.t(ProtonPage.SESSION_REQUIRES_LOGIN)
+            else Strings.t(ProtonPage.AVAILABLE_SERVERS) + " \u00b7 " + serverCount,
             12f, MUTED,
         ))
         val tags = state.tags(account)
