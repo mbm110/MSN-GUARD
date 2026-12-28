@@ -92,6 +92,9 @@ internal object ProtonPage {
 
     const val VERIFICATION_FAILED = "Verification could not be completed. Start setup again."
 
+    /** Kept apart from [VERIFICATION_FAILED]: this app has no verification window of its own. */
+    const val VERIFICATION_UNAVAILABLE = "Proton requires human verification, which is unavailable in this app. Use another Proton account."
+
     const val VERIFICATION_INVALID = "Proton rejected the verification result. Start setup again to get a new verification."
 
     const val GUEST_UNAVAILABLE = "Guest sign-in is unavailable. Sign in with a Proton account."
@@ -216,6 +219,9 @@ internal object ProtonPage {
     /** Job states that mean a Proton setup is still in flight. */
     val RUNNING_STATES: Set<String> = setOf("running", "waiting_totp", "waiting_verification", "waiting_node")
 
+    /** Human verification needs a verification window; this app has none. */
+    const val HUMAN_VERIFICATION_SUPPORTED = false
+
     /** Failures whose remote session state is unknown. */
     val REMOTE_UNKNOWN_FAILURES: Set<String> = setOf(
         "cleanup_failed_remote_state_unknown",
@@ -307,8 +313,9 @@ internal object ProtonPage {
         val launchUnconfirmed: Boolean = false,
         val verifying: Boolean = false,
         val error: String? = null,
-        val verificationError: String? = null,
+        val verificationFailure: String? = null,
         val verificationCode: String? = null,
+        val verificationSupported: Boolean = HUMAN_VERIFICATION_SUPPORTED,
         val servers: Map<String, List<Server>> = emptyMap(),
         val unreadable: Set<String> = emptySet(),
         val serverChanged: String? = null,
@@ -323,6 +330,10 @@ internal object ProtonPage {
     ) {
         val state: String get() = job.state
         val running: Boolean get() = state in RUNNING_STATES
+
+        /** The verification error wording, resolved for this platform. */
+        val verificationError: String?
+            get() = verificationFailure?.let { ProtonPage.failureText(it, verificationSupported) }
 
         /** Nothing on the page may be tapped while this is true. */
         val blocked: Boolean get() = busy || launchUnconfirmed || running || verifying
@@ -359,8 +370,8 @@ internal object ProtonPage {
             "waiting_verification" -> WAITING_VERIFICATION
             "waiting_node" -> WAITING_NODE
             "completed" -> if (s.job.profileId == null) REMOVED else COMPLETED
-            "cancelled" -> if (s.verificationError != null && s.job.failure != "verification_unavailable") FAILED else CANCELLED
-            "failed" -> FAILED
+            "cancelled" -> if (s.verificationError != null && s.verificationFailure != "verification_unavailable") FAILED else CANCELLED
+            "failed" -> if (s.job.failure == "verification_unavailable" && !s.verificationSupported) null else FAILED
             else -> null
         }
     }
@@ -401,7 +412,7 @@ internal object ProtonPage {
         if (s.state == "waiting_totp" && !s.launchUnconfirmed) out.add("totp")
         if (s.state == "waiting_verification" && !s.launchUnconfirmed) {
             out.add("verification_hint")
-            out.add("verify")
+            if (s.verificationSupported) out.add("verify")
         }
         if (s.state == "waiting_node" && !s.launchUnconfirmed) {
             out.add("choose_node")
@@ -422,7 +433,7 @@ internal object ProtonPage {
     }
 
     /** Reference failure map: the wording the page shows for an engine code. */
-    fun failureText(code: String?): String = when (code) {
+    fun failureText(code: String?, supported: Boolean = true): String = when (code) {
         "wrong_password", "invalid_totp", "authentication_failed", "invalid_credentials" -> BAD_CREDENTIALS
         "unsupported_second_factor" -> UNSUPPORTED_SECOND_FACTOR
         "reauthentication_required" -> REAUTHENTICATION_REQUIRED
@@ -443,7 +454,8 @@ internal object ProtonPage {
         "revocation_failed_remote_state_unknown" -> REMOTE_UNKNOWN
         "rate_limited" -> RATE_LIMITED
         "api_timeout", "api_transport_failed", "api_tls_failed" -> NETWORK
-        "human_verification_expired", "human_verification_failed", "verification_unavailable" -> VERIFICATION_FAILED
+        "human_verification_expired", "human_verification_failed" -> VERIFICATION_FAILED
+        "verification_unavailable" -> if (supported) VERIFICATION_FAILED else VERIFICATION_UNAVAILABLE
         "verification_network_failed", "verification_proxy_unavailable" -> VERIFICATION_FAILED
         "warp_identity_required", "identity_required" -> FALLBACK_ACCOUNT
         "underlay_unavailable", "underlay_start_failed", "warp_fallback_timeout",

@@ -76,6 +76,9 @@ import com.msnguard.vpn.shard.ShardType
 import com.msnguard.vpn.foxy.RELAYER_AUTOMATIC
 import com.msnguard.vpn.foxy.RELAYER_CUSTOM
 import com.msnguard.vpn.foxy.RELAYER_DIRECT
+import com.msnguard.vpn.proton.ProtonAndroid
+import com.msnguard.vpn.proton.ProtonEngine
+import com.msnguard.vpn.proton.ProtonFailure
 
 class MainActivity : Activity() {
     private lateinit var orbitDial: OrbitDialView
@@ -17942,6 +17945,26 @@ class MainActivity : Activity() {
     private var protonPageState: ProtonPage.State = ProtonPage.State()
     private val protonLogged = HashSet<String>()
 
+    /** Engine replies land on the main thread through this handler. */
+    private val protonMain = Handler(Looper.getMainLooper())
+
+    /** Job ids whose unsupported human verification was already cancelled once. */
+    private val protonUnsupportedVerificationJobs = HashSet<String>()
+
+    /** The live verification failure (job id to engine code); a cancel clears it. */
+    private var protonVerification: Pair<String, String>? = null
+
+    /** The actions the engine answers in this piece; the rest stay the chain's. */
+    private val protonWiredActions = setOf("get", "guest", "login", "cancel", "totp", "verify", "select_node")
+
+    /** Polls the running job every two seconds, as the reference panel does. */
+    private val protonPoll = Runnable {
+        val state = protonPageState
+        if (protonSettingPage != null && state.running && !state.busy && !state.launchUnconfirmed) {
+            protonCommand("get", jobId = state.job.id)
+        }
+    }
+
     /** The settings row's summary, matching what the page would show. */
     private fun protonAccountSummary(): String? = when {
         protonPageState.accounts.isEmpty() -> null
@@ -17950,11 +17973,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 3.5.59: the one door to the Proton engine. The Proton chain is not in this
-     * build (the settings page is the whole piece), so every option on the page
-     * ends here and nothing opens a connection; wiring the chain is one
-     * deliberate edit in this function. The contract test pins this body empty,
-     * as it pins page two's first pick handler.
+     * The page's door to the Proton engine. Every option ends here: the engine
+     * call runs on a worker thread and its snapshot is posted back to the page.
      */
     private fun protonCommand(
         action: String,
@@ -17964,6 +17984,98 @@ class MainActivity : Activity() {
         nodeId: String? = null,
         input: String? = null,
     ) {
+        val context = applicationContext
+        protonPageState = protonPageState.copy(busy = true, error = null)
+        protonRerender()
+        Thread({
+            var snapshot: ProtonEngine.Snapshot? = null
+            var failure: String? = null
+            try {
+                val engine = ProtonAndroid.engine(context)
+                snapshot = if (action in protonWiredActions) {
+                    engine.command(action, profileId, jobId, challengeId, nodeId, input)
+                } else {
+                    engine.snapshot("unavailable")
+                }
+            } catch (error: ProtonFailure) {
+                failure = error.reason
+            } catch (_: Throwable) {
+                failure = "failed"
+            }
+            val reply = snapshot
+            val refused = failure
+            protonMain.post { protonApply(reply, refused) }
+        }, "proton-command").start()
+    }
+
+    /** Writes one engine snapshot back onto the page. */
+    private fun protonApply(snapshot: ProtonEngine.Snapshot?, failure: String?) {
+        val current = protonPageState
+        val error = snapshot?.error ?: failure
+        val view = snapshot?.job
+        var job = current.job
+        if (view != null && !current.launchUnconfirmed) {
+            job = ProtonPage.Job(
+                id = view.id,
+                state = view.state,
+                failure = view.failure,
+                phase = view.phase,
+                challengeId = view.challengeId,
+                profileId = view.profileId,
+                apiCode = view.apiCode,
+                httpStatus = view.httpStatus,
+            )
+        } else if (!current.launchUnconfirmed && (error == null || error == "job_not_found")) {
+            job = ProtonPage.Job()
+        }
+        val accounts = if (snapshot != null && error == null) {
+            snapshot.profiles.map { profile ->
+                ProtonPage.Account(
+                    id = profile.id,
+                    name = profile.name,
+                    needsLogin = profile.needsLogin,
+                    serverCount = profile.serverCount,
+                    serverId = profile.serverId,
+                    cleanupPending = profile.cleanupPending,
+                    relatedIds = profile.relatedIds,
+                )
+            }
+        } else {
+            current.accounts
+        }
+        val verified = protonVerification
+        val selected = if (job.state == "completed" && job.profileId != null) job.profileId else current.selectedId
+        if (selected != current.selectedId) ProtonAndroid.selectedId = selected
+        val next = current.copy(
+            job = job,
+            accounts = accounts,
+            unreadable = if (snapshot != null && error == null) snapshot.unreadable else current.unreadable,
+            selectedId = selected,
+            busy = false,
+            error = error?.let { ProtonPage.failureText(it, current.verificationSupported) },
+            verificationFailure = if (verified != null && verified.first == job.id) verified.second else null,
+        )
+        protonPageState = next
+        protonRerender()
+        protonSchedulePoll()
+        if (!next.verificationSupported && next.state == "waiting_verification" &&
+            !next.busy && !next.launchUnconfirmed && next.job.id != null &&
+            protonUnsupportedVerificationJobs.add(next.job.id)
+        ) {
+            protonVerification = next.job.id to "verification_unavailable"
+            protonPageState = next.copy(verificationFailure = "verification_unavailable")
+            protonRerender()
+            protonCommand("cancel", jobId = next.job.id)
+        }
+    }
+
+    /** Keeps one status read armed while a job is in flight. */
+    private fun protonSchedulePoll() {
+        protonMain.removeCallbacks(protonPoll)
+        val state = protonPageState
+        if (protonSettingPage != null && state.running && !state.busy && !state.launchUnconfirmed) {
+            protonMain.postDelayed(protonPoll, 2000L)
+        }
     }
 
     private fun openProtonSettingScreen() {
@@ -18004,7 +18116,12 @@ class MainActivity : Activity() {
         protonCommand("get")
     }
 
-    private fun closeProtonSettingScreen() { protonSettingPage?.let { animatePageClose(it) { protonSettingPage = null } }; openSettingsScreen() }
+    private fun closeProtonSettingScreen() {
+        protonMain.removeCallbacks(protonPoll)
+        if (protonPageState.running) protonCommand("cancel", jobId = protonPageState.job.id)
+        protonSettingPage?.let { animatePageClose(it) { protonSettingPage = null } }
+        openSettingsScreen()
+    }
 
     /** Rebuilds the page from [protonPageState] without the open animation. */
     private fun protonRerender() {
@@ -18089,7 +18206,11 @@ class MainActivity : Activity() {
                     if (!protonPageState.blocked) protonCommand("get")
                 }, 12)
                 "cancel_job" -> addAction(protonButton(Strings.t(ProtonPage.CANCEL), 2) {
-                    if (!protonPageState.blocked) protonCommand("cancel", jobId = protonPageState.job.id)
+                    if (!protonPageState.blocked) {
+                        protonVerification = null
+                        protonPageState = protonPageState.copy(verificationFailure = null)
+                        protonCommand("cancel", jobId = protonPageState.job.id)
+                    }
                 }, 12)
                 "progress" -> {
                     val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -18123,11 +18244,14 @@ class MainActivity : Activity() {
                     add(row, 12)
                 }
                 "verification_hint" -> {
+                    val supported = protonPageState.verificationSupported
                     protonLogOnce(
                         "verification:" + protonPageState.job.id + ":" + protonPageState.job.challengeId,
-                        ProtonPage.VERIFICATION_LOG,
+                        if (supported) ProtonPage.VERIFICATION_LOG else ProtonPage.VERIFICATION_UNAVAILABLE,
                     )
-                    add(label(Strings.t(ProtonPage.VERIFICATION_HINT), 13f, INK), 12)
+                    add(label(Strings.t(
+                        if (supported) ProtonPage.VERIFICATION_HINT else ProtonPage.VERIFICATION_UNAVAILABLE,
+                    ), 13f, INK), 12)
                 }
                 "verify" -> addAction(protonButton(Strings.t(ProtonPage.VERIFY), 1) {
                     if (!protonPageState.blocked) {
@@ -18158,7 +18282,7 @@ class MainActivity : Activity() {
                 "error_banner" -> {
                     val text = protonPageState.error
                         ?: protonPageState.verificationError
-                        ?: ProtonPage.failureText(protonPageState.job.failure)
+                        ?: ProtonPage.failureText(protonPageState.job.failure, protonPageState.verificationSupported)
                     protonLogOnce(
                         "stop:" + protonPageState.job.id + ":" + protonPageState.job.failure,
                         ProtonPage.STOP_LOG_PREFIX + text,
@@ -18268,6 +18392,7 @@ class MainActivity : Activity() {
         row.setOnClickListener {
             if (!protonPageState.blocked) {
                 protonPageState = protonPageState.copy(selectedId = account.id)
+                ProtonAndroid.selectedId = account.id
                 protonRerender()
             }
         }

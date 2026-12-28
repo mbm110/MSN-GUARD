@@ -1498,6 +1498,7 @@ internal object RussianStrings {
         "Proton Account & Setting" to "Аккаунт Proton и настройки",
         "Refresh status" to "Обновить статус",
         "No compatible servers in this view" to "Нет совместимых серверов для этого фильтра",
+        "Proton requires human verification, which is unavailable in this app. Use another Proton account." to "Proton требует проверку, которая недоступна в этом приложении. Используйте другой аккаунт Proton.",
     )
 
     fun t(english: String): String = table[english]?.ifBlank { english } ?: english

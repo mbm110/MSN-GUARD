@@ -51,9 +51,10 @@ class ProtonPageTest {
     }
 
     @Test
-    fun verificationStatesShowTheHintAndTheVerifyButton() {
+    fun verificationStatesShowTheHintAndTheVerifyButtonWhenSupported() {
         val state = ProtonPage.State(
             job = ProtonPage.Job(id = "j1", state = "waiting_verification", challengeId = "c1"),
+            verificationSupported = true,
         )
         val visible = ProtonPage.options(state)
         assertTrue(visible.containsAll(listOf("cancel_job", "progress", "status", "verification_hint", "verify")))
@@ -61,14 +62,20 @@ class ProtonPageTest {
     }
 
     @Test
-    fun anUnsupportedVerificationUsesTheVerificationErrorWording() {
-        assertEquals(ProtonPage.VERIFICATION_FAILED, ProtonPage.failureText("verification_unavailable"))
-        assertEquals(ProtonPage.VERIFICATION_FAILED, ProtonPage.failureText("human_verification_failed"))
-        val failed = ProtonPage.State(job = ProtonPage.Job(state = "failed", failure = "verification_unavailable"))
-        assertEquals(ProtonPage.FAILED, ProtonPage.statusText(failed))
-        val waiting = ProtonPage.State(job = ProtonPage.Job(state = "waiting_verification", challengeId = "c1"))
+    fun anUnsupportedVerificationKeepsItsOwnWordingAndHidesTheVerifyButton() {
+        assertEquals(ProtonPage.VERIFICATION_UNAVAILABLE, ProtonPage.failureText("verification_unavailable", false))
+        assertEquals(ProtonPage.VERIFICATION_FAILED, ProtonPage.failureText("verification_unavailable", true))
+        assertEquals(ProtonPage.VERIFICATION_FAILED, ProtonPage.failureText("human_verification_failed", false))
+        val waiting = ProtonPage.State(job = ProtonPage.Job(id = "j1", state = "waiting_verification", challengeId = "c1"))
         assertTrue(ProtonPage.options(waiting).contains("verification_hint"))
-        assertTrue(ProtonPage.options(waiting).contains("verify"))
+        assertFalse(ProtonPage.options(waiting).contains("verify"))
+        val failed = ProtonPage.State(
+            job = ProtonPage.Job(id = "j1", state = "failed", failure = "verification_unavailable"),
+        )
+        assertNull(ProtonPage.statusText(failed))
+        assertTrue(ProtonPage.options(failed).contains("error_banner"))
+        assertFalse(ProtonPage.options(failed).contains("status"))
+        assertEquals(ProtonPage.FAILED, ProtonPage.statusText(failed.copy(verificationSupported = true)))
     }
 
     @Test
@@ -115,8 +122,9 @@ class ProtonPageTest {
     fun aVerificationErrorShowsItsCodeNextToTheBanner() {
         val state = ProtonPage.State(
             job = ProtonPage.Job(id = "j1", state = "cancelled"),
-            verificationError = ProtonPage.VERIFICATION_FAILED,
+            verificationFailure = "verification_unavailable",
             verificationCode = "PROTON_VERIFICATION_TLS",
+            verificationSupported = true,
         )
         val visible = ProtonPage.options(state)
         assertTrue(visible.contains("error_banner"))
@@ -125,10 +133,11 @@ class ProtonPageTest {
 
     @Test
     fun theStatusLineFollowsTheReferenceStateTable() {
-        fun state(s: String, profileId: String? = null, failure: String? = null, verificationError: String? = null) =
+        fun state(s: String, profileId: String? = null, failure: String? = null, verificationFailure: String? = null) =
             ProtonPage.State(
                 job = ProtonPage.Job(id = "j1", state = s, profileId = profileId, failure = failure),
-                verificationError = verificationError,
+                verificationFailure = verificationFailure,
+                verificationSupported = true,
             )
         assertEquals(ProtonPage.WORKING, ProtonPage.statusText(state("running")))
         assertEquals(ProtonPage.WAITING_TOTP, ProtonPage.statusText(state("waiting_totp")))
@@ -138,10 +147,9 @@ class ProtonPageTest {
         assertEquals(ProtonPage.REMOVED, ProtonPage.statusText(state("completed")))
         assertEquals(ProtonPage.CANCELLED, ProtonPage.statusText(state("cancelled")))
         assertEquals(ProtonPage.FAILED, ProtonPage.statusText(state("failed")))
-        assertEquals(ProtonPage.FAILED, ProtonPage.statusText(state("cancelled", verificationError = "x")))
-        assertEquals(ProtonPage.CANCELLED, ProtonPage.statusText(state(
-            "cancelled", failure = "verification_unavailable", verificationError = "x",
-        )))
+        assertEquals(ProtonPage.FAILED, ProtonPage.statusText(state("cancelled", verificationFailure = "human_verification_failed")))
+        assertEquals(ProtonPage.CANCELLED, ProtonPage.statusText(state("cancelled", verificationFailure = "verification_unavailable")))
+        assertNull(ProtonPage.statusText(state("failed", failure = "verification_unavailable").copy(verificationSupported = false)))
         assertNull(ProtonPage.statusText(ProtonPage.State()))
         assertNull(ProtonPage.statusText(ProtonPage.State(launchUnconfirmed = true,
             job = ProtonPage.Job(state = "failed"))))

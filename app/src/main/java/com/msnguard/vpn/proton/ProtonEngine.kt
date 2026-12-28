@@ -1,0 +1,290 @@
+package com.msnguard.vpn.proton
+
+import org.json.JSONObject
+import java.util.UUID
+
+/** The page-facing picture of one setup job. */
+data class ProtonJobView(
+    val id: String,
+    val state: String,
+    val failure: String? = null,
+    val phase: String? = null,
+    val challengeId: String? = null,
+    val profileId: String? = null,
+    val apiCode: Int? = null,
+    val httpStatus: Int? = null,
+)
+
+/**
+ * One setup job: its state, and the gate a TOTP code or a verification result
+ * comes through. The worker thread waits on the gate; commands answer it.
+ */
+class ProtonJob(val id: String = UUID.randomUUID().toString()) : ProtonInteraction {
+
+    @Volatile var state: String = "running"
+        private set
+    @Volatile var failure: String? = null
+        private set
+    @Volatile var phase: String = "underlay"
+        private set
+    @Volatile var apiCode: Int? = null
+        private set
+    @Volatile var httpStatus: Int? = null
+        private set
+    @Volatile var challengeId: String? = null
+        private set
+    @Volatile var profileId: String? = null
+        private set
+
+    private val gate = Object()
+    private var waitingKind: String? = null
+    private var waitingChallenge: String? = null
+    private var waitingExpiresAt: Long? = null
+    private var answer: String? = null
+
+    fun view(): ProtonJobView = ProtonJobView(
+        id = id,
+        state = state,
+        failure = failure,
+        phase = phase,
+        challengeId = challengeId,
+        profileId = profileId,
+        apiCode = apiCode,
+        httpStatus = httpStatus,
+    )
+
+    override fun phase(name: String) {
+        phase = name
+    }
+
+    override fun totp(cancel: ProtonCancel): String {
+        val input = waitFor(KIND_TOTP, null, 300L, cancel)
+        if (input.length != 6 || input.any { it !in '0'..'9' }) throw ProtonFailure("invalid_totp")
+        return input
+    }
+
+    override fun verify(challenge: String, methods: List<String>, cancel: ProtonCancel): Pair<String, String> {
+        val id = UUID.randomUUID().toString()
+        val expiry = System.currentTimeMillis() + 300_000L
+        val input = waitFor(KIND_VERIFY, id, 300L, cancel)
+        val value = try {
+            JSONObject(input)
+        } catch (_: Exception) {
+            throw ProtonFailure("invalid_verification_result")
+        }
+        val kind = value.opt("type") as? String
+        if (kind != "HUMAN_VERIFICATION_SUCCESS") throw ProtonFailure("invalid_verification_result")
+        val payload = value.optJSONObject("payload") ?: throw ProtonFailure("invalid_api_response")
+        val token = (payload.opt("token") as? String)?.takeIf {
+            it.isNotEmpty() && it.length <= 8192 && it.all { c -> c.code in 33..126 }
+        } ?: throw ProtonFailure("invalid_api_response")
+        val method = payload.opt("type") as? String
+        if (method == null || method !in methods ||
+            (method != "captcha" && method != "sms" && method != "email")
+        ) {
+            throw ProtonFailure("unsupported_verification_method")
+        }
+        if (System.currentTimeMillis() >= expiry) throw ProtonFailure("verification_expired")
+        return token to method
+    }
+
+    /** Answers the waiting worker with [input]; anything unexpected is refused and leaves the wait. */
+    fun deliver(action: String, challenge: String?, input: String) {
+        synchronized(gate) {
+            val expires = waitingExpiresAt
+            if (expires != null && expires <= System.currentTimeMillis()) {
+                throw ProtonFailure("interaction_expired")
+            }
+            val valid = when (waitingKind) {
+                KIND_VERIFY -> action == "verify" && challenge != null &&
+                    challenge == waitingChallenge && input.isNotEmpty()
+                KIND_TOTP -> action == "totp" && input.length == 6 && input.all { it in '0'..'9' }
+                else -> false
+            }
+            if (!valid) throw ProtonFailure("unexpected_interaction")
+            answer = input
+            gate.notifyAll()
+        }
+    }
+
+    /** The job's end: a saved account, a failure, or a cancelled wait. */
+    fun finish(profileId: String?, error: ProtonFailure?, cancelled: Boolean) {
+        synchronized(gate) {
+            waitingKind = null
+            waitingChallenge = null
+            waitingExpiresAt = null
+            answer = null
+            challengeId = null
+            if (profileId != null) {
+                this.profileId = profileId
+                state = "completed"
+                phase = "complete"
+            } else {
+                state = if (cancelled) "cancelled" else "failed"
+                failure = error?.reason
+                apiCode = error?.code
+                httpStatus = error?.httpStatus
+            }
+            gate.notifyAll()
+        }
+    }
+
+    private fun waitFor(kind: String, challenge: String?, seconds: Long, cancel: ProtonCancel): String {
+        val expires = System.currentTimeMillis() + seconds * 1000L
+        synchronized(gate) {
+            if (waitingKind != null) throw ProtonFailure("interaction_busy")
+            state = if (kind == KIND_VERIFY) "waiting_verification" else "waiting_totp"
+            challengeId = challenge
+            waitingKind = kind
+            waitingChallenge = challenge
+            waitingExpiresAt = expires
+            answer = null
+        }
+        val delivered: String = try {
+            synchronized(gate) {
+                while (true) {
+                    val ready = answer
+                    if (ready != null) return@synchronized ready
+                    if (cancel.isCancelled) throw ProtonFailure("cancelled")
+                    val left = expires - System.currentTimeMillis()
+                    if (left <= 0) throw ProtonFailure("interaction_expired")
+                    gate.wait(minOf(left, 100L))
+                }
+                @Suppress("UNREACHABLE_CODE")
+                throw ProtonFailure("interaction_expired")
+            }
+        } finally {
+            synchronized(gate) {
+                waitingKind = null
+                waitingChallenge = null
+                waitingExpiresAt = null
+                answer = null
+                challengeId = null
+            }
+        }
+        synchronized(gate) {
+            if (state == "waiting_verification" || state == "waiting_totp") state = "running"
+        }
+        return delivered
+    }
+
+    private companion object {
+        const val KIND_VERIFY = "verify"
+        const val KIND_TOTP = "totp"
+    }
+}
+
+/**
+ * The one job slot of the Proton setup: starts guest and sign-in jobs, carries
+ * the page's answers to them, and hands the page a snapshot. Nothing here opens
+ * a connection; a finished job is a saved, encrypted account record.
+ */
+class ProtonEngine(
+    private val store: ProtonStore,
+    private val transport: ProtonTransport,
+    private val device: ProtonDevice,
+    private val clock: () -> Long = { System.currentTimeMillis() / 1000L },
+    private val selectedId: () -> String? = { null },
+) {
+
+    class Snapshot(
+        val job: ProtonJobView?,
+        val profiles: List<AccountSummary>,
+        val unreadable: Set<String>,
+        val error: String?,
+    )
+
+    private val lock = Any()
+    private var job: ProtonJob? = null
+    private var cancel: ProtonCancel? = null
+    private var running = false
+
+    fun snapshot(error: String? = null): Snapshot {
+        var view: ProtonJobView? = null
+        var profiles: List<AccountSummary> = emptyList()
+        var unreadable: Set<String> = emptySet()
+        var failure = error
+        synchronized(lock) {
+            view = job?.view()
+            if (failure == null) {
+                try {
+                    profiles = store.summaries()
+                    unreadable = store.unreadable()
+                } catch (item: ProtonFailure) {
+                    failure = item.reason
+                }
+            }
+        }
+        return Snapshot(view, profiles, unreadable, failure)
+    }
+
+    fun command(
+        action: String,
+        profileId: String? = null,
+        jobId: String? = null,
+        challengeId: String? = null,
+        nodeId: String? = null,
+        input: String? = null,
+    ): Snapshot {
+        var error: String? = null
+        synchronized(lock) {
+            try {
+                when (action) {
+                    "get" -> {
+                        val current = job
+                        if (jobId != null && (current == null || current.id != jobId)) {
+                            throw ProtonFailure("job_not_found")
+                        }
+                    }
+                    "guest", "login" -> {
+                        if (running) throw ProtonFailure("job_busy")
+                        val request = ProtonRequest(
+                            action = action,
+                            jobId = UUID.randomUUID().toString(),
+                            profileId = profileId,
+                            name = "",
+                            input = input.orEmpty(),
+                        )
+                        val fresh = ProtonJob()
+                        val signal = ProtonCancel()
+                        job = fresh
+                        cancel = signal
+                        running = true
+                        Thread({ run(request, fresh, signal) }, "proton-setup").start()
+                    }
+                    "cancel" -> {
+                        val current = job
+                        if (current == null || current.id != jobId) throw ProtonFailure("job_not_found")
+                        cancel?.cancel()
+                    }
+                    "totp", "verify", "select_node" -> {
+                        val current = job
+                        if (current == null || current.id != jobId) throw ProtonFailure("job_not_found")
+                        current.deliver(action, challengeId, input.orEmpty())
+                    }
+                    else -> throw ProtonFailure("invalid_request")
+                }
+            } catch (failure: ProtonFailure) {
+                error = failure.reason
+            }
+        }
+        return snapshot(error)
+    }
+
+    private fun run(request: ProtonRequest, target: ProtonJob, signal: ProtonCancel) {
+        var result: String? = null
+        var error: ProtonFailure? = null
+        try {
+            val client = ProtonClient(transport, device.identity(), device, ProtonSession())
+            result = ProtonWorkflow.provision(client, request, request.input, store, target, signal, selectedId())
+        } catch (failure: ProtonFailure) {
+            error = failure
+        } catch (_: Throwable) {
+            error = ProtonFailure("worker_failed_remote_state_unknown")
+        }
+        target.finish(result, error, signal.isCancelled)
+        synchronized(lock) {
+            running = false
+        }
+    }
+}

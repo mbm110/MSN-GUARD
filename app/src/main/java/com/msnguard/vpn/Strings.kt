@@ -1680,6 +1680,7 @@ object Strings {
         "Proton Account & Setting" to Triple("Proton Account & Setting", "حساب و تنظیمات پروتون", "Proton 账号与设置"),
         "Refresh status" to Triple("Refresh status", "تازه‌سازی وضعیت", "刷新状态"),
         "No compatible servers in this view" to Triple("No compatible servers in this view", "سرور سازگاری با این فیلتر نیست", "当前筛选下没有兼容服务器"),
+        "Proton requires human verification, which is unavailable in this app. Use another Proton account." to Triple("Proton requires human verification, which is unavailable in this app. Use another Proton account.", "Proton به تأیید انسانی نیاز دارد که در این برنامه پشتیبانی نمی‌شود. از حساب Proton دیگری استفاده کنید.", "Proton 要求人机验证，但此应用不支持该功能。请使用其他 Proton 账号。"),
     )
 
     /** Translate [key] into the active language, falling back to English. */
