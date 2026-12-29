@@ -301,7 +301,7 @@ class ProtonEngine(
                         cancel = ProtonCancel()
                         reply = replyWithJob()
                     }
-                    "guest", "login", "refresh", "logout" -> {
+                    "guest", "login", "refresh", "logout", "certificate" -> {
                         if (running) throw ProtonFailure("job_busy")
                         val request = ProtonRequest(
                             action = action,
@@ -357,11 +357,11 @@ class ProtonEngine(
     ) {
         val allowed = setOf(
             "guest", "login", "get", "cancel", "totp", "verify", "select_node",
-            "refresh", "logout", "forget", "servers", "choose_server",
+            "refresh", "logout", "forget", "servers", "choose_server", "certificate",
         )
         val needsJob = action == "cancel" || action == "totp" || action == "verify" || action == "select_node"
         val needsProfile = action == "refresh" || action == "logout" || action == "forget" ||
-            action == "servers" || action == "choose_server"
+            action == "servers" || action == "choose_server" || action == "certificate"
         val badProfile = profileId != null && !validUuid(profileId)
         val badJob = jobId != null && !validUuid(jobId)
         val badChallenge = challengeId != null && !validUuid(challengeId)
@@ -397,6 +397,14 @@ class ProtonEngine(
                     target,
                     signal,
                 )
+                "certificate" -> result = ProtonWorkflow.certificate(
+                    built,
+                    request.profileId ?: throw ProtonFailure("missing_profile"),
+                    store,
+                    target,
+                    signal,
+                    clock(),
+                )
                 "logout" -> {
                     ProtonWorkflow.logout(
                         built,
@@ -421,6 +429,9 @@ class ProtonEngine(
             val cleanup = ProtonCancel()
             val clean = if (request.action == "refresh") {
                 client.revokeRetired(cleanup)
+            } else if (request.action == "certificate") {
+                // A failed certificate request must not revoke the live session it uses.
+                true
             } else {
                 client.revokeAll(cleanup)
             }

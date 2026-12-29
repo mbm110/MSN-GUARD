@@ -141,7 +141,8 @@ class AccountActionsReachTheEngine(unittest.TestCase):
         wired = re.search(r"protonWiredActions = setOf\(([^)]*)\)", m)
         self.assertIsNotNone(wired, "the wired action list is missing")
         actions = set(re.findall(r'"(\w+)"', wired.group(1)))
-        self.assertEqual(ALL_ACTIONS, actions)
+        # "certificate" is wired for the engine only; no page control calls it.
+        self.assertEqual(ALL_ACTIONS | {"certificate"}, actions)
         code = body(fn(m, "    private fun protonCommand("))
         self.assertIn("offset: Int = 0,", code)
         self.assertIn(
@@ -259,7 +260,7 @@ class AccountActionsReachTheEngine(unittest.TestCase):
             '"servers" -> {',
             '"choose_server" -> {',
             '"forget" -> {',
-            '"guest", "login", "refresh", "logout" -> {',
+            '"guest", "login", "refresh", "logout", "certificate" -> {',
             '"cancel" -> {',
             '"totp", "verify", "select_node" -> {',
             '"get" -> {',
@@ -294,7 +295,7 @@ class AccountActionsReachTheEngine(unittest.TestCase):
         for start, end in (
             ('"servers" -> {', '"choose_server" -> {'),
             ('"choose_server" -> {', '"forget" -> {'),
-            ('"forget" -> {', '"guest", "login", "refresh", "logout" -> {'),
+            ('"forget" -> {', '"guest", "login", "refresh", "logout", "certificate" -> {'),
         ):
             with self.subTest(start=start):
                 block = region(engine, start, end)
@@ -324,7 +325,7 @@ class AccountActionsReachTheEngine(unittest.TestCase):
         ):
             with self.subTest(pin=pin):
                 self.assertIn(pin, choose)
-        forget = region(engine, '"forget" -> {', '"guest", "login", "refresh", "logout" -> {')
+        forget = region(engine, '"forget" -> {', '"guest", "login", "refresh", "logout", "certificate" -> {')
         for pin in (
             "if (running) throw ProtonFailure(\"job_busy\")",
             "ProtonWorkflow.forget(store, id)",
@@ -343,7 +344,7 @@ class AccountActionsReachTheEngine(unittest.TestCase):
 
     def test_the_network_actions_run_on_a_worker_and_clean_up_after_failure(self):
         engine = body(src(ENGINE))
-        network = region(engine, '"guest", "login", "refresh", "logout" -> {', '"cancel" -> {')
+        network = region(engine, '"guest", "login", "refresh", "logout", "certificate" -> {', '"cancel" -> {')
         for pin in (
             "if (running) throw ProtonFailure(\"job_busy\")",
             "val request = ProtonRequest(",

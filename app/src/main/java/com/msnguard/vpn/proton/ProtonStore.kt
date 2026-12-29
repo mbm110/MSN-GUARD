@@ -8,6 +8,7 @@ import java.io.RandomAccessFile
 import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermission
 import java.util.Base64
 import java.util.UUID
 
@@ -331,12 +332,19 @@ class ProtonStore(private val dir: File, private val cipher: ProtonCipher) {
         if (!dir.exists() && !dir.mkdirs() && !dir.exists()) throw ProtonFailure("secure_storage_failed")
         if (isSymlink(dir) || !dir.isDirectory) throw ProtonFailure("secure_storage_failed")
         if (dir.exists()) {
-            dir.setReadable(false, false)
-            dir.setReadable(true, true)
-            dir.setWritable(false, false)
-            dir.setWritable(true, true)
-            dir.setExecutable(false, false)
-            dir.setExecutable(true, true)
+            // One chmod call, so no concurrent reader or writer sees the directory half-permissioned.
+            try {
+                Files.setPosixFilePermissions(
+                    dir.toPath(),
+                    setOf(
+                        PosixFilePermission.OWNER_READ,
+                        PosixFilePermission.OWNER_WRITE,
+                        PosixFilePermission.OWNER_EXECUTE,
+                    ),
+                )
+            } catch (_: Exception) {
+                // A filesystem without POSIX permissions is left to the app sandbox.
+            }
         }
         try {
             for (permission in Files.getPosixFilePermissions(dir.toPath())) {
@@ -356,6 +364,15 @@ class ProtonStore(private val dir: File, private val cipher: ProtonCipher) {
         Files.isSymbolicLink(file.toPath())
     } catch (_: Exception) {
         false
+    }
+
+    /**
+     * Lock-free reads for the poll path. Sealed files are replaced by atomic rename,
+     * so a reader never sees a torn record, and it never opens the lock file.
+     */
+    private fun <T> unlocked(block: () -> T): T {
+        prepare()
+        return block()
     }
 
     /** Serializes writers across processes; the lock file lives in the sealed directory. */
@@ -447,7 +464,7 @@ class ProtonStore(private val dir: File, private val cipher: ProtonCipher) {
 
     fun records(): List<ProtonRecord> = locked { allLocked() }
 
-    fun summaries(): List<AccountSummary> = locked {
+    fun summaries(): List<AccountSummary> = unlocked {
         allLocked().map { record ->
             val related = allLocked()
                 .filter { it.session.userId == record.session.userId }
@@ -516,7 +533,7 @@ class ProtonStore(private val dir: File, private val cipher: ProtonCipher) {
     }
 
     /** Account files that are present but cannot be read or refuse their own validation. */
-    fun unreadable(): Set<String> = locked {
+    fun unreadable(): Set<String> = unlocked {
         val out = HashSet<String>()
         for (id in idsLocked()) {
             val readable = try {

@@ -17970,7 +17970,7 @@ class MainActivity : Activity() {
     /** The actions the engine answers; every page command uses one of them. */
     private val protonWiredActions = setOf(
         "get", "guest", "login", "cancel", "totp", "verify", "select_node",
-        "refresh", "logout", "forget", "servers", "choose_server",
+        "refresh", "logout", "forget", "servers", "choose_server", "certificate",
     )
 
     /** Polls the running job every two seconds, as the reference panel does. */

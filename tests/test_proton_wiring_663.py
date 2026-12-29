@@ -75,7 +75,7 @@ class ProtonWiring(unittest.TestCase):
         self.assertEqual(
             {
                 "get", "guest", "login", "cancel", "totp", "verify", "select_node",
-                "refresh", "logout", "forget", "servers", "choose_server",
+                "refresh", "logout", "forget", "servers", "choose_server", "certificate",
             },
             actions,
         )

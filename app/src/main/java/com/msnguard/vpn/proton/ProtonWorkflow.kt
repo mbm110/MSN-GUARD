@@ -1,5 +1,6 @@
 package com.msnguard.vpn.proton
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
 import java.util.UUID
@@ -15,7 +16,7 @@ class ProtonRequest(
 /**
  * Proton session setup: the guest session and the account sign-in with SRP v4
  * and TOTP, the VPN permissions, the eligible server list, the local key and
- * the encrypted account record. No certificate and no connection yet.
+ * the encrypted account record, and the session certificate action. No connection yet.
  */
 object ProtonWorkflow {
 
@@ -430,6 +431,52 @@ object ProtonWorkflow {
     }
 
     /**
+     * Session certificate for the saved key. A cached chain with more than
+     * [ProtonCertificate.REFRESH_LEAD] seconds left is reused with no request.
+     * Otherwise a new one is requested, validated, and saved; any failure
+     * leaves the saved record as it was.
+     */
+    fun certificate(
+        client: ProtonClient,
+        id: String,
+        store: ProtonStore,
+        interaction: ProtonInteraction,
+        cancel: ProtonCancel,
+        now: Long,
+    ): String {
+        cancel.throwIfCancelled()
+        val record = store.load(id)
+        if (record.certificateChain.isNotEmpty() && record.expiresAt - now > ProtonCertificate.REFRESH_LEAD) {
+            return record.id
+        }
+        client.session = record.session
+        client.identity = record.apiIdentity
+        val keys = ProtonCrypto.KeyMaterial.fromSeed(Base64.getDecoder().decode(record.ed25519Seed))
+            ?: throw ProtonFailure("invalid_record")
+        val body = JSONObject()
+            .put("ClientPublicKey", keys.spkiPem())
+            .put("ClientPublicKeyMode", "EC")
+            .put("DeviceName", "MSN-GUARD")
+            .put("Mode", "session")
+            .put("Features", JSONArray())
+        val access = ProtonAccess(client, store, record)
+        val answer = access.certificate("/vpn/v1/certificate", body, interaction, cancel)
+        val chain = answer.opt("Certificate") as? String ?: throw ProtonFailure("invalid_certificate_response")
+        val expiresAt = answer.longField("ExpirationTime") ?: throw ProtonFailure("invalid_certificate_response")
+        val refreshAt = answer.longField("RefreshTime") ?: throw ProtonFailure("invalid_certificate_response")
+        ProtonCertificate.validate(chain, keys.ed25519Public, expiresAt, refreshAt, now)
+        access.record = access.record.copy(
+            certificateChain = chain,
+            expiresAt = expiresAt,
+            refreshAt = refreshAt,
+        )
+        cancel.throwIfCancelled()
+        store.save(access.record)
+        client.session = ProtonSession()
+        return access.record.id
+    }
+
+    /**
      * Protected requests on a saved account. The rotation journal is written
      * before the one refresh request; a known replacement is saved before any
      * further protected operation, and a failed refresh keeps whatever handle
@@ -520,6 +567,25 @@ object ProtonWorkflow {
                 if (error.httpStatus == 401 && !client.uncertain && !recovered) {
                     recover(interaction, cancel)
                     client.request("GET", path, null, interaction, cancel)
+                } else {
+                    throw error
+                }
+            }
+        }
+
+        fun certificate(
+            path: String,
+            body: JSONObject,
+            interaction: ProtonInteraction,
+            cancel: ProtonCancel,
+        ): JSONObject {
+            check(cancel)
+            return try {
+                client.request("POST", path, body, interaction, cancel)
+            } catch (error: ProtonFailure) {
+                if (error.httpStatus == 401 && !client.uncertain && !recovered) {
+                    recover(interaction, cancel)
+                    client.request("POST", path, body, interaction, cancel)
                 } else {
                     throw error
                 }
