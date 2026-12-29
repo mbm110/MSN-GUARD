@@ -121,7 +121,7 @@ def expected_jvm_tests(root):
             # each `class X` whose body (up to the next class declaration)
             # carries a @Test is a test class Gradle reports
             decls = [(m.start(), m.group(1)) for m in re.finditer(
-                r"(?m)^\s*(?:@[\w.]+(?:\([^\n]*\))?\s*)*(?:internal |private )?(?:open |abstract )?class\s+(\w+)", text)]
+                r"(?m)^(?:@[\w.]+(?:\([^\n]*\))?\s*)*(?:internal |private )?(?:open |abstract )?class\s+(\w+)", text)]
             for n, (pos, cls) in enumerate(decls):
                 end = decls[n + 1][0] if n + 1 < len(decls) else len(text)
                 if "@Test" in text[pos:end]:
@@ -277,7 +277,7 @@ def expected_test_methods(root=ROOT):
             if "@Test" not in text:
                 continue
             decls = [(m.start(), m.group(1)) for m in re.finditer(
-                r"(?m)^\s*(?:@[\w.]+(?:\([^\n]*\))?\s*)*(?:internal |private )?(?:open |abstract )?class\s+(\w+)", text)]
+                r"(?m)^(?:@[\w.]+(?:\([^\n]*\))?\s*)*(?:internal |private )?(?:open |abstract )?class\s+(\w+)", text)]
             for n, (pos, cls) in enumerate(decls):
                 end = decls[n + 1][0] if n + 1 < len(decls) else len(text)
                 body = text[pos:end]
