@@ -56,6 +56,13 @@ data class ProtonNode(
         if (ProtonDirectory.parseIpv4(host) == null || port !in 1..65535 || publicKey.length != 44) {
             throw ProtonFailure("invalid_node")
         }
+        // Peer key must be base64 of 32 bytes and not all-zero (reference wireguard.rs:82-97).
+        val peer = try {
+            Base64.getDecoder().decode(publicKey)
+        } catch (_: IllegalArgumentException) {
+            throw ProtonFailure("invalid_node")
+        }
+        if (peer.size != 32 || peer.all { it.toInt() == 0 }) throw ProtonFailure("invalid_node")
     }
 
     fun toJson(): JSONObject = JSONObject()
