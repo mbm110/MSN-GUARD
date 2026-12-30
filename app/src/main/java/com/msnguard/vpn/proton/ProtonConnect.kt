@@ -41,20 +41,15 @@ class ProtonConnect(
 
         override fun probeSelection(automatic: Boolean): SelectionResult {
             val manual = record.selectedServer()
-            val meta: ProtonNodeMeta?
-            val fallback: Boolean
-            if (automatic) {
-                meta = selector.choose(record.serverCatalog, null, record.catalogRevision)
-                fallback = selector.fallbackUsed
-            } else {
-                if (manual == null) return SelectionResult(false, false)
-                // A chosen node missing from the saved catalog is an explicit
-                // error; automatic selection is never substituted for it.
-                meta = record.serverCatalog.firstOrNull { it.id == manual }
-                    ?: throw ProtonFailure("node_unavailable")
-                fallback = false
-            }
+            if (!automatic && manual == null) return SelectionResult(false, false)
+            // Both modes use the selector. Its manual branch returns the node
+            // as-is without probing or overriding it; automatic runs the probe.
+            val meta = selector.choose(record.serverCatalog, manual, record.catalogRevision)
+            // A chosen node missing from the saved catalog is an explicit
+            // error; automatic selection is never substituted for it.
+            if (manual != null && meta == null) throw ProtonFailure("node_unavailable")
             selectedMeta = meta ?: return SelectionResult(false, false)
+            val fallback = automatic && manual == null && selector.fallbackUsed
             return SelectionResult(true, fallback)
         }
 
@@ -173,6 +168,7 @@ class ProtonConnect(
             gate = seq.gate,
             closeOrder = closeOrder,
             automatic = automatic,
+            fallbackUsed = seq.fallbackUsed,
         )
     }
 
@@ -211,4 +207,5 @@ data class ProtonConnectResult(
     val gate: ChainGate? = null,
     val closeOrder: List<ChainCloseStep> = emptyList(),
     val automatic: Boolean = false,
+    val fallbackUsed: Boolean = false,
 )

@@ -20,8 +20,24 @@ class ProtonConnectTest {
         publicKey = b64(ByteArray(32) { 9 }),
         label = null,
     )
+    private val meta2 = ProtonNodeMeta(id = "n2", name = "NL#2", country = "NL", city = "Rotterdam", load = 20)
+    private val node2 = ProtonNode(
+        meta = meta2,
+        state = "Enabled",
+        domain = "node2.example.com",
+        host = "8.8.8.8",
+        port = 51820,
+        publicKey = b64(ByteArray(32) { 8 }),
+        label = null,
+    )
 
-    private fun record(serverId: String? = null, identity: String = "login", rotationPending: Boolean = false) =
+    private fun record(
+        serverId: String? = null,
+        identity: String = "login",
+        rotationPending: Boolean = false,
+        catalog: List<ProtonNodeMeta> = listOf(meta),
+        currentNode: ProtonNode = node,
+    ) =
         ProtonRecord(
             version = 2,
             id = "11111111-1111-1111-1111-111111111111",
@@ -32,14 +48,45 @@ class ProtonConnectTest {
             session = ProtonSession("uid-1", "access-1", "refresh-1", "user-1"),
             ed25519Seed = b64(ByteArray(32) { 7 }),
             maxTier = 2,
-            node = node,
+            node = currentNode,
             serverId = serverId,
-            serverCatalog = listOf(meta),
+            serverCatalog = catalog,
             retiredSessions = emptyList(),
             catalogRevision = "22222222-2222-2222-2222-222222222222",
             rotationPending = rotationPending,
             permissionsAt = 0,
         )
+
+    private class ToggleProbe(var answers: Boolean) : ProtonProbe {
+        var calls = 0
+        override fun roundTripMillis(node: ProtonNodeMeta): Long? {
+            calls++
+            return if (answers) 5L else null
+        }
+    }
+
+    private fun buildProtonConnect(
+        record: ProtonRecord,
+        selector: ProtonServerSelector,
+        nodeFor: (ProtonNodeMeta) -> ProtonNode?,
+        tunnel: ChainTunnel = FakeTunnel(),
+        agent: ChainAgent = FakeAgent(),
+        startCarrier: () -> Boolean = { true },
+        ensureCertificate: () -> Boolean = { true },
+    ): ProtonConnect = ProtonConnect(
+        record = record,
+        selector = selector,
+        nodeFor = nodeFor,
+        startCarrier = startCarrier,
+        carrierHealthy = { true },
+        stopCarrier = {},
+        ensureCertificateFn = ensureCertificate,
+        expiresAtFn = { 10_000L },
+        tunnelFor = { _, _ -> tunnel },
+        agentFor = { agent },
+        clock = { 1_000L },
+        log = {},
+    )
 
     private class FakeProbe : ProtonProbe {
         var calls = 0
@@ -200,6 +247,123 @@ class ProtonConnectTest {
         assertNull(pending.failedStep)
         assertEquals(0, probe.calls)
         assertTrue(log.any { it == "Proton: account failed - reauthentication_required" })
+    }
+
+    @Test
+    fun automaticSelectionProbesInsideTheSequenceBetweenCarrierAndCertificate() {
+        val events = ArrayList<String>()
+        var probed = false
+        val probe = object : ProtonProbe {
+            override fun roundTripMillis(node: ProtonNodeMeta): Long? {
+                if (!probed) {
+                    probed = true
+                    events.add("probe")
+                }
+                return 5L
+            }
+        }
+        val selector = ProtonServerSelector(probe, object : ProtonClock {
+            override fun nowMillis(): Long = 1_000L
+        })
+        val tunnel = object : ChainTunnel {
+            override fun handshake(): Boolean {
+                events.add("handshake")
+                return true
+            }
+            override fun rebuild() = Unit
+            override fun close() = Unit
+        }
+        val built = buildProtonConnect(
+            record = record(serverId = null),
+            selector = selector,
+            nodeFor = { candidate -> if (candidate.id == meta.id) node else null },
+            tunnel = tunnel,
+            startCarrier = {
+                events.add("carrier")
+                true
+            },
+            ensureCertificate = {
+                events.add("certificate")
+                true
+            },
+        )
+        val result = built.connect()
+        assertNull(result.failure)
+        assertFalse(result.fallbackUsed)
+        assertEquals(listOf("carrier", "probe", "certificate", "handshake"), events)
+    }
+
+    @Test
+    fun automaticNoResponseFallbackIsUsedButNotCachedInTheConnectPath() {
+        val probe = ToggleProbe(answers = false)
+        val selector = ProtonServerSelector(probe, object : ProtonClock {
+            override fun nowMillis(): Long = 1_000L
+        })
+        val catalog = listOf(meta, meta2)
+        val lookup: (ProtonNodeMeta) -> ProtonNode? = { candidate ->
+            when (candidate.id) {
+                meta.id -> node
+                meta2.id -> node2
+                else -> null
+            }
+        }
+        val automaticRecord = record(serverId = null, catalog = catalog)
+        val first = buildProtonConnect(automaticRecord, selector, lookup).connect()
+        assertNull(first.failure)
+        assertTrue(first.automatic)
+        assertTrue(first.fallbackUsed)
+        val callsAfterFirst = probe.calls
+        assertTrue(callsAfterFirst > 0)
+
+        probe.answers = true
+        val second = buildProtonConnect(automaticRecord, selector, lookup).connect()
+        assertNull(second.failure)
+        assertFalse(second.fallbackUsed)
+        assertTrue(probe.calls > callsAfterFirst)
+    }
+
+    @Test
+    fun manualSelectionIsNeverProbedOrOverriddenEvenWithWarmAutomaticCache() {
+        val probe = ToggleProbe(answers = true)
+        val selector = ProtonServerSelector(probe, object : ProtonClock {
+            override fun nowMillis(): Long = 1_000L
+        })
+        val catalog = listOf(meta, meta2)
+        val automatic = selector.choose(catalog, null, "22222222-2222-2222-2222-222222222222")
+        assertEquals("n1", automatic?.id)
+        val callsBefore = probe.calls
+        val lookedUp = ArrayList<String>()
+        val lookup: (ProtonNodeMeta) -> ProtonNode? = { candidate ->
+            lookedUp.add(candidate.id)
+            when (candidate.id) {
+                meta.id -> node
+                meta2.id -> node2
+                else -> null
+            }
+        }
+        val manualRecord = record(serverId = "n2", catalog = catalog)
+        val result = buildProtonConnect(manualRecord, selector, lookup).connect()
+        assertNull(result.failure)
+        assertFalse(result.automatic)
+        assertEquals(callsBefore, probe.calls)
+        assertEquals(listOf("n2"), lookedUp)
+    }
+
+    @Test
+    fun automaticWithEmptyCatalogFailsExplicitlyWithoutFallback() {
+        val probe = ToggleProbe(answers = false)
+        val selector = ProtonServerSelector(probe, object : ProtonClock {
+            override fun nowMillis(): Long = 1_000L
+        })
+        val built = buildProtonConnect(
+            record = record(serverId = null, catalog = emptyList()),
+            selector = selector,
+            nodeFor = { null },
+        )
+        val result = built.connect()
+        assertEquals("no_free_wireguard_nodes", result.failure)
+        assertEquals(ChainStep.SELECTION_PROBE, result.failedStep)
+        assertEquals(0, probe.calls)
     }
 
     @Test
