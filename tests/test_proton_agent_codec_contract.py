@@ -88,13 +88,15 @@ class ProtonAgentCodecContract(unittest.TestCase):
         self.assertNotIn(REFERENCE_NAME, Path(__file__).read_text(encoding="utf-8").lower())
 
     def test_no_production_caller(self):
+        # ProtonAgentSession is the one allowed caller, added by the local-agent session chunk.
+        allowed = {"ProtonAgentSession.kt"}
         callers = []
         for path in MAIN_SOURCES.rglob("*.kt"):
-            if path == SOURCE:
+            if path == SOURCE or path.name in allowed:
                 continue
             if "ProtonAgentCodec" in path.read_text(encoding="utf-8"):
                 callers.append(str(path.relative_to(ROOT)))
-        self.assertEqual([], callers, "codec must stay unwired in this chunk")
+        self.assertEqual([], callers, "codec may be called only by ProtonAgentSession")
 
     def test_version_unchanged_for_this_chunk(self):
         build = _read(BUILD)
