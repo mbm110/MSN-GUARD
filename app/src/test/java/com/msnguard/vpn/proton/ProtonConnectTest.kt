@@ -121,6 +121,7 @@ class ProtonConnectTest {
         var closed = 0
         var pollCalls = 0
         var pollResult: AgentResult = AgentResult(authorized = true)
+        val authorizeResults = ArrayList<AgentResult>()
         val recoverCalls = ArrayList<Int>()
         var recoverResult = true
         override fun ensureCertificate(): Boolean {
@@ -129,6 +130,7 @@ class ProtonConnectTest {
         }
         override fun authorize(): AgentResult {
             authorizations++
+            if (authorizeResults.isNotEmpty()) return authorizeResults.removeAt(0)
             return AgentResult(authorized = true)
         }
         override fun close() {
@@ -524,6 +526,33 @@ class ProtonConnectTest {
         val nodeNameChanged = built.watchdogTick()
         assertTrue(nodeNameChanged.reconnect)
         assertEquals(0, agent.pollCalls)
+    }
+
+    @Test
+    fun connectPhaseCertificateCodeRecoversAfterTheSequenceClosesTheAgent() {
+        val record = record(serverId = "n1")
+        val selector = ProtonServerSelector(ToggleProbe(answers = true), object : ProtonClock {
+            override fun nowMillis(): Long = 1_000L
+        })
+        val agent = FakeAgent()
+        agent.authorizeResults.add(AgentResult(false, code = 86101, reason = "local_agent_rejected"))
+        val lookup: (ProtonNodeMeta) -> ProtonNode? = { candidate -> if (candidate.id == meta.id) node else null }
+        var dials = 0
+        val built = buildProtonConnect(
+            record = record,
+            selector = selector,
+            nodeFor = lookup,
+            agent = agent,
+            agentFor = {
+                dials++
+                agent
+            },
+        )
+        val result = built.connect()
+        assertNull(result.failure)
+        assertEquals(listOf(86101), agent.recoverCalls)
+        assertEquals(2, dials)
+        assertTrue(result.gate?.isOpen == true)
     }
 
     @Test

@@ -97,8 +97,12 @@ class ProtonConnect(
         override fun recover(code: Int): Boolean {
             if (code !in ChainLimits.RECOVERY_CODES) return false
             if (agentRecoveries >= ChainLimits.AGENT_RECOVERY_ATTEMPTS) return false
+            val endpoint = resolvedEndpoint ?: return false
+            // The sequence closes the agent before calling recover; rebuild the
+            // agent over the existing endpoint so recovery can re-dial and reopen.
+            val active = currentAgent ?: agentFor(endpoint).also { currentAgent = it }
             agentRecoveries++
-            return currentAgent?.recover(code) ?: false
+            return active.recover(code)
         }
 
         override fun isAuthorized(nowSeconds: Long): Boolean =
