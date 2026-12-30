@@ -238,11 +238,11 @@ object WarpExitManager {
             ConnectionLog.record("$TAG mode=Warp Over V2ray; inbound=127.0.0.1:$SOCKS_PORT udp=true outbound=custom")
         }
         lastError = ""
-        activeLabel = keepUrl.take(48)
+        activeLabel = LogRedactor.nodeTag(keepUrl)
         val node = parseExitNode(exitUrl)
         if (node == null) {
             lastError = "could not parse config — supported: vless, vmess, trojan, ss, socks, hysteria2 (one link)"
-            ConnectionLog.record("$TAG parse failed for ${exitUrl.take(80)}")
+            ConnectionLog.record("$TAG parse failed for ${LogRedactor.nodeTag(exitUrl)}")
             return false
         }
         val listenHost = "127.0.0.1"

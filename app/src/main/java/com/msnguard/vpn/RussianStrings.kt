@@ -1437,6 +1437,7 @@ internal object RussianStrings {
         "The Proton setup result is not confirmed. Refresh status to continue or cancel the existing setup before starting again." to "Результат настройки Proton не подтверждён. Обновите статус, чтобы продолжить, или отмените текущую настройку перед повторным запуском.",
         "Proton VPN is unavailable in this version of MSN-GUARD." to "Proton VPN недоступен в этой версии MSN-GUARD.",
         "Check your Proton username, password or authenticator code." to "Проверьте имя пользователя Proton, пароль или код аутентификатора.",
+        "Waiting for rate limit" to "Ожидание ограничения скорости",
         "Proton limited this request. Wait before trying again." to "Proton ограничил этот запрос. Подождите перед повторной попыткой.",
         "Could not reach Proton. Check your network or VPN, then retry." to "Не удалось связаться с Proton. Проверьте сеть или VPN и повторите попытку.",
         "Verification could not be completed. Start setup again." to "Не удалось завершить проверку. Начните настройку заново.",

@@ -75,6 +75,7 @@ object WarpIdentityFetcher {
         "AETHER_ACCESS_TOKEN", "AETHER_ACCESS_EMAIL", "AETHER_ACCESS_GATEWAY",
         "AETHER_ECH", "AETHER_ECH_DNS", "AETHER_ECH_DOMAIN", "AETHER_API_ECH",
         "AETHER_UPSTREAM",
+        "AETHER_PROTON_IDENTITY", "AETHER_PROTON_PEER",
     )
 
     /**
@@ -436,6 +437,7 @@ object WarpIdentityFetcher {
             }
             ConnectionLog.record("Warp Identity: cached SHARD did not answer — full scan…")
         }
+        if (cancelled(token)) { restore(moved); return false }
         ConnectionLog.record("Warp Identity: bringing SHARD up…")
         var listener: String? = IdentityProvisioner.ensureShardListener(context)
         if (listener == null) {
@@ -727,6 +729,7 @@ object WarpIdentityFetcher {
         // Cancelled during the fast race: unwind BEFORE touching the engine —
         // the started engine's cleanup below is skipped entirely this way.
         if (cancelled(token)) {
+            if (!wasRunning) try { IdentityProvisioner.releaseShardListener(startedOurselves = true) } catch (_: Exception) {}
             restore(moved)
             ConnectionLog.record("Warp Identity: cancelled by user before registration — previous kept")
             return false

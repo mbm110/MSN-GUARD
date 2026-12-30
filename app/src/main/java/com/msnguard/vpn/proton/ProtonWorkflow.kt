@@ -72,12 +72,12 @@ object ProtonWorkflow {
         payload.put("ClientProof", proofs.clientProof)
         payload.put("SRPSession", srpSession)
         val response = loginRequest(client, "/auth/v4", payload, "srp_proof", interaction, cancel)
-        client.acceptSession(response)
         try {
             proofs.verifyServerProof(client.tokenField(response, "ServerProof"))
         } catch (_: ProtonCryptoException) {
             throw ProtonFailure(ProtonCrypto.FAILURE_REASON)
         }
+        client.acceptSession(response)
         if (response.has("2FA")) {
             val second = response.optJSONObject("2FA")
             when (second?.intField("Enabled")) {
@@ -446,6 +446,7 @@ object ProtonWorkflow {
     ): String {
         cancel.throwIfCancelled()
         val record = store.load(id)
+        if (record.rotationPending) throw ProtonFailure("reauthentication_required")
         if (record.certificateChain.isNotEmpty() && record.expiresAt - now > ProtonCertificate.REFRESH_LEAD) {
             return record.id
         }

@@ -278,13 +278,12 @@ class ProtonClient(
     fun acceptSession(response: JSONObject) {
         val uid = token(response.opt("UID"))
         val access = token(response.opt("AccessToken"))
-        val replacement = ProtonSession(uid, access, "", "")
+        val refresh = token(response.opt("RefreshToken"))
+        val user = if (response.has("UserID")) token(response.opt("UserID")) else ""
+        val replacement = ProtonSession(uid, access, refresh, user)
         if (session.uid.isNotEmpty() && session.uid != replacement.uid) retired.add(session)
         session = replacement
         uncertain = false
-        val refresh = token(response.opt("RefreshToken"))
-        val user = if (response.has("UserID")) token(response.opt("UserID")) else ""
-        session = ProtonSession(uid, access, refresh, user)
     }
 
     private fun failureReason(code: Int, status: Int): String = when {
@@ -489,9 +488,11 @@ class ProtonClient(
         if (retired.isEmpty()) return true
         val current = session
         session = ProtonSession()
-        val result = revokeAll(cancel)
-        session = current
-        return result
+        return try {
+            revokeAll(cancel)
+        } finally {
+            session = current
+        }
     }
 
     /** A client for an old handle this job no longer owns: its own identity, its own session. */

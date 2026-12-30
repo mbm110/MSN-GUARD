@@ -26,6 +26,7 @@ class ProtonConnect(
     private val clock: () -> Long,
     private val log: (String) -> Unit,
     private val liveRecord: () -> ProtonRecord = { record },
+    private val cancel: ProtonCancel? = null,
 ) {
     var sequence: ProtonChainSequence? = null
         private set
@@ -156,6 +157,7 @@ class ProtonConnect(
         var failure: String? = null
         try {
             while (seq.step != ChainStep.DONE && seq.step != ChainStep.CLOSED) {
+                cancel?.throwIfCancelled()
                 val before = seq.step
                 if (before == ChainStep.GATE_OPEN) seq.acceptPlatform()
                 val done = seq.advance()
@@ -175,6 +177,11 @@ class ProtonConnect(
             failedStep = seq.step
             failure = "cancelled"
             Thread.currentThread().interrupt()
+            log("Proton: ${failedStep.name} failed - $failure")
+            closeOrder = disconnect()
+        } catch (_: Exception) {
+            failedStep = seq.step
+            failure = "failed"
             log("Proton: ${failedStep.name} failed - $failure")
             closeOrder = disconnect()
         }

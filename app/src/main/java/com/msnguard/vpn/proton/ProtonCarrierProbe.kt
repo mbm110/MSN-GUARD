@@ -36,18 +36,23 @@ class ProtonCarrierProbe(
             return null
         }
         try {
-            association.readTimeout(timeout)
             val packet = ProtonPing.packet(full.publicKey, nowSeconds())
             val sent = nowNanos()
+            val deadline = sent + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
             association.send(destinationIp, full.port, packet)
-            val answer = try {
-                association.receive()
-            } catch (_: Throwable) {
-                return null
+            while (true) {
+                val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - nowNanos())
+                if (remaining <= 0) return null
+                association.readTimeout(remaining.toInt())
+                val answer = try {
+                    association.receive()
+                } catch (_: Throwable) {
+                    return null
+                }
+                if (answer == null || !ProtonPing.isResponse(answer.payload)) continue
+                val nanos = ProtonPing.roundTripNanos(sent, nowNanos())
+                return TimeUnit.NANOSECONDS.toMillis(nanos)
             }
-            if (answer == null || !ProtonPing.isResponse(answer.payload)) return null
-            val nanos = ProtonPing.roundTripNanos(sent, nowNanos())
-            return TimeUnit.NANOSECONDS.toMillis(nanos)
         } catch (_: Throwable) {
             return null
         } finally {

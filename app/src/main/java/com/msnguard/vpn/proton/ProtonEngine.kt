@@ -238,10 +238,15 @@ class ProtonEngine(
     ): ProtonRecord {
         synchronized(lock) {
             if (running) throw ProtonFailure("job_busy")
+            running = true
         }
-        val client = ProtonClient(transport, device.identity(), device, ProtonSession())
-        ProtonWorkflow.certificate(client, id, store, interaction, cancel, clock())
-        return store.load(id)
+        try {
+            val client = ProtonClient(transport, device.identity(), device, ProtonSession())
+            ProtonWorkflow.certificate(client, id, store, interaction, cancel, clock())
+            return store.load(id)
+        } finally {
+            synchronized(lock) { running = false }
+        }
     }
 
     fun snapshot(error: String? = null): Snapshot {

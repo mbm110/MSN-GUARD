@@ -170,7 +170,7 @@ class ProtonOkHttpTransport : ProtonTransport {
             }
         }
         val encoding = reply.header("Content-Encoding")
-        if (encoding != null && encoding != "identity") {
+        if (encoding != null && !encoding.equals("identity", ignoreCase = true)) {
             return ProtonHttpResponse(status = reply.code, transportFailure = "api_encoding_rejected")
         }
         val declared = reply.header("Content-Length")?.toLongOrNull()

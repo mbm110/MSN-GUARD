@@ -15551,7 +15551,7 @@ class MainActivity : Activity() {
             val t = warpTransportOfRail(railSelected)
             val (modeKey, customKey) = CoreConfig.warpKeys(t)
             preferences().edit().putString(customKey, raw).putString(modeKey, CoreConfig.WARP_EXIT_MODE_CUSTOM).commit()
-            ConnectionLog.record("Warp Setting: " + exitLabelFor(t) + " custom exit saved (" + raw.take(48) + ")")
+            ConnectionLog.record("Warp Setting: " + exitLabelFor(t) + " custom exit saved (" + LogRedactor.nodeTag(raw) + ")")
             toastShort(Strings.t("Warp exit saved \u2014 ") + exitLabelFor(t))
             requestFreshScanAfterExitSwitch(exitLabelFor(t) + " Exit-Node")
             refreshExitBox()
@@ -16418,7 +16418,7 @@ class MainActivity : Activity() {
         sheet.addView(field, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val actions = LinearLayout(this).apply { gravity = Gravity.END; orientation = LinearLayout.HORIZONTAL }
         actions.addView(createSettingsButton(Strings.t("Clear")) { run { val (mk, ck) = CoreConfig.warpKeys(transport); val _tag = when(transport){ CoreConfig.WarpTransport.MASQUE->"Masque"; CoreConfig.WarpTransport.WIREGUARD->"WireGuard"; else->"WoW" }; preferences().edit().remove(ck).putString(mk, CoreConfig.WARP_EXIT_MODE_FREEDOM).commit(); requestFreshScanAfterExitSwitch(_tag + " Direct") }; ConnectionLog.record("Warp Setting: cleared, back to Freedom"); dialog.dismiss(); warpSettingPage?.let { pageHost.removeView(it); warpSettingPage = null }; openWarpSettingScreen() }, LinearLayout.LayoutParams(dp(90), dp(46)).apply { marginEnd = dp(8) })
-        actions.addView(createSettingsButton(Strings.t("Save")) { val raw = field.text.toString().trim(); if (raw.isEmpty()) { field.error = Strings.t("Paste a config first"); return@createSettingsButton }; run { val (mk, ck) = CoreConfig.warpKeys(transport); val _tag = when(transport){ CoreConfig.WarpTransport.MASQUE->"Masque"; CoreConfig.WarpTransport.WIREGUARD->"WireGuard"; else->"WoW" }; preferences().edit().putString(ck, raw).putString(mk, CoreConfig.WARP_EXIT_MODE_CUSTOM).commit(); requestFreshScanAfterExitSwitch(_tag + " Exit-Node") }; ConnectionLog.record("Warp Setting: custom exit saved (" + raw.take(48) + ")"); toastShort(Strings.t("Warp exit saved")); dialog.dismiss(); warpSettingPage?.let { pageHost.removeView(it); warpSettingPage = null }; openWarpSettingScreen() })
+        actions.addView(createSettingsButton(Strings.t("Save")) { val raw = field.text.toString().trim(); if (raw.isEmpty()) { field.error = Strings.t("Paste a config first"); return@createSettingsButton }; run { val (mk, ck) = CoreConfig.warpKeys(transport); val _tag = when(transport){ CoreConfig.WarpTransport.MASQUE->"Masque"; CoreConfig.WarpTransport.WIREGUARD->"WireGuard"; else->"WoW" }; preferences().edit().putString(ck, raw).putString(mk, CoreConfig.WARP_EXIT_MODE_CUSTOM).commit(); requestFreshScanAfterExitSwitch(_tag + " Exit-Node") }; ConnectionLog.record("Warp Setting: custom exit saved (" + LogRedactor.nodeTag(raw) + ")"); toastShort(Strings.t("Warp exit saved")); dialog.dismiss(); warpSettingPage?.let { pageHost.removeView(it); warpSettingPage = null }; openWarpSettingScreen() })
         sheet.addView(actions, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
         dialog.setContentView(FrameLayout(this).apply { addView(sheet); setPadding(dp(16), 0, dp(16), dp(16)) })
         dialog.show(); mirrorDialog(dialog); dialog.window?.apply { setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setDimAmount(0.62f); setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT); setGravity(Gravity.BOTTOM) }; field.requestFocus()
@@ -18447,6 +18447,7 @@ class MainActivity : Activity() {
                     clock = { System.currentTimeMillis() / 1000L },
                     log = { line -> ConnectionLog.record(line) },
                     liveRecord = { engine.record(id) },
+                    cancel = cancel,
                 )
                 connect = created
                 val result = created.connect()
@@ -18505,8 +18506,10 @@ class MainActivity : Activity() {
                 val tick = try {
                     active.watchdogTick()
                 } catch (e: ProtonFailure) {
+                    active.disconnect()
                     ProtonWatchResult(failure = e.reason, failedStep = ChainStep.AGENT_AUTHORIZATION)
                 } catch (_: Throwable) {
+                    active.disconnect()
                     ProtonWatchResult(failure = "failed", failedStep = ChainStep.AGENT_AUTHORIZATION)
                 }
                 if (tick.reconnect) {

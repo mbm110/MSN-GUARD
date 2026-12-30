@@ -1449,6 +1449,8 @@ object CoreConfig {
             // Warp Setting register job: must not leak into the next normal connect,
             // otherwise the engine would just `--register` and exit without a tunnel.
             "AETHER_REGISTER",
+            // Proton chain paths: must not linger into a non-Proton connect.
+            "AETHER_PROTON_IDENTITY", "AETHER_PROTON_PEER",
             // Carrier-mode keys (3.2.39 field log): the engine keeps ONE process
             // env across connects, and AETHER_GOOL_MODE=classic from a
             // Gool-over-Masque OFF connect survived into the next ON connect —

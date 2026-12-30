@@ -8872,6 +8872,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             "aether-secondary.toml",          // WoW inner-tunnel identity
             "aether-masque.toml",             // MASQUE primary (cert + device id)
             "aether-masque-secondary.toml",   // MIM inner-tunnel identity
+            "aether-masque-lastconn.toml",
             "aether-lastconn.toml",
             "aether-gool-lastconn.toml",
             "aether-mim-lastconn.toml",
@@ -8881,6 +8882,8 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
             val file = File(filesDir, name)
             if (file.exists() && file.delete()) {
                 ConnectionLog.record("Identity reset: deleted $name")
+            } else if (file.exists()) {
+                ConnectionLog.record("Identity reset: could not delete $name")
             }
         }
     }

@@ -185,7 +185,7 @@ object ProtonCarrierSocks {
             ?: throw CarrierSocksFailure("bad_bound_address")
         val portBytes = SmartSocksWire.readExact(input, 2)
             ?: throw CarrierSocksFailure("bad_bound_address")
-        val port = (portBytes[0].toInt() and 0xFF shl 8) or (portBytes[1].toInt() and 0xFF)
+        val port = ((portBytes[0].toInt() and 0xFF) shl 8) or (portBytes[1].toInt() and 0xFF)
         val host = when (target) {
             is SmartSocksWire.Target.Ipv4 -> SmartSocksWire.ipv4Text(target.bytes)
                 ?: throw CarrierSocksFailure("bad_bound_address")

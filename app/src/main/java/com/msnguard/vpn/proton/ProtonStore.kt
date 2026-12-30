@@ -465,10 +465,16 @@ class ProtonStore(private val dir: File, private val cipher: ProtonCipher) {
     fun records(): List<ProtonRecord> = locked { allLocked() }
 
     fun summaries(): List<AccountSummary> = unlocked {
-        allLocked().map { record ->
-            val related = allLocked()
-                .filter { it.session.userId == record.session.userId }
-                .map { it.id }
+        val records = ArrayList<ProtonRecord>()
+        for (id in idsLocked()) {
+            try {
+                records.add(readLocked(id))
+            } catch (_: ProtonFailure) {
+            }
+        }
+        val byUser = records.groupBy { it.session.userId }
+        records.map { record ->
+            val related = byUser[record.session.userId].orEmpty().map { it.id }
             record.summary().copy(relatedIds = related)
         }
     }
