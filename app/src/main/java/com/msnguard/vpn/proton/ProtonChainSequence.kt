@@ -120,6 +120,9 @@ interface ChainAgent {
     fun recover(code: Int): Boolean
     fun isAuthorized(nowSeconds: Long): Boolean
     fun certificateExpiresAt(): Long
+
+    /** Status poll on the open agent socket; never opens a new socket. */
+    fun pollStatus(): AgentResult = AgentResult(false, reason = "local_agent_closed")
 }
 
 interface ChainTunnel {

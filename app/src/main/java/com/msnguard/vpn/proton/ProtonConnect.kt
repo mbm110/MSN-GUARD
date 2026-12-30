@@ -25,6 +25,7 @@ class ProtonConnect(
     private val agentFor: (ProtonResolvedEndpoint) -> ChainAgent,
     private val clock: () -> Long,
     private val log: (String) -> Unit,
+    private val liveRecord: () -> ProtonRecord = { record },
 ) {
     var sequence: ProtonChainSequence? = null
         private set
@@ -35,6 +36,8 @@ class ProtonConnect(
     private var currentTunnel: ChainTunnel? = null
     private var currentAgent: ChainAgent? = null
     private var closeOrder: List<ChainCloseStep> = emptyList()
+    private var connectedIdentity: String? = null
+    private var agentRecoveries = 0
 
     private val carrier = object : ChainCarrier {
         override fun start(): Boolean = startCarrier()
@@ -91,12 +94,20 @@ class ProtonConnect(
             currentAgent = null
         }
 
-        override fun recover(code: Int): Boolean = currentAgent?.recover(code) ?: false
+        override fun recover(code: Int): Boolean {
+            if (code !in ChainLimits.RECOVERY_CODES) return false
+            if (agentRecoveries >= ChainLimits.AGENT_RECOVERY_ATTEMPTS) return false
+            agentRecoveries++
+            return currentAgent?.recover(code) ?: false
+        }
 
         override fun isAuthorized(nowSeconds: Long): Boolean =
             currentAgent?.isAuthorized(nowSeconds) ?: false
 
         override fun certificateExpiresAt(): Long = expiresAtFn()
+
+        override fun pollStatus(): AgentResult =
+            currentAgent?.pollStatus() ?: AgentResult(false, reason = ProtonAgentSession.REASON_CLOSED)
     }
 
     private val tunnel = object : ChainTunnel {
@@ -132,6 +143,8 @@ class ProtonConnect(
             return ProtonConnectResult(failure = accountFailure, failedStep = null)
         }
         val automatic = record.selectedServer() == null
+        connectedIdentity = null
+        agentRecoveries = 0
         val seq = ProtonChainSequence(carrier, agent, tunnel, automatic, clock)
         sequence = seq
         val steps = ArrayList<ChainStep>()
@@ -161,6 +174,9 @@ class ProtonConnect(
             log("Proton: ${failedStep.name} failed - $failure")
             closeOrder = disconnect()
         }
+        if (failure == null && seq.step == ChainStep.DONE) {
+            connectedIdentity = identityOf(record, selectedNode ?: record.node)
+        }
         return ProtonConnectResult(
             failure = failure,
             failedStep = failedStep,
@@ -171,6 +187,97 @@ class ProtonConnect(
             fallbackUsed = seq.fallbackUsed,
         )
     }
+
+    /**
+     * Renews the certificate on the connected chain.
+     * Order: gate closed, old agent socket closed, certificate refreshed, new
+     * agent dialed and opened, gate reopened, then Connected is logged.
+     */
+    private fun renewCertificate(): ProtonWatchResult {
+        val seq = sequence ?: return failWatch(ChainStep.AGENT_AUTHORIZATION, "local_agent_closed")
+        seq.deauthorize()
+        agent.close()
+        if (!ensureCertificateFn()) {
+            return failWatch(ChainStep.CERTIFICATE, "certificate_unavailable")
+        }
+        val auth = agent.authorize()
+        if (!auth.authorized) {
+            val code = auth.code
+            if (code != null && code in ChainLimits.RECOVERY_CODES) return recoverAfterGateClosed(code)
+            return failWatch(ChainStep.AGENT_AUTHORIZATION, auth.reason ?: "local_agent_rejected")
+        }
+        seq.reauthorize()
+        if (!seq.gate.isOpen) {
+            return failWatch(ChainStep.GATE_OPEN, seq.gate.blockedReason ?: "local_agent_rejected")
+        }
+        log("Proton: Connected")
+        return ProtonWatchResult(connected = true, renewed = true)
+    }
+
+    /** One recovery after the gate is already closed by renewal or poll. */
+    private fun recoverAfterGateClosed(code: Int): ProtonWatchResult {
+        val seq = sequence ?: return failWatch(ChainStep.AGENT_AUTHORIZATION, "local_agent_closed")
+        if (!agent.recover(code)) {
+            return failWatch(ChainStep.AGENT_AUTHORIZATION, "local_agent_rejected")
+        }
+        seq.reauthorize()
+        if (!seq.gate.isOpen) {
+            return failWatch(ChainStep.GATE_OPEN, seq.gate.blockedReason ?: "local_agent_rejected")
+        }
+        log("Proton: Connected")
+        return ProtonWatchResult(connected = true, recovered = true)
+    }
+
+    /**
+     * One watchdog turn on the connected chain. A key or name change asks for
+     * Reconnect, a due certificate renews, else the open agent is polled.
+     * Every failure is explicit and never falls back.
+     */
+    fun watchdogTick(): ProtonWatchResult {
+        val seq = sequence
+        if (seq == null || seq.step != ChainStep.DONE || !seq.gate.isOpen) {
+            return failWatch(ChainStep.GATE_OPEN, "local_agent_closed")
+        }
+        val live = try {
+            liveRecord()
+        } catch (e: ProtonFailure) {
+            return failWatch(null, e.reason)
+        } catch (_: Exception) {
+            return failWatch(null, "invalid_record")
+        }
+        val identity = connectedIdentity
+        if (identity == null || identityOf(live) != identity) {
+            log("Proton: Reconnect")
+            return ProtonWatchResult(reconnect = true)
+        }
+        if (expiresAtFn() - clock() <= ProtonCertificate.REFRESH_LEAD) {
+            return renewCertificate()
+        }
+        val poll = agent.pollStatus()
+        if (poll.authorized) {
+            if (!seq.gate.isOpen) seq.reauthorize()
+            if (!seq.gate.isOpen) {
+                return failWatch(ChainStep.GATE_OPEN, seq.gate.blockedReason ?: "local_agent_rejected")
+            }
+            return ProtonWatchResult(connected = true)
+        }
+        val code = poll.code
+        if (code != null && code in ChainLimits.RECOVERY_CODES) {
+            seq.deauthorize()
+            return recoverAfterGateClosed(code)
+        }
+        return failWatch(ChainStep.AGENT_AUTHORIZATION, poll.reason ?: "local_agent_rejected")
+    }
+
+    private fun failWatch(step: ChainStep?, reason: String): ProtonWatchResult {
+        val name = step?.name ?: "ACCOUNT"
+        log("Proton: $name failed - $reason")
+        closeOrder = disconnect()
+        return ProtonWatchResult(failure = reason, failedStep = step, closeOrder = closeOrder)
+    }
+
+    private fun identityOf(rec: ProtonRecord, node: ProtonNode = rec.node): String =
+        listOf(rec.ed25519Seed, rec.name, node.publicKey, node.meta.name, node.label.orEmpty()).joinToString("|")
 
     /** Closes the chain in the sequence's fixed order and returns that order. */
     fun disconnect(): List<ChainCloseStep> {
@@ -208,4 +315,14 @@ data class ProtonConnectResult(
     val closeOrder: List<ChainCloseStep> = emptyList(),
     val automatic: Boolean = false,
     val fallbackUsed: Boolean = false,
+)
+
+data class ProtonWatchResult(
+    val connected: Boolean = false,
+    val renewed: Boolean = false,
+    val recovered: Boolean = false,
+    val reconnect: Boolean = false,
+    val failure: String? = null,
+    val failedStep: ChainStep? = null,
+    val closeOrder: List<ChainCloseStep> = emptyList(),
 )

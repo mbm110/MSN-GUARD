@@ -48,7 +48,7 @@ class ProtonAgentSession(
     }
 
     /** Status poll on the open socket. The caller schedules it every 30 s. */
-    fun pollStatus(): AgentResult = guarded {
+    override fun pollStatus(): AgentResult = guarded {
         if (socket == null) throw ProtonFailure(REASON_CLOSED)
         pollOnce()
     }

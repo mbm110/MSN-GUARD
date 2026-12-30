@@ -71,8 +71,13 @@ class ProtonConnectTest {
         nodeFor: (ProtonNodeMeta) -> ProtonNode?,
         tunnel: ChainTunnel = FakeTunnel(),
         agent: ChainAgent = FakeAgent(),
+        agentFor: (ProtonResolvedEndpoint) -> ChainAgent = { agent },
         startCarrier: () -> Boolean = { true },
         ensureCertificate: () -> Boolean = { true },
+        expiresAt: () -> Long = { 10_000L },
+        clock: () -> Long = { 1_000L },
+        liveRecord: () -> ProtonRecord = { record },
+        log: (String) -> Unit = {},
     ): ProtonConnect = ProtonConnect(
         record = record,
         selector = selector,
@@ -81,11 +86,12 @@ class ProtonConnectTest {
         carrierHealthy = { true },
         stopCarrier = {},
         ensureCertificateFn = ensureCertificate,
-        expiresAtFn = { 10_000L },
+        expiresAtFn = expiresAt,
         tunnelFor = { _, _ -> tunnel },
-        agentFor = { agent },
-        clock = { 1_000L },
-        log = {},
+        agentFor = agentFor,
+        clock = clock,
+        log = log,
+        liveRecord = liveRecord,
     )
 
     private class FakeProbe : ProtonProbe {
@@ -113,6 +119,10 @@ class ProtonConnectTest {
         var certificate = 0
         var authorizations = 0
         var closed = 0
+        var pollCalls = 0
+        var pollResult: AgentResult = AgentResult(authorized = true)
+        val recoverCalls = ArrayList<Int>()
+        var recoverResult = true
         override fun ensureCertificate(): Boolean {
             certificate++
             return true
@@ -124,9 +134,31 @@ class ProtonConnectTest {
         override fun close() {
             closed++
         }
-        override fun recover(code: Int): Boolean = false
+        override fun recover(code: Int): Boolean {
+            recoverCalls.add(code)
+            return recoverResult
+        }
         override fun isAuthorized(nowSeconds: Long): Boolean = true
         override fun certificateExpiresAt(): Long = 10_000L
+        override fun pollStatus(): AgentResult {
+            pollCalls++
+            return pollResult
+        }
+    }
+
+    private class LoggingAgent(private val events: MutableList<String>) : ChainAgent {
+        override fun ensureCertificate(): Boolean = true
+        override fun authorize(): AgentResult {
+            events.add("authorize")
+            return AgentResult(authorized = true)
+        }
+        override fun close() {
+            events.add("close")
+        }
+        override fun recover(code: Int): Boolean = false
+        override fun isAuthorized(nowSeconds: Long): Boolean = true
+        override fun certificateExpiresAt(): Long = 100_000L
+        override fun pollStatus(): AgentResult = AgentResult(authorized = true)
     }
 
     private fun connect(
@@ -364,6 +396,205 @@ class ProtonConnectTest {
         assertEquals("no_free_wireguard_nodes", result.failure)
         assertEquals(ChainStep.SELECTION_PROBE, result.failedStep)
         assertEquals(0, probe.calls)
+    }
+
+    @Test
+    fun certificateRenewalClosesRedialsReopensGateAndLogsConnected() {
+        val record = record(serverId = "n1")
+        val selector = ProtonServerSelector(ToggleProbe(answers = true), object : ProtonClock {
+            override fun nowMillis(): Long = 1_000L
+        })
+        val events = ArrayList<String>()
+        var now = 1_000L
+        var expires = 10_000L
+        var certCalls = 0
+        lateinit var built: ProtonConnect
+        val lookup: (ProtonNodeMeta) -> ProtonNode? = { candidate -> if (candidate.id == meta.id) node else null }
+        built = buildProtonConnect(
+            record = record,
+            selector = selector,
+            nodeFor = lookup,
+            agentFor = {
+                assertFalse(built.sequence!!.gate.isOpen)
+                events.add("dial")
+                LoggingAgent(events)
+            },
+            ensureCertificate = {
+                certCalls++
+                events.add("certificate")
+                assertFalse(built.sequence!!.gate.isOpen)
+                if (certCalls > 1) expires = 20_000L
+                true
+            },
+            expiresAt = { expires },
+            clock = { now },
+            log = { line -> events.add(line) },
+        )
+        val connected = built.connect()
+        assertNull(connected.failure)
+        assertEquals(1, certCalls)
+        events.clear()
+        now = 9_900L
+
+        val tick = built.watchdogTick()
+
+        assertNull(tick.failure)
+        assertTrue(tick.renewed)
+        assertTrue(tick.connected)
+        assertTrue(built.sequence!!.gate.isOpen)
+        assertEquals(2, certCalls)
+        assertEquals(
+            listOf("close", "certificate", "dial", "authorize", "Proton: Connected"),
+            events,
+        )
+    }
+
+    @Test
+    fun statusPollUsesTheOpenAgentAndReportsExplicitFailureWithoutRetry() {
+        val record = record(serverId = "n1")
+        val selector = ProtonServerSelector(ToggleProbe(answers = true), object : ProtonClock {
+            override fun nowMillis(): Long = 1_000L
+        })
+        val agent = FakeAgent()
+        val lookup: (ProtonNodeMeta) -> ProtonNode? = { candidate -> if (candidate.id == meta.id) node else null }
+        val built = buildProtonConnect(
+            record = record,
+            selector = selector,
+            nodeFor = lookup,
+            agent = agent,
+            expiresAt = { 100_000L },
+        )
+        assertNull(built.connect().failure)
+
+        agent.pollResult = AgentResult(authorized = true)
+        val healthy = built.watchdogTick()
+        assertNull(healthy.failure)
+        assertTrue(healthy.connected)
+        assertEquals(1, agent.pollCalls)
+        assertTrue(built.sequence!!.gate.isOpen)
+
+        agent.pollResult = AgentResult(false, reason = "local_agent_io")
+        val failed = built.watchdogTick()
+        assertEquals("local_agent_io", failed.failure)
+        assertEquals(ChainStep.AGENT_AUTHORIZATION, failed.failedStep)
+        assertEquals(2, agent.pollCalls)
+        assertFalse(built.sequence!!.gate.isOpen)
+        assertEquals(
+            listOf(ChainCloseStep.GATE, ChainCloseStep.AGENT, ChainCloseStep.TUNNEL, ChainCloseStep.CARRIER),
+            failed.closeOrder,
+        )
+    }
+
+    @Test
+    fun keyOrNameChangeRequestsReconnectWithoutPollingTheAgent() {
+        val record = record(serverId = "n1")
+        var live = record
+        val selector = ProtonServerSelector(ToggleProbe(answers = true), object : ProtonClock {
+            override fun nowMillis(): Long = 1_000L
+        })
+        val agent = FakeAgent()
+        val logs = ArrayList<String>()
+        val lookup: (ProtonNodeMeta) -> ProtonNode? = { candidate -> if (candidate.id == meta.id) node else null }
+        val built = buildProtonConnect(
+            record = record,
+            selector = selector,
+            nodeFor = lookup,
+            agent = agent,
+            expiresAt = { 100_000L },
+            liveRecord = { live },
+            log = { line -> logs.add(line) },
+        )
+        assertNull(built.connect().failure)
+
+        live = record.copy(name = "renamed")
+        val renamed = built.watchdogTick()
+        assertTrue(renamed.reconnect)
+        assertNull(renamed.failure)
+        assertTrue(logs.contains("Proton: Reconnect"))
+
+        live = record.copy(ed25519Seed = b64(ByteArray(32) { 8 }))
+        val rekeyed = built.watchdogTick()
+        assertTrue(rekeyed.reconnect)
+
+        live = record.copy(node = node.copy(publicKey = b64(ByteArray(32) { 6 })))
+        val nodeKeyChanged = built.watchdogTick()
+        assertTrue(nodeKeyChanged.reconnect)
+
+        live = record.copy(node = node.copy(meta = meta.copy(name = "NL#9")))
+        val nodeNameChanged = built.watchdogTick()
+        assertTrue(nodeNameChanged.reconnect)
+        assertEquals(0, agent.pollCalls)
+    }
+
+    @Test
+    fun certificatePollCodeGetsOneRecoveryThenFailsExplicitly() {
+        val record = record(serverId = "n1")
+        val selector = ProtonServerSelector(ToggleProbe(answers = true), object : ProtonClock {
+            override fun nowMillis(): Long = 1_000L
+        })
+        val agent = FakeAgent()
+        val logs = ArrayList<String>()
+        val lookup: (ProtonNodeMeta) -> ProtonNode? = { candidate -> if (candidate.id == meta.id) node else null }
+        val built = buildProtonConnect(
+            record = record,
+            selector = selector,
+            nodeFor = lookup,
+            agent = agent,
+            expiresAt = { 100_000L },
+            log = { line -> logs.add(line) },
+        )
+        assertNull(built.connect().failure)
+
+        agent.pollResult = AgentResult(false, code = 86101, reason = "local_agent_rejected")
+        val first = built.watchdogTick()
+        assertNull(first.failure)
+        assertTrue(first.recovered)
+        assertTrue(first.connected)
+        assertEquals(listOf(86101), agent.recoverCalls)
+        assertTrue(built.sequence!!.gate.isOpen)
+        assertTrue(logs.contains("Proton: Connected"))
+
+        agent.pollResult = AgentResult(false, code = 86102, reason = "local_agent_rejected")
+        val second = built.watchdogTick()
+        assertEquals("local_agent_rejected", second.failure)
+        assertEquals(listOf(86101), agent.recoverCalls)
+        assertFalse(built.sequence!!.gate.isOpen)
+    }
+
+    @Test
+    fun renewalCertificateFailureIsExplicitAndDisconnectsInOrder() {
+        val record = record(serverId = "n1")
+        val selector = ProtonServerSelector(ToggleProbe(answers = true), object : ProtonClock {
+            override fun nowMillis(): Long = 1_000L
+        })
+        var now = 1_000L
+        var certCalls = 0
+        val agent = FakeAgent()
+        val lookup: (ProtonNodeMeta) -> ProtonNode? = { candidate -> if (candidate.id == meta.id) node else null }
+        val built = buildProtonConnect(
+            record = record,
+            selector = selector,
+            nodeFor = lookup,
+            agent = agent,
+            ensureCertificate = {
+                certCalls++
+                certCalls == 1
+            },
+            expiresAt = { 10_000L },
+            clock = { now },
+        )
+        assertNull(built.connect().failure)
+        now = 9_900L
+
+        val failed = built.watchdogTick()
+
+        assertEquals("certificate_unavailable", failed.failure)
+        assertEquals(ChainStep.CERTIFICATE, failed.failedStep)
+        assertEquals(
+            listOf(ChainCloseStep.GATE, ChainCloseStep.AGENT, ChainCloseStep.TUNNEL, ChainCloseStep.CARRIER),
+            failed.closeOrder,
+        )
+        assertFalse(built.sequence!!.gate.isOpen)
     }
 
     @Test

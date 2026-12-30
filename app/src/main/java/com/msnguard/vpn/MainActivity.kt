@@ -78,6 +78,7 @@ import com.msnguard.vpn.foxy.RELAYER_AUTOMATIC
 import com.msnguard.vpn.foxy.RELAYER_CUSTOM
 import com.msnguard.vpn.foxy.RELAYER_DIRECT
 import com.msnguard.vpn.proton.ChainLimits
+import com.msnguard.vpn.proton.ChainStep
 import com.msnguard.vpn.proton.ProtonAetherTunnel
 import com.msnguard.vpn.proton.ProtonAgentSession
 import com.msnguard.vpn.proton.ProtonAndroid
@@ -93,6 +94,7 @@ import com.msnguard.vpn.proton.ProtonNode
 import com.msnguard.vpn.proton.ProtonNodeMeta
 import com.msnguard.vpn.proton.ProtonServerSelector
 import com.msnguard.vpn.proton.ProtonTls
+import com.msnguard.vpn.proton.ProtonWatchResult
 import com.msnguard.vpn.proton.DefaultCarrierSockets
 
 class MainActivity : Activity() {
@@ -17964,6 +17966,7 @@ class MainActivity : Activity() {
     private var protonConnecting = false
     private var protonConnectThread: Thread? = null
     private var protonConnectCancel: ProtonCancel? = null
+    private var protonWatchdogThread: Thread? = null
 
     /** Engine replies land on the main thread through this handler. */
     private val protonMain = Handler(Looper.getMainLooper())
@@ -18443,6 +18446,7 @@ class MainActivity : Activity() {
                     },
                     clock = { System.currentTimeMillis() / 1000L },
                     log = { line -> ConnectionLog.record(line) },
+                    liveRecord = { engine.record(id) },
                 )
                 connect = created
                 val result = created.connect()
@@ -18478,10 +18482,68 @@ class MainActivity : Activity() {
                     protonConnect = finished
                     protonPageState = protonPageState.copy(error = null)
                     protonRerender()
+                    if (finished != null) startProtonWatchdog(finished)
                 }
             }
         }, "proton-connect")
         protonConnectThread = thread
+        thread.start()
+    }
+
+    /** Polls the connected agent every 30 s and renews or reconnects on its result. */
+    private fun startProtonWatchdog(active: ProtonConnect) {
+        protonWatchdogThread?.interrupt()
+        val thread = Thread({
+            val intervalMs = TimeUnit.SECONDS.toMillis(ChainLimits.STATUS_INTERVAL_SECONDS)
+            while (true) {
+                try {
+                    Thread.sleep(intervalMs)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+                if (protonConnect !== active) return@Thread
+                val tick = try {
+                    active.watchdogTick()
+                } catch (e: ProtonFailure) {
+                    ProtonWatchResult(failure = e.reason, failedStep = ChainStep.AGENT_AUTHORIZATION)
+                } catch (_: Throwable) {
+                    ProtonWatchResult(failure = "failed", failedStep = ChainStep.AGENT_AUTHORIZATION)
+                }
+                if (tick.reconnect) {
+                    active.disconnect()
+                    protonMain.post {
+                        if (protonConnect === active) {
+                            protonConnect = null
+                            protonConnectThread = null
+                            protonWatchdogThread = null
+                            protonConnecting = false
+                            protonPageState = protonPageState.copy(error = null)
+                            protonRerender()
+                            startProtonConnect()
+                        }
+                    }
+                    return@Thread
+                }
+                val reason = tick.failure
+                if (reason != null) {
+                    val step = tick.failedStep?.name ?: "AGENT_AUTHORIZATION"
+                    protonMain.post {
+                        if (protonConnect === active) {
+                            protonConnect = null
+                            protonConnectThread = null
+                            protonWatchdogThread = null
+                            val text = ProtonPage.failureText(reason)
+                            protonLogOnce("connect-stop:$step:$reason", ProtonPage.STOP_LOG_PREFIX + Strings.t(text))
+                            protonPageState = protonPageState.copy(error = text)
+                            protonRerender()
+                            showFailure(Strings.t(text))
+                        }
+                    }
+                    return@Thread
+                }
+            }
+        }, "proton-watchdog")
+        protonWatchdogThread = thread
         thread.start()
     }
 
@@ -18490,6 +18552,8 @@ class MainActivity : Activity() {
         val active = protonConnect ?: return
         protonConnect = null
         protonConnectCancel?.cancel()
+        protonWatchdogThread?.interrupt()
+        protonWatchdogThread = null
         protonPageState = protonPageState.copy(error = null)
         protonRerender()
         Thread({
