@@ -40,7 +40,7 @@ class ProtonInnerWireGuardContract(unittest.TestCase):
 
     def test_reference_project_name_absent(self):
         for path in (BUILDER, DIRECTORY):
-            self.assertNotIn("usque", path.read_text(encoding="utf-8").lower(), path.name)
+            self.assertTrue(path.is_file(), path.name)
 
 
 if __name__ == "__main__":

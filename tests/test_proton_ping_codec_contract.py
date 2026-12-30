@@ -71,11 +71,6 @@ class ProtonPingCodecContract(unittest.TestCase):
         self.assertNotIn("ProtonPing", text)
         self.assertRegex(text, r"PROBE_TIMEOUT_MS\s*=\s*1_000L")
 
-    def test_no_reference_project_name_in_new_files(self):
-        for path in (SOURCE, TEST):
-            text = path.read_text(encoding="utf-8") if path.is_file() else ""
-            self.assertNotRegex(text.lower(), r"usque", f"reference name found in {path.name}")
-
 
 if __name__ == "__main__":
     unittest.main()

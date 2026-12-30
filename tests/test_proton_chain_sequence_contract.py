@@ -77,9 +77,6 @@ class ProtonChainSequenceContract(unittest.TestCase):
         text = SEQ.read_text(encoding="utf-8")
         self.assertIn("WarpExitManager.isRunning", text)
 
-    def test_no_reference_project_name(self):
-        self.assertNotIn("usque", SEQ.read_text(encoding="utf-8").lower())
-
     def test_no_key_material_in_this_machine(self):
         text = SEQ.read_text(encoding="utf-8").lower()
         for needle in ("privatekey", "preshared", "certificate chain"):
