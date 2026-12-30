@@ -237,6 +237,9 @@ pub(crate) fn protocol_without_asking(
     if let Some(name) = lookup("AETHER_PROTOCOL") {
         return Some(Protocol::parse(&name));
     }
+    if lookup("AETHER_PROTON_PEER").is_some() {
+        return Some(Protocol::Proton);
+    }
     if pinned_wiw {
         return Some(Protocol::WarpInWarp);
     }
@@ -329,6 +332,15 @@ mod tests {
                 .find(|(name, _)| *name == key)
                 .map(|(_, value)| value.to_string())
         }
+    }
+
+    #[test]
+    fn a_pinned_proton_peer_runs_the_proton_arm() {
+        let proton = settings(&[("AETHER_PROTON_PEER", "162.159.192.1:2408")]);
+        assert_eq!(
+            protocol_without_asking(&proton, false, false),
+            Some(Protocol::Proton)
+        );
     }
 
     #[test]

@@ -63,7 +63,8 @@ pub(crate) fn load_session_from(
     }
 
     // The caller's file, through the same loader every other identity uses.
-    let identity = config::load(&path)?.ok_or_else(|| damaged("proton_identity_missing", &path))?;
+    let identity =
+        config::load_strict(&path)?.ok_or_else(|| damaged("proton_identity_missing", &path))?;
 
     if identity.client_id != [0u8; 3] {
         // A non-zero client id makes the engine rewrite bytes 1..4 of every
@@ -123,6 +124,18 @@ mod tests {
 
     fn key(value: u8) -> String {
         STANDARD.encode([value; 32])
+    }
+
+    #[test]
+    fn a_damaged_client_id_is_explicit() {
+        use base64::Engine;
+        let key = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+        let path = identity_file("bad-cid", &key, &key, "!!not-base64!!");
+        let refused = match super::load_session_from(Some(path), Some("162.159.192.1:2408".into())) {
+            Ok(_) => panic!("a damaged client_id must be refused"),
+            Err(e) => e.to_string(),
+        };
+        assert!(refused.contains("proton_client_id_invalid"), "{refused}");
     }
 
     fn identity_file(name: &str, private: &str, peer_key: &str, client_id: &str) -> String {

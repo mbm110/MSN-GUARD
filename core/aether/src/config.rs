@@ -160,6 +160,28 @@ fn quarantine(path: &str) -> Option<PathBuf> {
     }
 }
 
+/// Like [`load`], but a `client_id` that is set and does not decode to exactly
+/// three bytes is refused explicitly. The caller wrote the file, so it is not
+/// quarantined. [`load`] keeps its silent default for every other caller.
+pub fn load_strict(path: &str) -> Result<Option<Identity>> {
+    if Path::new(path).exists() {
+        let text = std::fs::read_to_string(path)?;
+        if let Ok(persisted) = toml::from_str::<PersistedIdentity>(&text) {
+            if !persisted.client_id.is_empty()
+                && decode_fixed::<3>("client_id", &persisted.client_id).is_err()
+            {
+                return Err(ConfigError::Damaged {
+                    reason: "proton_client_id_invalid".to_string(),
+                    path: path.to_string(),
+                    moved: None,
+                }
+                .into());
+            }
+        }
+    }
+    load(path)
+}
+
 pub fn load(path: &str) -> Result<Option<Identity>> {
     if !Path::new(path).exists() {
         return Ok(None);
@@ -596,6 +618,51 @@ wg_peer_public_key = \"AAAA\"
         std::fs::write(&path, body).expect("write");
 
         assert!(load(path_str).is_err());
+    }
+
+    fn persisted_file(name: &str, client_id: &str) -> String {
+        use base64::Engine;
+        let key = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+        let path = std::env::temp_dir().join(format!("cfg-{}-{name}.toml", std::process::id()));
+        let body = format!(
+            "device_id = \"proton\"\n\
+             access_token = \"\"\n\
+             ipv4 = \"10.2.0.2\"\n\
+             ipv6 = \"\"\n\
+             wg_private_key = \"{key}\"\n\
+             wg_peer_public_key = \"{key}\"\n\
+             client_id = \"{client_id}\"\n"
+        );
+        std::fs::write(&path, body).expect("write the identity file");
+        path.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn a_damaged_client_id_is_explicit_for_the_strict_loader_only() {
+        let path = persisted_file("bad-client-id", "!!not-base64!!");
+        let strict = load_strict(&path).err().expect("the strict loader refuses");
+        assert!(
+            strict.to_string().contains("proton_client_id_invalid"),
+            "{strict}"
+        );
+        // The strict refusal does not move the caller's file.
+        assert!(std::path::Path::new(&path).exists());
+        // config::load keeps its existing silent default for other callers.
+        let loose = load(&path).expect("load stays lenient").expect("identity present");
+        assert_eq!(loose.client_id, [0u8; 3]);
+    }
+
+    #[test]
+    fn an_absent_or_valid_client_id_passes_the_strict_loader() {
+        use base64::Engine;
+        let absent = persisted_file("absent-client-id", "");
+        let loaded = load_strict(&absent).expect("absent passes").expect("identity");
+        assert_eq!(loaded.client_id, [0u8; 3]);
+
+        let zero = base64::engine::general_purpose::STANDARD.encode([0u8; 3]);
+        let valid = persisted_file("valid-client-id", &zero);
+        let loaded = load_strict(&valid).expect("valid passes").expect("identity");
+        assert_eq!(loaded.client_id, [0u8; 3]);
     }
 
     #[test]
