@@ -210,6 +210,8 @@ internal object ProtonPage {
 
     const val STAGE_SESSION_REVOKE = "Revoke the session"
 
+    const val STAGE_RATE_LIMITED = "Waiting for rate limit"
+
     // Consent-dialog links, in the reference order.
     const val TERMS_URL = "https://proton.me/legal/terms"
     const val PRIVACY_URL = "https://proton.me/legal/privacy"
@@ -247,6 +249,7 @@ internal object ProtonPage {
         "certificate" to STAGE_CERTIFICATE,
         "secure_storage" to STAGE_SECURE_STORAGE,
         "session_revoke" to STAGE_SESSION_REVOKE,
+        "rate_limited" to STAGE_RATE_LIMITED,
     )
 
     val STEP_KEYS: List<String> = STEP_TEXTS.keys.toList()

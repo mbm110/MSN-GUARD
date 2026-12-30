@@ -57,6 +57,11 @@ class ProtonKeystoreCipher : ProtonCipher {
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            // Not behind the screen lock: the tunnel unseals a saved record on
+            // its own, before any user has unlocked the device, so a key that
+            // required authentication would break every background start. The
+            // seal stays bound to the record id and the Keystore's own rest.
+            .setUserAuthenticationRequired(false)
             .setKeySize(256)
             .build()
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")

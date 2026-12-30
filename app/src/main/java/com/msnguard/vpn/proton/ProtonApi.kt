@@ -330,7 +330,7 @@ class ProtonClient(
             throw ProtonFailure("invalid_api_request")
         }
         val bytes = if (method == "GET" || method == "DELETE") ByteArray(0) else (body ?: JSONObject.NULL).toString().toByteArray(Charsets.UTF_8)
-        var answer = send(method, path, validator, bytes, null, cancel)
+        var answer = send(method, path, validator, bytes, null, interaction, cancel)
         var verificationRetried = false
         while (answer.first.intField("Code") == 9001) {
             if (!answer.first.has("Details")) throw ProtonFailure("invalid_verification_challenge")
@@ -352,13 +352,13 @@ class ProtonClient(
             }
             val answerToken = interaction.verify(challenge, methods, cancel)
             cancel.throwIfCancelled()
-            answer = send(method, path, validator, bytes, answerToken, cancel)
+            answer = send(method, path, validator, bytes, answerToken, interaction, cancel)
             if (!verificationRetried && answer.second in 400..499 &&
                 answer.first.intField("Code") == 12087 && !uncertain
             ) {
                 cancel.throwIfCancelled()
                 verificationRetried = true
-                answer = send(method, path, validator, bytes, null, cancel)
+                answer = send(method, path, validator, bytes, null, interaction, cancel)
                 continue
             }
             break
@@ -378,6 +378,7 @@ class ProtonClient(
         validator: String?,
         body: ByteArray,
         verification: Pair<String, String>?,
+        interaction: ProtonInteraction?,
         cancel: ProtonCancel,
     ): Triple<JSONObject, Int, String?> {
         cancel.throwIfCancelled()
@@ -415,6 +416,7 @@ class ProtonClient(
                 response.retryAfter != null && response.retryAfter <= 30
             ) {
                 attempts += 1
+                interaction?.phase("rate_limited")
                 waitFor((response.retryAfter ?: 1L) * 1000, cancel)
                 continue
             }
@@ -471,7 +473,7 @@ class ProtonClient(
             if (!seen.add(item.uid)) continue
             session = item
             val answer = try {
-                send("DELETE", "/auth/v4", null, ByteArray(0), null, cancel)
+                send("DELETE", "/auth/v4", null, ByteArray(0), null, null, cancel)
             } catch (_: ProtonFailure) {
                 null
             }

@@ -7013,7 +7013,11 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                         val custom = CoreConfig.warpExitCustom(this@MsnGuardVpnService, _proxyWarpTransport)
                         ConnectionLog.record("Warp Setting: custom exit (proxy mode) for ${_proxyWarpTransport.name}, starting sidecar")
                         val ok = WarpExitManager.start(this@MsnGuardVpnService, custom, CoreConfig.SOCKS_PORT)
-                        if (!ok) ConnectionLog.record("Warp Setting: sidecar failed: ${WarpExitManager.lastError}")
+                        if (!ok) {
+                            ConnectionLog.record("Warp Setting: sidecar failed: ${WarpExitManager.lastError} — aborting Exit Node")
+                            failAndStop("Exit Node sidecar failed")
+                            return@execute
+                        }
                     }
                     val _proxyBaseEnv = CoreConfig.envFromEffectiveConfig(this@MsnGuardVpnService, effectiveConfig)
                     CoreConfig.applyEnv(_proxyBaseEnv)

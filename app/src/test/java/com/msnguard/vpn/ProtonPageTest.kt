@@ -156,12 +156,13 @@ class ProtonPageTest {
     }
 
     @Test
-    fun aFailedStepIsNamedOnlyForTheThirteenEnginePhases() {
-        assertEquals(13, ProtonPage.STEP_KEYS.size)
+    fun aFailedStepIsNamedOnlyForTheFourteenEnginePhases() {
+        assertEquals(14, ProtonPage.STEP_KEYS.size)
         assertEquals("anonymous_session", ProtonPage.STEP_KEYS.first())
-        assertEquals("session_revoke", ProtonPage.STEP_KEYS.last())
+        assertEquals("rate_limited", ProtonPage.STEP_KEYS.last())
         val failed = ProtonPage.State(job = ProtonPage.Job(state = "failed", phase = "totp"))
         assertEquals(ProtonPage.STAGE_TOTP, ProtonPage.stageText(failed))
+        assertEquals(ProtonPage.STAGE_RATE_LIMITED, ProtonPage.stageText(failed.copy(job = failed.job.copy(phase = "rate_limited"))))
         assertNull(ProtonPage.stageText(failed.copy(job = failed.job.copy(phase = "unknown"))))
         assertNull(ProtonPage.stageText(failed.copy(job = failed.job.copy(state = "running"))))
     }
