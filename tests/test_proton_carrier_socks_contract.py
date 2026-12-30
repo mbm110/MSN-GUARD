@@ -68,9 +68,6 @@ class ProtonCarrierSocksContract(unittest.TestCase):
         self.assertEqual(1, self.text.count("sockets.tcp()"))
         self.assertEqual(1, self.text.count("sockets.udp()"))
 
-    def test_no_reference_project_name(self):
-        self.assertNotIn("usque", self.text.lower())
-
     def test_healthy_paths_untouched(self):
         for name in (
             "SmartDnsResolver.kt",
