@@ -68,6 +68,7 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
+import java.util.concurrent.TimeUnit
 import kotlin.math.min
 import kotlin.math.roundToInt
 import com.msnguard.vpn.profiled
@@ -76,9 +77,23 @@ import com.msnguard.vpn.shard.ShardType
 import com.msnguard.vpn.foxy.RELAYER_AUTOMATIC
 import com.msnguard.vpn.foxy.RELAYER_CUSTOM
 import com.msnguard.vpn.foxy.RELAYER_DIRECT
+import com.msnguard.vpn.proton.ChainLimits
+import com.msnguard.vpn.proton.ProtonAetherTunnel
+import com.msnguard.vpn.proton.ProtonAgentSession
 import com.msnguard.vpn.proton.ProtonAndroid
+import com.msnguard.vpn.proton.ProtonCancel
+import com.msnguard.vpn.proton.ProtonCarrierProbe
+import com.msnguard.vpn.proton.ProtonCarrierSocks
+import com.msnguard.vpn.proton.ProtonClock
+import com.msnguard.vpn.proton.ProtonConnect
 import com.msnguard.vpn.proton.ProtonEngine
 import com.msnguard.vpn.proton.ProtonFailure
+import com.msnguard.vpn.proton.ProtonInteraction
+import com.msnguard.vpn.proton.ProtonNode
+import com.msnguard.vpn.proton.ProtonNodeMeta
+import com.msnguard.vpn.proton.ProtonServerSelector
+import com.msnguard.vpn.proton.ProtonTls
+import com.msnguard.vpn.proton.DefaultCarrierSockets
 
 class MainActivity : Activity() {
     private lateinit var orbitDial: OrbitDialView
@@ -878,10 +893,11 @@ class MainActivity : Activity() {
         // 3.5.58: page two is the same eight-cell frame as page one — the same
         // TransportRail class, the same rows, the same cell sizes and gaps — with
         // the dedicated method in the first cell and the other seven empty.
-        // Nothing here starts, offers or changes a connection: the pick handler
-        // is empty, so a tap only lights the cell through the rail's own select()
-        // and the next change is what wires the chain.
-        protonRail = TransportRail(this, palette, protonPageLabels(), perRow = 4, initialSelection = -1) { }
+        // The first cell is real: a pick runs the Proton chain connect or closes
+        // it through the sequence; the seven empty cells stay inert.
+        protonRail = TransportRail(this, palette, protonPageLabels(), perRow = 4, initialSelection = -1) { index ->
+            if (index == 0) onProtonCellTapped()
+        }
         methodPager = MethodPager(this, listOf(transportRail, protonRail))
         methodPageBar = MethodPageBar(
             this, palette,
@@ -17938,12 +17954,16 @@ class MainActivity : Activity() {
     // The Proton page is the reference Proton option set ported row for row
     // into the Foxy page's style: same order, same defaults, same wording, same
     // consent gate. Account actions (refresh, server choice, forget, sign-out, node choice)
-    // run on the in-process engine through protonCommand; the connection chain
-    // itself is not part of this piece.
+    // run on the in-process engine through protonCommand; page two's Proton cell
+    // runs the chain connect through ProtonConnect and closes it in sequence order.
 
     private var protonSettingPage: View? = null
     private var protonPageState: ProtonPage.State = ProtonPage.State()
     private val protonLogged = HashSet<String>()
+    private var protonConnect: ProtonConnect? = null
+    private var protonConnecting = false
+    private var protonConnectThread: Thread? = null
+    private var protonConnectCancel: ProtonCancel? = null
 
     /** Engine replies land on the main thread through this handler. */
     private val protonMain = Handler(Looper.getMainLooper())
@@ -18272,6 +18292,214 @@ class MainActivity : Activity() {
     private fun protonLogOnce(key: String, line: String) {
         if (!protonLogged.add(key)) return
         ConnectionLog.record(line)
+    }
+
+    /** Page-two Proton cell: starts the existing chain, or closes it in order. */
+    private fun onProtonCellTapped() {
+        if (protonConnecting) {
+            protonConnectCancel?.cancel()
+            protonConnectThread?.interrupt()
+            return
+        }
+        if (protonConnect != null) {
+            disconnectProton()
+            return
+        }
+        startProtonConnect()
+    }
+
+    private fun protonConnectRefuse(step: String, reason: String) {
+        val text = ProtonPage.failureText(reason)
+        ConnectionLog.record("Proton: $step failed - $reason")
+        protonPageState = protonPageState.copy(error = text)
+        protonRerender()
+        showFailure(Strings.t(text))
+    }
+
+    /** Runs one Proton chain connect on a worker; every failure names its step. */
+    private fun startProtonConnect() {
+        if (TunnelStatus.isActive() || NativeCore.isRunning()) {
+            protonConnectRefuse("CARRIER", "carrier_unavailable")
+            return
+        }
+        val context = applicationContext
+        val selected = protonPageState.selectedId ?: ProtonAndroid.selectedId
+        val cancel = ProtonCancel()
+        protonConnectCancel = cancel
+        protonConnecting = true
+        protonPageState = protonPageState.copy(error = null)
+        protonRerender()
+        val thread = Thread({
+            var connect: ProtonConnect? = null
+            var failure: String? = null
+            var failedStep: String? = null
+            try {
+                val engine = ProtonAndroid.engine(context)
+                var candidate = selected
+                if (candidate == null) {
+                    candidate = engine.snapshot().profiles.firstOrNull()?.id
+                    if (candidate == null) {
+                        failure = "session_not_found"
+                        failedStep = "ACCOUNT"
+                        ConnectionLog.record("Proton: ACCOUNT failed - session_not_found")
+                        throw ProtonFailure("session_not_found")
+                    }
+                }
+                val id: String = candidate
+                var currentRecord = engine.record(id)
+                if (currentRecord.identity != "guest" && currentRecord.identity != "login") {
+                    failure = "invalid_record"
+                    failedStep = "ACCOUNT"
+                    ConnectionLog.record("Proton: ACCOUNT failed - invalid_record")
+                    throw ProtonFailure(failure)
+                }
+                if (currentRecord.rotationPending) {
+                    failure = "reauthentication_required"
+                    failedStep = "ACCOUNT"
+                    ConnectionLog.record("Proton: ACCOUNT failed - reauthentication_required")
+                    throw ProtonFailure(failure)
+                }
+                val nodeLookup: (ProtonNodeMeta) -> ProtonNode? = { meta ->
+                    if (meta.id == currentRecord.node.meta.id) currentRecord.node else null
+                }
+                val selector = ProtonServerSelector(
+                    ProtonCarrierProbe(
+                        nodeFor = nodeLookup,
+                        carrierHost = "127.0.0.1",
+                        carrierPort = WarpExitManager.SOCKS_PORT,
+                    ),
+                    object : ProtonClock {
+                        override fun nowMillis(): Long = android.os.SystemClock.elapsedRealtime()
+                    },
+                )
+                val interaction = object : ProtonInteraction {
+                    override fun phase(name: String) {
+                        ConnectionLog.record("Proton: certificate phase $name")
+                    }
+
+                    override fun totp(cancel: ProtonCancel): String =
+                        throw ProtonFailure("verification_unavailable")
+
+                    override fun verify(challenge: String, methods: List<String>, cancel: ProtonCancel): Pair<String, String> =
+                        throw ProtonFailure("verification_unavailable")
+                }
+                var carrierStarted = false
+                val created = ProtonConnect(
+                    record = currentRecord,
+                    selector = selector,
+                    nodeFor = nodeLookup,
+                    startCarrier = {
+                        if (WarpExitManager.isRunning) {
+                            true
+                        } else {
+                            val transport = CoreConfig.WarpTransport.MASQUE
+                            if (!CoreConfig.warpExitIsCustom(this, transport)) {
+                                false
+                            } else {
+                                val ok = WarpExitManager.start(this, CoreConfig.warpExitCustom(this, transport), null)
+                                if (ok) carrierStarted = true
+                                ok
+                            }
+                        }
+                    },
+                    carrierHealthy = { WarpExitManager.isRunning },
+                    stopCarrier = {
+                        if (carrierStarted) {
+                            carrierStarted = false
+                            WarpExitManager.stop()
+                        }
+                    },
+                    ensureCertificateFn = {
+                        val updated = engine.ensureCertificate(id, interaction, cancel)
+                        currentRecord = updated
+                        updated.certificateChain.isNotEmpty()
+                    },
+                    expiresAtFn = { currentRecord.expiresAt },
+                    tunnelFor = { params, endpoint ->
+                        ProtonAetherTunnel(this, currentRecord.id, params, endpoint, WarpExitManager.SOCKS_PORT)
+                    },
+                    agentFor = { endpoint ->
+                        ProtonAgentSession(
+                            label = currentRecord.node.label,
+                            dial = {
+                                ProtonCarrierSocks.dial(
+                                    sockets = DefaultCarrierSockets,
+                                    carrierHost = "127.0.0.1",
+                                    carrierPort = CoreConfig.SOCKS_PORT,
+                                    destinationIp = ProtonAgentSession.agentIpv4(),
+                                    destinationPort = ProtonAgentSession.agentPort,
+                                    connectTimeoutMs = TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
+                                    readTimeoutMs = TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
+                                )
+                            },
+                            tls = { raw -> ProtonTls.wrap(raw, currentRecord, endpoint.tlsName) },
+                            certificate = {
+                                val updated = engine.ensureCertificate(id, interaction, cancel)
+                                currentRecord = updated
+                                updated.certificateChain.isNotEmpty()
+                            },
+                            expiresAt = { currentRecord.expiresAt },
+                        )
+                    },
+                    clock = { System.currentTimeMillis() / 1000L },
+                    log = { line -> ConnectionLog.record(line) },
+                )
+                connect = created
+                val result = created.connect()
+                if (result.failure != null) {
+                    failure = result.failure
+                    failedStep = result.failedStep?.name ?: "ACCOUNT"
+                } else {
+                    ConnectionLog.record("Proton: connected - " + result.steps.joinToString(" -> ") { it.name })
+                }
+            } catch (e: ProtonFailure) {
+                failure = failure ?: e.reason
+            } catch (_: InterruptedException) {
+                failure = failure ?: "cancelled"
+            } catch (_: Throwable) {
+                failure = failure ?: "failed"
+            }
+            val failureCode = failure
+            val stepName = failedStep
+            val finished = if (failureCode == null) connect else null
+            protonMain.post {
+                protonConnectCancel = null
+                protonConnectThread = null
+                protonConnecting = false
+                if (failureCode != null) {
+                    protonConnect = null
+                    val text = ProtonPage.failureText(failureCode)
+                    val step = stepName ?: "ACCOUNT"
+                    protonLogOnce("connect-stop:$step:$failureCode", ProtonPage.STOP_LOG_PREFIX + Strings.t(text))
+                    protonPageState = protonPageState.copy(error = text)
+                    protonRerender()
+                    showFailure(Strings.t(text))
+                } else {
+                    protonConnect = finished
+                    protonPageState = protonPageState.copy(error = null)
+                    protonRerender()
+                }
+            }
+        }, "proton-connect")
+        protonConnectThread = thread
+        thread.start()
+    }
+
+    /** Closes the Proton chain through the sequence's fixed gate/agent/tunnel/carrier order. */
+    private fun disconnectProton() {
+        val active = protonConnect ?: return
+        protonConnect = null
+        protonConnectCancel?.cancel()
+        protonPageState = protonPageState.copy(error = null)
+        protonRerender()
+        Thread({
+            active.disconnect()
+            protonMain.post {
+                protonConnectCancel = null
+                protonConnectThread = null
+                showDisconnected()
+            }
+        }, "proton-disconnect").start()
     }
 
     /** A muted Proton hint line — the Foxy page's caption tone. */

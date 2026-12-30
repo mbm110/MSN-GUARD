@@ -41,7 +41,12 @@ class ProtonServerSelector(
     private var cachedNodeId: String? = null
     private var cachedAt: Long = 0L
 
+    /** True when the last automatic choice fell back to the first node instead of a confirmed winner. */
+    var fallbackUsed: Boolean = false
+        private set
+
     fun choose(catalog: List<ProtonNodeMeta>, manualNodeId: String?, catalogRevision: String): ProtonNodeMeta? {
+        fallbackUsed = false
         if (manualNodeId != null) return catalog.firstOrNull { it.id == manualNodeId }
         if (catalog.isEmpty()) return null
         val sorted = catalog.sortedWith(compareBy<ProtonNodeMeta> { it.load }.thenBy { it.name }.thenBy { it.id })
@@ -50,7 +55,11 @@ class ProtonServerSelector(
         if (cachedRevision == catalogRevision && cachedId != null && now - cachedAt < RESULT_TTL_MS) {
             sorted.firstOrNull { it.id == cachedId }?.let { return it }
         }
-        val winner = scan(sorted) ?: return sorted.first()
+        val winner = scan(sorted)
+        if (winner == null) {
+            fallbackUsed = true
+            return sorted.first()
+        }
         cachedRevision = catalogRevision
         cachedNodeId = winner.id
         cachedAt = now

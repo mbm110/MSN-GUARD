@@ -223,6 +223,27 @@ class ProtonEngine(
     private var cancel: ProtonCancel? = null
     private var running = false
 
+    /** The saved account record the page-two connect operates on. */
+    fun record(id: String): ProtonRecord = store.load(id)
+
+    /**
+     * Ensures a valid session certificate on the caller's worker and returns
+     * the updated record. This reuses the same workflow as the page's async
+     * "certificate" action, without opening a second page job.
+     */
+    fun ensureCertificate(
+        id: String,
+        interaction: ProtonInteraction,
+        cancel: ProtonCancel,
+    ): ProtonRecord {
+        synchronized(lock) {
+            if (running) throw ProtonFailure("job_busy")
+        }
+        val client = ProtonClient(transport, device.identity(), device, ProtonSession())
+        ProtonWorkflow.certificate(client, id, store, interaction, cancel, clock())
+        return store.load(id)
+    }
+
     fun snapshot(error: String? = null): Snapshot {
         if (error != null) return Snapshot(null, emptyList(), emptySet(), error)
         synchronized(lock) {

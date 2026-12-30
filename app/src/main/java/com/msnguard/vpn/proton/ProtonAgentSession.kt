@@ -127,5 +127,12 @@ class ProtonAgentSession(
     companion object {
         const val REASON_IO = "local_agent_io"
         const val REASON_CLOSED = "local_agent_closed"
+
+        /** The local agent's inner address bytes, from the existing codec constant. */
+        fun agentIpv4(): ByteArray =
+            java.net.InetAddress.getByName(ProtonAgentCodec.SERVER_ADDRESS).address
+
+        /** The local agent's inner port, from the existing codec constant. */
+        val agentPort: Int get() = ProtonAgentCodec.SERVER_PORT
     }
 }

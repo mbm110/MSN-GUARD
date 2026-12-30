@@ -447,7 +447,7 @@ internal object ProtonPage {
         "credentialless_disabled" -> CREDENTIALLESS_DISABLED
         "guest_unavailable" -> GUEST_UNAVAILABLE
         "human_verification_invalid" -> VERIFICATION_INVALID
-        "selected_server_unavailable" -> SELECTED_SERVER_UNAVAILABLE
+        "selected_server_unavailable", "node_unavailable" -> SELECTED_SERVER_UNAVAILABLE
         "no_free_wireguard_nodes" -> NO_FREE_NODES
         "invalid_server_directory" -> INVALID_DIRECTORY
         "invalid_client_configuration" -> INVALID_CLIENT_CONFIGURATION
@@ -463,7 +463,8 @@ internal object ProtonPage {
         "warp_identity_required", "identity_required" -> FALLBACK_ACCOUNT
         "underlay_unavailable", "underlay_start_failed", "warp_fallback_timeout",
         "warp_fallback_unavailable", "account_network_unavailable",
-        "account_network_budget_exhausted" -> FALLBACK_FAILED
+        "account_network_budget_exhausted", "carrier_unavailable", "carrier_unhealthy" -> FALLBACK_FAILED
+        "cancelled" -> CANCELLED
         "unavailable" -> UNAVAILABLE
         else -> FAILED
     }

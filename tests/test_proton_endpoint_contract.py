@@ -71,14 +71,18 @@ class ProtonEndpointContract(unittest.TestCase):
         for word in NETWORK_WORDS:
             self.assertNotIn(word, self.source, f"network word in resolver: {word}")
 
-    def test_no_production_caller(self):
+    def test_production_caller_is_only_the_wiring_adapter(self):
         callers = []
         for path in MAIN_SOURCES.rglob("*.kt"):
             if path == SOURCE:
                 continue
             if "ProtonEndpoint" in path.read_text(encoding="utf-8"):
                 callers.append(str(path.relative_to(ROOT)))
-        self.assertEqual(callers, [], f"resolver has a production caller: {callers}")
+        self.assertEqual(
+            callers,
+            ["app/src/main/java/com/msnguard/vpn/proton/ProtonConnect.kt"],
+            f"unexpected resolver caller: {callers}",
+        )
 
     def test_selection_path_still_calls_collect_for_tier(self):
         directory = _read(DIRECTORY)

@@ -129,6 +129,11 @@ class ProtonUdpAssociation internal constructor(
         return CarrierDatagram(parsed.address, parsed.port, parsed.payload)
     }
 
+    /** Bounds one [receive] wait; the caller owns the timeout value. */
+    fun readTimeout(milliseconds: Int) {
+        datagram.soTimeout = milliseconds
+    }
+
     /** Closes the control connection and the datagram socket. */
     fun close() {
         if (closed) return

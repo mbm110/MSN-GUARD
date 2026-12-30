@@ -64,14 +64,14 @@ class ProtonChainSequenceContract(unittest.TestCase):
         for needle in ("interface ChainCarrier", "interface ChainAgent", "interface ChainTunnel"):
             self.assertIn(needle, text)
 
-    def test_no_production_caller_outside_the_machine(self):
+    def test_production_caller_is_only_the_wiring_adapter(self):
         hits = []
         for path in MAIN.rglob("*.kt"):
             if path == SEQ:
                 continue
             if "ProtonChainSequence" in path.read_text(encoding="utf-8", errors="ignore"):
                 hits.append(path.name)
-        self.assertEqual([], hits)
+        self.assertEqual(["ProtonConnect.kt"], hits)
 
     def test_carrier_door_is_the_existing_warp_entry(self):
         text = SEQ.read_text(encoding="utf-8")

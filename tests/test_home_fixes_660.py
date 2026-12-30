@@ -99,19 +99,21 @@ def contract(f):
     for heavy in ("Bitmap", "BlurMaskFilter", "RenderEffect"):
         assert heavy not in arrow, f"{heavy} is not lightweight vector drawing"
 
-    # ---- fix 2: page two is the same eight-cell frame, and nothing connects there
+    # ---- fix 2: page two is the same eight-cell frame, and its Proton cell is real
     assert "internal const val METHOD_PAGE_CELLS = 8" in pager
     assert 'listOf("Proton") + List(METHOD_PAGE_CELLS - 1) { "" }' in pager, \
         "page two: the dedicated method in the first cell, seven empty cells"
-    lines = [l for l in main.splitlines() if "protonRail = TransportRail(" in l]
-    assert len(lines) == 1, "page two is one TransportRail"
-    assert lines[0].strip() == (
-        "protonRail = TransportRail(this, palette, protonPageLabels(), perRow = 4, "
-        "initialSelection = -1) { }"
-    ), "page two: same rail, four per row, nothing selected yet, empty pick handler"
+    at = main.find("protonRail = TransportRail(")
+    assert at >= 0, "page two is one TransportRail"
+    handler = main[at:main.find("        }", at)]
+    assert "protonRail = TransportRail(this, palette, protonPageLabels(), perRow = 4, " \
+        "initialSelection = -1) { index ->" in handler, \
+        "page two: same rail, four per row, nothing selected yet, indexed pick handler"
+    assert "if (index == 0) onProtonCellTapped()" in handler, \
+        "the first cell runs the Proton connect path; the empty cells stay inert"
     for forbidden in ("setOnClickListener", "toggleTunnel", "updateConnectionMode",
-                      "startService", "MsnGuardVpnService", "putString(", "connect"):
-        assert forbidden not in lines[0], f"page two must not wire {forbidden}"
+                      "startService", "MsnGuardVpnService", "putString("):
+        assert forbidden not in handler, f"page two must not wire {forbidden}"
     assert "methodPager = MethodPager(this, listOf(transportRail, protonRail))" in main, \
         "page two is the pager's second page"
     assert "addView(protonRail" not in main, \
@@ -226,11 +228,11 @@ class HomeFixesContract(unittest.TestCase):
              "haloPaint.shader = SweepGradient("),
             ("page two rail", "main",
              "protonRail = TransportRail(this, palette, protonPageLabels(), perRow = 4, "
-             "initialSelection = -1) { }",
+             "initialSelection = -1) { index ->",
              "protonRail = TransportRail(this, palette, protonPageLabels(), perRow = 4, "
-             "initialSelection = 0) { }"),
-            ("page two empty handler", "main", "initialSelection = -1) { }",
-             "initialSelection = -1) { updateConnectionMode(Protocol.MASQUE) }"),
+             "initialSelection = 0) { index ->"),
+            ("page two cell handler", "main", "if (index == 0) onProtonCellTapped()",
+             "if (index == 0) { updateConnectionMode(Protocol.MASQUE) }"),
             ("page two in the pager", "main",
              "methodPager = MethodPager(this, listOf(transportRail, protonRail))",
              "methodPager = MethodPager(this, listOf(transportRail))"),

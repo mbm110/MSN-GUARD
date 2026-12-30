@@ -2,7 +2,7 @@
 
 The codec is pure Kotlin: it builds and parses the 38-byte ping packet and
 the 3-byte reply. These checks pin its constants, the absence of socket use,
-and the absence of any caller, so the codec stays unwired until a later chunk.
+and the probe adapter as its only production caller.
 """
 
 import re
@@ -57,14 +57,18 @@ class ProtonPingCodecContract(unittest.TestCase):
         for word in SOCKET_WORDS:
             self.assertNotIn(word, self.source, f"ping codec must not reference {word}")
 
-    def test_no_caller_of_the_codec_exists_yet(self):
+    def test_production_caller_is_only_the_probe_adapter(self):
         callers = []
         for path in MAIN_SOURCES.rglob("*.kt"):
             if path == SOURCE:
                 continue
             if re.search(r"\bProtonPing\b", path.read_text(encoding="utf-8")):
                 callers.append(str(path.relative_to(ROOT)))
-        self.assertEqual(callers, [], f"codec must have no production caller yet: {callers}")
+        self.assertEqual(
+            callers,
+            ["app/src/main/java/com/msnguard/vpn/proton/ProtonCarrierProbe.kt"],
+            f"codec must have only the probe adapter as its production caller: {callers}",
+        )
 
     def test_selector_is_untouched_by_this_codec(self):
         text = SELECTOR.read_text(encoding="utf-8")
