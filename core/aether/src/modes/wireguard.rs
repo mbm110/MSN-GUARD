@@ -91,7 +91,7 @@ pub(crate) async fn select_wg_peers(
         .collect())
 }
 
-fn wg_keepalive_secs() -> u16 {
+pub(crate) fn wg_keepalive_secs() -> u16 {
     crate::settings::var("AETHER_WG_KEEPALIVE")
         .ok()
         .and_then(|v| v.parse().ok())

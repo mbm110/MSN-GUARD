@@ -21,7 +21,7 @@ pub(crate) fn needs_udp_to_warp(protocol: Protocol, classic_gool: bool) -> bool 
     match protocol {
         Protocol::WireGuard => true,
         Protocol::WarpInWarp => classic_gool,
-        Protocol::Masque | Protocol::MasqueInMasque => false,
+        Protocol::Masque | Protocol::MasqueInMasque | Protocol::Proton => false,
     }
 }
 
@@ -255,6 +255,7 @@ pub(crate) enum Protocol {
     WireGuard,
     WarpInWarp,
     MasqueInMasque,
+    Proton,
 }
 
 impl Protocol {
@@ -263,6 +264,7 @@ impl Protocol {
             "wg" | "wireguard" | "warp" => Protocol::WireGuard,
             "gool" | "wiw" | "warp-in-warp" | "warpinwarp" => Protocol::WarpInWarp,
             "mim" | "m2" | "masque-in-masque" | "masqueinmasque" => Protocol::MasqueInMasque,
+            "proton" => Protocol::Proton,
             _ => Protocol::Masque,
         }
     }
@@ -273,6 +275,7 @@ impl Protocol {
             Protocol::WireGuard => "WireGuard",
             Protocol::WarpInWarp => "WARP-in-WARP (gool)",
             Protocol::MasqueInMasque => "MASQUE-in-MASQUE",
+            Protocol::Proton => "Proton inner WireGuard",
         }
     }
 }

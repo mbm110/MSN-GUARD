@@ -60,6 +60,7 @@ use crate::modes::endpoints::{mim_endpoints_from_env, wiw_endpoints_from_env};
 use crate::modes::gool::{gool_classic, run_gool};
 use crate::modes::masque::{resolve_ech, run_masque};
 use crate::modes::mim::run_mim;
+use crate::modes::proton;
 use crate::modes::wireguard::run_wireguard;
 use crate::modes::{install_netstack_panic_guard, Listeners};
 use crate::prompt::{
@@ -337,6 +338,16 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
                     secondary.ipv4
                 );
                 run_gool(primary, secondary, listeners, derive_sibling_path(&primary_path, "lastconn.gool")).await
+            }
+            Protocol::Proton => {
+                // The caller writes the identity file and names the peer endpoint.
+                let session = proton::load_session()?;
+                log::info!(
+                    "[+] proton: peer {} local {}",
+                    session.peer,
+                    session.identity.ipv4
+                );
+                proton::run_proton(session, listeners).await
             }
             Protocol::MasqueInMasque => {
                 select_masque_transport().await;
