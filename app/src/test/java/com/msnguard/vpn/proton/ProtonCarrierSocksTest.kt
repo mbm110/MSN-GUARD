@@ -287,6 +287,30 @@ class ProtonCarrierSocksTest {
     }
 
     @Test
+    fun tcpDialNameCarriesTheNameAsADomain() {
+        val replyBytes = greetingOk() + reply(0, SmartSocksWire.ATYP_IPV4, byteArrayOf(0, 0, 0, 0), 0)
+        val tcp = FakeTcp(replyBytes)
+        val socket = ProtonCarrierSocks.dialName(
+            sockets = FakeSockets(tcp, FakeUdp()),
+            carrierHost = "127.0.0.1",
+            carrierPort = 1819,
+            name = "www.gstatic.com",
+            port = 80,
+            connectTimeoutMs = 1_000,
+            readTimeoutMs = 1_000,
+        )
+        val sent = tcp.written.toByteArray()
+        assertArrayEquals(SmartSocksWire.greet(), sent.copyOfRange(0, 3))
+        assertArrayEquals(
+            SmartSocksWire.request(SmartSocksWire.CMD_CONNECT, "www.gstatic.com", 80),
+            sent.copyOfRange(3, sent.size),
+        )
+        assertEquals(SmartSocksWire.ATYP_DOMAIN, sent[3 + 3].toInt() and 0xFF)
+        assertNotNull(socket)
+        socket.close()
+    }
+
+    @Test
     fun destinationIsNeverHardcoded() {
         val replyBytes = greetingOk() + reply(0, SmartSocksWire.ATYP_IPV4, byteArrayOf(0, 0, 0, 0), 0)
         val tcp = FakeTcp(replyBytes)

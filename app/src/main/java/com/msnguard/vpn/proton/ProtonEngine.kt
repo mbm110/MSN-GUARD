@@ -231,18 +231,23 @@ class ProtonEngine(
      * Ensures a valid session certificate on the caller's worker and returns
      * the updated record. This reuses the same workflow as the page's async
      * "certificate" action, without opening a second page job.
+     *
+     * [via] is the transport this one call leaves by. The page keeps the
+     * engine's own transport; a connect-time call passes the carrier's, so the
+     * request goes where the chain has already been proven to work.
      */
     fun ensureCertificate(
         id: String,
         interaction: ProtonInteraction,
         cancel: ProtonCancel,
+        via: ProtonTransport = transport,
     ): ProtonRecord {
         synchronized(lock) {
             if (running) throw ProtonFailure("job_busy")
             running = true
         }
         try {
-            val client = ProtonClient(transport, device.identity(), device, ProtonSession())
+            val client = ProtonClient(via, device.identity(), device, ProtonSession())
             ProtonWorkflow.certificate(client, id, store, interaction, cancel, clock())
             return store.load(id)
         } finally {

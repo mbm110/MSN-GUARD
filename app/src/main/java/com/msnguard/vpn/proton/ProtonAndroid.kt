@@ -25,6 +25,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.KeyStore
@@ -110,13 +111,20 @@ class ProtonKeystoreCipher : ProtonCipher {
  * no connection reuse, no hidden retries, identity encoding and the response
  * capped at the engine's limit. Failures map to the engine's transport codes,
  * and only a failure before the connection is marked as not submitted.
+ *
+ * With [proxy] the whole exchange leaves through it, the way the reference
+ * sends its API calls through the upstream proxy when it has one; the name is
+ * then resolved there and never on the device. One attempt may take
+ * [PROTON_API_ATTEMPT_TIMEOUT_SECONDS].
  */
-class ProtonOkHttpTransport : ProtonTransport {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
+class ProtonOkHttpTransport(proxy: Proxy? = null) : ProtonTransport {
+    private val client: OkHttpClient = OkHttpClient.Builder().also { builder ->
+        if (proxy != null) builder.proxy(proxy)
+    }
+        .connectTimeout(PROTON_API_ATTEMPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(PROTON_API_ATTEMPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .writeTimeout(PROTON_API_ATTEMPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .callTimeout(PROTON_API_ATTEMPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)

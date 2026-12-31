@@ -1,11 +1,10 @@
 package com.msnguard.vpn.proton
 
 import android.content.Context
+import com.msnguard.vpn.ConnectionLog
 import com.msnguard.vpn.CoreConfig
 import com.msnguard.vpn.NativeCore
 import java.io.File
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.util.concurrent.TimeUnit
 
 /**
@@ -13,8 +12,9 @@ import java.util.concurrent.TimeUnit
  *
  * Writes the caller-owned identity file the Aether proton arm expects, starts
  * the core as a proxy job with the carrier as its upstream, and reports the
- * handshake as complete only once the core's SOCKS listener accepts. Teardown
- * stops only the job this instance started and removes the identity file.
+ * handshake as complete only once a real HTTP round trip crosses the tunnel.
+ * The core binds its listener before the tunnel exists, so a listener that
+ * accepts is not evidence of anything.
  */
 class ProtonAetherTunnel(
     context: Context,
@@ -30,18 +30,24 @@ class ProtonAetherTunnel(
     override fun handshake(): Boolean {
         if (!started) start()
         if (!NativeCore.isRunning()) throw ProtonFailure("inner_tunnel_failed")
-        val probe = Socket()
-        return try {
-            probe.connect(
-                InetSocketAddress("127.0.0.1", CoreConfig.SOCKS_PORT),
-                TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
+        val port = CoreConfig.SOCKS_PORT
+        val elapsed = ProtonDataPath.probe(dial = {
+            ProtonCarrierSocks.dialName(
+                sockets = DefaultCarrierSockets,
+                carrierHost = "127.0.0.1",
+                carrierPort = port,
+                name = ProtonDataPath.PROBE_HOST,
+                port = ProtonDataPath.PROBE_PORT,
+                connectTimeoutMs = TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
+                readTimeoutMs = TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
             )
-            true
-        } catch (_: Exception) {
-            false
-        } finally {
-            runCatching { probe.close() }
+        })
+        if (elapsed == null) {
+            ConnectionLog.record("Proton: inner tunnel not verified - no http 204 through 127.0.0.1:$port")
+            return false
         }
+        ConnectionLog.record("Proton: inner tunnel verified - http 204 through 127.0.0.1:$port in ${elapsed}ms")
+        return true
     }
 
     override fun rebuild() {

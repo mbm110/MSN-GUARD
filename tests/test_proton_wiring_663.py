@@ -196,8 +196,9 @@ class ProtonWiring(unittest.TestCase):
         android = src(ANDROID)
         for call in ('builder.header("Accept-Encoding", "identity")', 'builder.header("Connection", "close")',
                      '"api_size_limit"', '"api_encoding_rejected"', '"api_timeout"', '"api_tls_failed"',
-                     "PROTON_RESPONSE_LIMIT", "connectTimeout(5, TimeUnit.SECONDS)",
-                     "readTimeout(15, TimeUnit.SECONDS)"):
+                     "PROTON_RESPONSE_LIMIT",
+                     "connectTimeout(PROTON_API_ATTEMPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)",
+                     "readTimeout(PROTON_API_ATTEMPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)"):
             with self.subTest(call=call):
                 self.assertIn(call, android)
 

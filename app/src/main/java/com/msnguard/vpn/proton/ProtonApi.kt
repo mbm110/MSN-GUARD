@@ -12,6 +12,9 @@ const val PROTON_DIRECTORY_PATH = "/vpn/v2/logicals?WithEntriesForProtocols=Wire
 const val PROTON_RESPONSE_LIMIT = 8 * 1024 * 1024
 const val PROTON_ANDROID_VERSION = "5.20.74.0"
 
+/** How long one attempt at a call may take, the reference's own budget. */
+const val PROTON_API_ATTEMPT_TIMEOUT_SECONDS = 20L
+
 /** One refused Proton operation; [reason] is the only field the page shows. */
 class ProtonFailure(val reason: String, val code: Int? = null, val httpStatus: Int? = null) : Exception(reason)
 

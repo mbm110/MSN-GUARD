@@ -286,6 +286,35 @@ object ProtonCarrierSocks {
     }
 
     /**
+     * Dials [name]:[port] through the carrier and returns the connected
+     * socket, positioned for whatever the caller speaks next. The name is
+     * carried as a SOCKS name, so the carrier resolves it inside the tunnel and
+     * the device never looks it up.
+     */
+    fun dialName(
+        sockets: CarrierSockets,
+        carrierHost: String,
+        carrierPort: Int,
+        name: String,
+        port: Int,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): Socket {
+        val control = connectControl(sockets, carrierHost, carrierPort, connectTimeoutMs, readTimeoutMs)
+        try {
+            val (input, output) = handshake(control)
+            output.write(SmartSocksWire.request(SmartSocksWire.CMD_CONNECT, name, port))
+            output.flush()
+            val (_, addressType) = readReplyHead(input, "connect_refused")
+            readBoundEndpoint(input, addressType)
+            return control
+        } catch (e: Throwable) {
+            try { control.close() } catch (_: Throwable) {}
+            throw e
+        }
+    }
+
+    /**
      * Dials [destinationIp]:[destinationPort] through the carrier and returns
      * the connected socket, positioned for whatever the caller speaks next.
      */

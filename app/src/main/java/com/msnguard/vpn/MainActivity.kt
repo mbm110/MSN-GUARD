@@ -87,11 +87,13 @@ import com.msnguard.vpn.proton.ProtonCarrierProbe
 import com.msnguard.vpn.proton.ProtonCarrierSocks
 import com.msnguard.vpn.proton.ProtonClock
 import com.msnguard.vpn.proton.ProtonConnect
+import com.msnguard.vpn.proton.ProtonDataPath
 import com.msnguard.vpn.proton.ProtonEngine
 import com.msnguard.vpn.proton.ProtonFailure
 import com.msnguard.vpn.proton.ProtonInteraction
 import com.msnguard.vpn.proton.ProtonNode
 import com.msnguard.vpn.proton.ProtonNodeMeta
+import com.msnguard.vpn.proton.ProtonOkHttpTransport
 import com.msnguard.vpn.proton.ProtonServerSelector
 import com.msnguard.vpn.proton.ProtonTls
 import com.msnguard.vpn.proton.ProtonWatchResult
@@ -18422,6 +18424,27 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * One real HTTP 204 round trip through the carrier's own SOCKS door.
+     *
+     * The carrier process reports READY when its job is alive and the port
+     * answers, and the core binds that listener before the WARP tunnel exists,
+     * so neither says the carrier carries packets. This is the reference's
+     * proof: a request that comes back with 204. The name goes through the
+     * SOCKS door, so the carrier resolves it inside the tunnel.
+     */
+    private fun carrierDataPathMillis(): Long? = ProtonDataPath.probe(dial = {
+        ProtonCarrierSocks.dialName(
+            sockets = DefaultCarrierSockets,
+            carrierHost = "127.0.0.1",
+            carrierPort = WarpExitManager.SOCKS_PORT,
+            name = ProtonDataPath.PROBE_HOST,
+            port = ProtonDataPath.PROBE_PORT,
+            connectTimeoutMs = TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
+            readTimeoutMs = TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
+        )
+    })
+
     /** Runs one Proton chain connect on a worker; every failure names its step. */
     private fun startProtonConnect() {
         if (protonConnecting || protonConnect != null) return
@@ -18491,13 +18514,17 @@ class MainActivity : Activity() {
                 }
                 var carrierStarted = false
                 var directCarrier = false
+                // Connect-time Proton calls leave over the carrier, as the
+                // reference sends its API calls through the upstream proxy when
+                // it has one: the carrier resolves the name inside the tunnel.
+                val carrierProxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", WarpExitManager.SOCKS_PORT))
+                val carrierTransport = ProtonOkHttpTransport(carrierProxy)
                 val created = ProtonConnect(
                     record = currentRecord,
                     selector = selector,
                     nodeFor = nodeLookup,
                     startCarrier = {
-                        if (WarpExitManager.isRunning) {
-                            ConnectionLog.record("Proton: CARRIER ready on 127.0.0.1:${WarpExitManager.SOCKS_PORT}")
+                        val listening = if (WarpExitManager.isRunning) {
                             true
                         } else {
                             val transport = CoreConfig.WarpTransport.MASQUE
@@ -18505,7 +18532,6 @@ class MainActivity : Activity() {
                                 val ok = WarpExitManager.start(this, CoreConfig.warpExitCustom(this, transport), null)
                                 if (ok) {
                                     carrierStarted = true
-                                    ConnectionLog.record("Proton: CARRIER ready on 127.0.0.1:${WarpExitManager.SOCKS_PORT}")
                                 } else {
                                     carrierFailure = WarpExitManager.lastError.ifBlank { "custom WARP exit failed" }
                                 }
@@ -18514,9 +18540,7 @@ class MainActivity : Activity() {
                                 directCarrier = true
                                 val ok = startDirectWarpCarrier()
                                 if (ok) {
-                                    directCarrier = true
                                     carrierStarted = true
-                                    ConnectionLog.record("Proton: CARRIER ready on 127.0.0.1:${WarpExitManager.SOCKS_PORT}")
                                 } else {
                                     carrierFailure = ProtonCarrierService.reason(context)
                                         .ifBlank { "WARP carrier did not start" }
@@ -18525,6 +18549,23 @@ class MainActivity : Activity() {
                                 }
                                 ok
                             }
+                        }
+                        // A live job and a bound listener are not a tunnel. The
+                        // CARRIER step passes only on a real 204 round trip.
+                        val proven = if (listening) carrierDataPathMillis() else null
+                        if (proven == null) {
+                            if (listening) {
+                                carrierFailure = "carrier_unavailable"
+                                ConnectionLog.record(
+                                    "Proton: carrier data path failed - no http 204 through 127.0.0.1:${WarpExitManager.SOCKS_PORT}"
+                                )
+                            }
+                            false
+                        } else {
+                            ConnectionLog.record(
+                                "Proton: CARRIER ready on 127.0.0.1:${WarpExitManager.SOCKS_PORT} - http 204 in ${proven}ms"
+                            )
+                            true
                         }
                     },
                     carrierFailureReason = { carrierFailure },
@@ -18544,7 +18585,10 @@ class MainActivity : Activity() {
                         }
                     },
                     ensureCertificateFn = {
-                        val updated = engine.ensureCertificate(id, interaction, cancel)
+                        ConnectionLog.record(
+                            "Proton: certificate request through carrier 127.0.0.1:${WarpExitManager.SOCKS_PORT}"
+                        )
+                        val updated = engine.ensureCertificate(id, interaction, cancel, carrierTransport)
                         currentRecord = updated
                         updated.certificateChain.isNotEmpty()
                     },
@@ -18568,7 +18612,7 @@ class MainActivity : Activity() {
                             },
                             tls = { raw -> ProtonTls.wrap(raw, currentRecord, endpoint.tlsName) },
                             certificate = {
-                                val updated = engine.ensureCertificate(id, interaction, cancel)
+                                val updated = engine.ensureCertificate(id, interaction, cancel, carrierTransport)
                                 currentRecord = updated
                                 updated.certificateChain.isNotEmpty()
                             },
