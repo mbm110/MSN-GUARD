@@ -360,7 +360,7 @@ class TransportRail(
                 }.apply {
                     val interactive = labels[index].isNotEmpty()
                     this.text = labels[index]
-                    textSize = 12.5f
+                    textSize = RAIL_LABEL_TEXT_SIZE
                     setTextColor(palette.faint)
                     letterSpacing = spacing(0.05f)
                     typeface = Typefaces.medium(context)
@@ -472,7 +472,14 @@ class TransportRail(
     }
 
     fun select(index: Int, animate: Boolean) {
-        if (index !in labels.indices) return
+        if (index !in labels.indices) {
+            selectedIndex = -1
+            thumbAnimator?.cancel()
+            thumbAnimator = null
+            thumb.visibility = View.GONE
+            cells.forEach { it.setTextColor(palette.faint) }
+            return
+        }
         selectedIndex = index
         // 3.5.58: a page that opened with no selection brings the thumb back here.
         // It appears ON the tapped cell instead of sliding in from an edge it was
@@ -522,6 +529,9 @@ class TransportRail(
         super.onDetachedFromWindow()
     }
 }
+
+/** One exact label size for every rail cell on both method pages. */
+private const val RAIL_LABEL_TEXT_SIZE = 12.5f
 
 /** Neon letter-spacing scatters Persian's joined letters — clamp for Persian. */
 private fun spacing(v: Float): Float = if (AppLanguage.current() != "en") 0f else v

@@ -249,12 +249,13 @@ class TransportLabel(unittest.TestCase):
         self.assertNotIn("Strings.tf(\"%s tunnel is active\", selectedProtocol.label)", detail)
 
     def test_every_chip_write_uses_the_helper(self):
-        # Creation, the restore after a recreate, and the animated update.
+        # Creation, the restore after a recreate, the animated update, the
+        # Proton restore on leaving page two, and Proton's own label.
         self.assertIn("chipProtocol = label(transportLabel().uppercase(),", UI)
         writes = re.findall(r"chipProtocol\.text = ([^\n]*)", UI)
-        self.assertEqual(len(writes), 2, "expected the restore and the animated write")
+        self.assertEqual(len(writes), 4, "expected the restore, animated and Proton writes")
         for write in writes:
-            self.assertIn("transportLabel", write)
+            self.assertTrue("transportLabel" in write or '"PROTON"' in write, write)
 
     def test_the_starting_lines_use_the_helper(self):
         self.assertIn('Strings.tf("Starting %s tunnel", transportLabel())', UI)
@@ -388,7 +389,7 @@ class Strings(unittest.TestCase):
         self.assertIn('"Starting the %s engine…" to "', RU)
 
     def test_russian_pin_tracks_the_table(self):
-        self.assertIn("len(keys), 1480", read("tests/test_russian_strings.py"))
+        self.assertIn("len(keys), 1481", read("tests/test_russian_strings.py"))
 
 
 class VersionPins(unittest.TestCase):

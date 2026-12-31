@@ -119,7 +119,9 @@ def contract(f):
     assert "addView(protonRail" not in main, \
         "page two lives inside the pager; a second grid on the console would grow " \
         "the screen and shrink the dial"
-    assert "protonRail.select(" not in main, "nothing preselects page two's cell"
+    assert "protonRail.select(-1, animate = false)" in main, \
+        "a page-one pick clears page two's highlight"
+    assert "protonRail.select(0" not in main, "nothing preselects page two's cell"
 
     rail = block(views, "class TransportRail(")
     assert "private val initialSelection: Int = 0" in rail, \

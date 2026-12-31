@@ -17352,12 +17352,22 @@ class MainActivity : Activity() {
     }
 
     private fun updateConnectionMode(protocol: Protocol) {
+        val protonWasSelected = protonSelectedForDial
         // Any method pick ends a Proton selection and drops a Proton connect or
         // session, so only the picked method runs. Runs before the early return so
         // a re-pick of the current method also clears a Proton selection.
         protonSelectedForDial = false
         stopProtonForOtherMethod()
-        if (selectedProtocol == protocol) return
+        protonRail.select(-1, animate = false)
+        if (selectedProtocol == protocol) {
+            if (protonWasSelected) {
+                transportRail.select(railProtocols.indexOf(protocol), animate = true)
+                chipProtocol.animate().cancel()
+                chipProtocol.alpha = 1f
+                chipProtocol.text = transportLabel(protocol).uppercase()
+            }
+            return
+        }
         // 3.5.51 piece-two fix item 5: a rail change ends a queued DNS swap —
         // its start must not dial the protocol the user just left.
         masterDnsSwitchPending = false
@@ -18316,6 +18326,10 @@ class MainActivity : Activity() {
      *  for the main connect press, which runs [onProtonCellTapped]. */
     private fun onProtonCellSelected() {
         protonSelectedForDial = true
+        transportRail.select(-1, animate = false)
+        chipProtocol.animate().cancel()
+        chipProtocol.alpha = 1f
+        chipProtocol.text = if (protonSelectedForDial) "PROTON" else transportLabel().uppercase()
     }
 
     /** A method pick drops any Proton connect in flight or Proton session, so the
@@ -18350,14 +18364,62 @@ class MainActivity : Activity() {
         showFailure(Strings.t(text))
     }
 
+    private fun startDirectWarpCarrier(): Boolean {
+        val context = applicationContext
+        val state = File(context.filesDir, ProtonCarrierService.STATE_FILE)
+        runCatching { state.delete() }
+        val intent = Intent(context, ProtonCarrierService::class.java)
+            .setAction(ProtonCarrierService.ACTION_START)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
+        val deadline = android.os.SystemClock.elapsedRealtime() +
+            TimeUnit.SECONDS.toMillis(ChainLimits.CARRIER_BUDGET_SECONDS)
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            val value = runCatching { state.readText().trim() }.getOrDefault("")
+            if (value == ProtonCarrierService.STATE_READY) return true
+            if (value == ProtonCarrierService.STATE_FAILED || value == ProtonCarrierService.STATE_STOPPED) return false
+            try {
+                Thread.sleep(100)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                stopDirectWarpCarrier()
+                return false
+            }
+        }
+        stopDirectWarpCarrier()
+        return false
+    }
+
+    private fun stopDirectWarpCarrier() {
+        val context = applicationContext
+        runCatching { File(context.filesDir, ProtonCarrierService.STATE_FILE).delete() }
+        runCatching {
+            context.startService(
+                Intent(context, ProtonCarrierService::class.java)
+                    .setAction(ProtonCarrierService.ACTION_STOP)
+            )
+        }
+    }
+
     /** Runs one Proton chain connect on a worker; every failure names its step. */
     private fun startProtonConnect() {
+        val context = applicationContext
+        val engine = ProtonAndroid.engine(context)
+        val selected = protonPageState.selectedId ?: ProtonAndroid.selectedId
+        val profiles = engine.snapshot().profiles
+        if (profiles.isEmpty()) {
+            toastShort(Strings.t("Sign in or continue as guest in Proton VPN settings first."))
+            return
+        }
+        val id = selected?.takeIf { candidate -> profiles.any { it.id == candidate } }
+            ?: profiles.first().id
         if (TunnelStatus.isActive() || NativeCore.isRunning()) {
             protonConnectRefuse("CARRIER", "carrier_unavailable")
             return
         }
-        val context = applicationContext
-        val selected = protonPageState.selectedId ?: ProtonAndroid.selectedId
         val cancel = ProtonCancel()
         protonConnectCancel = cancel
         protonConnecting = true
@@ -18368,18 +18430,6 @@ class MainActivity : Activity() {
             var failure: String? = null
             var failedStep: String? = null
             try {
-                val engine = ProtonAndroid.engine(context)
-                var candidate = selected
-                if (candidate == null) {
-                    candidate = engine.snapshot().profiles.firstOrNull()?.id
-                    if (candidate == null) {
-                        failure = "session_not_found"
-                        failedStep = "ACCOUNT"
-                        ConnectionLog.record("Proton: ACCOUNT failed - session_not_found")
-                        throw ProtonFailure("session_not_found")
-                    }
-                }
-                val id: String = candidate
                 var currentRecord = engine.record(id)
                 if (currentRecord.identity != "guest" && currentRecord.identity != "login") {
                     failure = "invalid_record"
@@ -18418,6 +18468,7 @@ class MainActivity : Activity() {
                         throw ProtonFailure("verification_unavailable")
                 }
                 var carrierStarted = false
+                var directCarrier = false
                 val created = ProtonConnect(
                     record = currentRecord,
                     selector = selector,
@@ -18427,20 +18478,32 @@ class MainActivity : Activity() {
                             true
                         } else {
                             val transport = CoreConfig.WarpTransport.MASQUE
-                            if (!CoreConfig.warpExitIsCustom(this, transport)) {
-                                false
-                            } else {
+                            if (CoreConfig.warpExitIsCustom(this, transport)) {
                                 val ok = WarpExitManager.start(this, CoreConfig.warpExitCustom(this, transport), null)
+                                if (ok) carrierStarted = true
+                                ok
+                            } else {
+                                directCarrier = true
+                                val ok = startDirectWarpCarrier()
+                                directCarrier = ok
                                 if (ok) carrierStarted = true
                                 ok
                             }
                         }
                     },
-                    carrierHealthy = { WarpExitManager.isRunning },
+                    carrierHealthy = {
+                        WarpExitManager.isRunning ||
+                            (directCarrier && ProtonCarrierService.isRunning(context))
+                    },
                     stopCarrier = {
                         if (carrierStarted) {
                             carrierStarted = false
-                            WarpExitManager.stop()
+                            if (directCarrier) {
+                                directCarrier = false
+                                stopDirectWarpCarrier()
+                            } else {
+                                WarpExitManager.stop()
+                            }
                         }
                     },
                     ensureCertificateFn = {

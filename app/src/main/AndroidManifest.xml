@@ -146,6 +146,18 @@
                 android:value="resolver_scan" />
         </service>
 
+        <!-- Proton chain's WARP carrier runs in its own process so the inner
+             Proton proxy job can use the main process's NativeCore slot. -->
+        <service
+            android:name=".ProtonCarrierService"
+            android:exported="false"
+            android:process=":proton-carrier"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="vpn_tunnel" />
+        </service>
+
         <service
             android:name=".MsnGuardTileService"
             android:icon="@drawable/ic_notification"

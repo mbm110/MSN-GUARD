@@ -1682,6 +1682,7 @@ object Strings {
         "Refresh status" to Triple("Refresh status", "تازه‌سازی وضعیت", "刷新状态"),
         "No compatible servers in this view" to Triple("No compatible servers in this view", "سرور سازگاری با این فیلتر نیست", "当前筛选下没有兼容服务器"),
         "Proton requires human verification, which is unavailable in this app. Use another Proton account." to Triple("Proton requires human verification, which is unavailable in this app. Use another Proton account.", "Proton به تأیید انسانی نیاز دارد که در این برنامه پشتیبانی نمی‌شود. از حساب Proton دیگری استفاده کنید.", "Proton 要求人机验证，但此应用不支持该功能。请使用其他 Proton 账号。"),
+        "Sign in or continue as guest in Proton VPN settings first." to Triple("Sign in or continue as guest in Proton VPN settings first.", "ابتدا در تنظیمات Proton VPN وارد شوید یا به‌عنوان مهمان ادامه دهید.", "请先在 Proton VPN 设置中登录或以游客身份继续。"),
     )
 
     /** Translate [key] into the active language, falling back to English. */

@@ -54,7 +54,7 @@ class ProtonSelectOnlyTest {
         val clear = update.indexOf("protonSelectedForDial = false")
         isTrue("a method pick must clear the Proton selection", clear >= 0)
         isTrue("the clear must run even when the method is unchanged",
-            clear < update.indexOf("if (selectedProtocol == protocol) return"))
+            clear < update.indexOf("if (selectedProtocol == protocol) {"))
         isTrue("a method pick must drop a running Proton carrier", update.contains("stopProtonForOtherMethod()"))
         val stop = bodyOf("private fun stopProtonForOtherMethod()")
         isTrue("the stop must disconnect Proton", stop.contains("disconnectProton()"))
