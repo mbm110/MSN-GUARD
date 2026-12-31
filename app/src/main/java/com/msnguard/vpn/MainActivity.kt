@@ -78,6 +78,8 @@ import com.msnguard.vpn.foxy.RELAYER_AUTOMATIC
 import com.msnguard.vpn.foxy.RELAYER_CUSTOM
 import com.msnguard.vpn.foxy.RELAYER_DIRECT
 import com.msnguard.vpn.proton.ChainLimits
+import com.msnguard.vpn.IdentityProvisioner
+import com.msnguard.vpn.IdentityRelayClient
 import com.msnguard.vpn.proton.ChainStep
 import com.msnguard.vpn.proton.ProtonAetherTunnel
 import com.msnguard.vpn.proton.ProtonAgentSession
@@ -18519,6 +18521,14 @@ class MainActivity : Activity() {
                 // it has one: the carrier resolves the name inside the tunnel.
                 val carrierProxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", WarpExitManager.SOCKS_PORT))
                 val carrierTransport = ProtonOkHttpTransport(carrierProxy)
+                // Provision MASQUE identity before starting carrier, exactly like the manual MASQUE path (raiseOuterLeg).
+                if (!IdentityProvisioner.hasIdentity(this, "masque")) {
+                    val identity = IdentityRelayClient.provision(this, "masque") { cancel.isCancelled }
+                    if (!identity.success) {
+                        ConnectionLog.record("Proton: carrier identity unavailable; trying existing core path")
+                    }
+                }
+
                 val created = ProtonConnect(
                     record = currentRecord,
                     selector = selector,
@@ -18603,7 +18613,10 @@ class MainActivity : Activity() {
                                 ProtonCarrierSocks.dial(
                                     sockets = DefaultCarrierSockets,
                                     carrierHost = "127.0.0.1",
-                                    carrierPort = WarpExitManager.SOCKS_PORT,
+                                    // The local agent is reachable through the INNER tunnel (SOCKS 1819),
+                                    // not the outer carrier (SOCKS 1826). The inner tunnel starts at
+                                    // TUNNEL_HANDSHAKE and is verified by HTTP 204 before AGENT_AUTHORIZATION.
+                                    carrierPort = CoreConfig.SOCKS_PORT,
                                     destinationIp = ProtonAgentSession.agentIpv4(),
                                     destinationPort = ProtonAgentSession.agentPort,
                                     connectTimeoutMs = TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
