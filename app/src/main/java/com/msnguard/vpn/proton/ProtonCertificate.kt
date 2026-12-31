@@ -74,10 +74,14 @@ internal object ProtonCertificate {
     }
 
     /**
-     * Throws [ProtonFailure] with the reason of the first rule the chain breaks.
-     * Rules run in order: format, leaf key, validity window, then the response times.
+     * Throws [ProtonFailure] with the reason of the first structural rule the
+     * chain breaks: format, leaf key, then the response times. The device wall
+     * clock is never used to reject a fresh certificate; like the reference
+     * lifecycle, validity is measured from the local issue time. When the
+     * clock puts the grant in the past, the leaf's own lifetime anchors it to
+     * `now` and returns the effective (expiresAt, refreshAt) pair.
      */
-    fun validate(chain: String, localPublic: ByteArray, expiresAt: Long, refreshAt: Long, now: Long) {
+    fun validate(chain: String, localPublic: ByteArray, expiresAt: Long, refreshAt: Long, now: Long): Pair<Long, Long> {
         val leaf = parseChain(chain)[0]
         val spki = leaf.subjectPublicKeyInfo
         if (spki.algorithm.algorithm != EdECObjectIdentifiers.id_Ed25519) invalid()
@@ -85,10 +89,16 @@ internal object ProtonCertificate {
         if (raw.size != 32 || !MessageDigest.isEqual(raw, localPublic)) invalid()
         val notBefore = leaf.notBefore.time / 1000
         val notAfter = leaf.notAfter.time / 1000
-        if (notBefore > now || notAfter <= now) throw ProtonFailure("certificate_expired")
+        if (notAfter <= notBefore) throw ProtonFailure("certificate_time")
         if (notAfter != expiresAt) throw ProtonFailure("certificate_time")
         if (refreshAt >= expiresAt) throw ProtonFailure("certificate_time")
         if (notBefore > refreshAt) throw ProtonFailure("certificate_time")
-        if (refreshAt <= now) throw ProtonFailure("certificate_refresh_due")
+        if (expiresAt <= now) {
+            val lifetime = notAfter - notBefore
+            val refreshDelay = refreshAt - notBefore
+            if (refreshDelay <= 0 || refreshDelay >= lifetime) throw ProtonFailure("certificate_time")
+            return (now + lifetime) to (now + refreshDelay)
+        }
+        return expiresAt to refreshAt
     }
 }

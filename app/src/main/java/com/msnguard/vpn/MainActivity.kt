@@ -18497,6 +18497,7 @@ class MainActivity : Activity() {
                     nodeFor = nodeLookup,
                     startCarrier = {
                         if (WarpExitManager.isRunning) {
+                            ConnectionLog.record("Proton: CARRIER ready on 127.0.0.1:${WarpExitManager.SOCKS_PORT}")
                             true
                         } else {
                             val transport = CoreConfig.WarpTransport.MASQUE
@@ -18504,6 +18505,7 @@ class MainActivity : Activity() {
                                 val ok = WarpExitManager.start(this, CoreConfig.warpExitCustom(this, transport), null)
                                 if (ok) {
                                     carrierStarted = true
+                                    ConnectionLog.record("Proton: CARRIER ready on 127.0.0.1:${WarpExitManager.SOCKS_PORT}")
                                 } else {
                                     carrierFailure = WarpExitManager.lastError.ifBlank { "custom WARP exit failed" }
                                 }
@@ -18579,7 +18581,19 @@ class MainActivity : Activity() {
                     cancel = cancel,
                 )
                 connect = created
-                val result = created.connect()
+                val result = created.connect { step ->
+                    ConnectionLog.record("Proton: stage ${step.name}")
+                    if (step == ChainStep.SELECTION_PROBE) {
+                        val chosenId = currentRecord.selectedServer()
+                        if (chosenId == null) {
+                            ConnectionLog.record("Proton: location Automatic")
+                        } else {
+                            val chosen = currentRecord.serverCatalog.firstOrNull { it.id == chosenId }
+                            val label = chosen?.let { "${it.name} (${it.country})" } ?: chosenId
+                            ConnectionLog.record("Proton: location $label")
+                        }
+                    }
+                }
                 if (result.failure != null) {
                     failure = result.failure
                     failedStep = result.failedStep?.name ?: "ACCOUNT"

@@ -1,5 +1,6 @@
 package com.msnguard.vpn.proton
 
+import com.msnguard.vpn.ConnectionLog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
@@ -239,8 +240,10 @@ object ProtonWorkflow {
         if (request.action == "login") {
             label = credentialsInput(input).first.take(64)
             login(client, input, interaction, cancel)
+            ConnectionLog.record("Proton: login session created")
         } else {
             guest(client, interaction, cancel)
+            ConnectionLog.record("Proton: guest session created")
             label = GUEST_LABEL
         }
         val maxTier = permissions(client, interaction, cancel, null, request.action == "guest")
@@ -263,6 +266,7 @@ object ProtonWorkflow {
         val directory = client.directory(null, interaction, cancel).first
             ?: throw ProtonFailure("invalid_server_directory")
         val nodes = ProtonDirectory.collectForTier(directory, config, maxTier)
+        ConnectionLog.record("Proton: locations received - ${nodes.size}")
         val keys = if (existing != null) {
             val seed = try {
                 Base64.getDecoder().decode(existing.ed25519Seed)
@@ -430,11 +434,16 @@ object ProtonWorkflow {
         return access.record.id
     }
 
+    /** Reference rule: keep the old certificate on a non-refusal failure while it is still usable. */
+    private fun keepsOldCertificate(usableOld: Boolean, error: ProtonFailure): Boolean =
+        usableOld && error.httpStatus != 401 && error.reason != "reauthentication_required"
+
     /**
      * Session certificate for the saved key. A cached chain with more than
      * [ProtonCertificate.REFRESH_LEAD] seconds left is reused with no request.
-     * Otherwise a new one is requested, validated, and saved; any failure
-     * leaves the saved record as it was.
+     * An expired or expiring chain is refreshed before the connect continues;
+     * a transient refresh failure keeps a still-usable certificate, and a
+     * refused session never keeps it. Logs hold state and seconds only.
      */
     fun certificate(
         client: ProtonClient,
@@ -448,8 +457,10 @@ object ProtonWorkflow {
         val record = store.load(id)
         if (record.rotationPending) throw ProtonFailure("reauthentication_required")
         if (record.certificateChain.isNotEmpty() && record.expiresAt - now > ProtonCertificate.REFRESH_LEAD) {
+            ConnectionLog.record("Proton: certificate cached - expires in ${record.expiresAt - now}s")
             return record.id
         }
+        val usableOld = record.certificateChain.isNotEmpty() && record.expiresAt > now
         client.session = record.session
         client.identity = record.apiIdentity
         val keys = ProtonCrypto.KeyMaterial.fromSeed(Base64.getDecoder().decode(record.ed25519Seed))
@@ -461,19 +472,30 @@ object ProtonWorkflow {
             .put("Mode", "session")
             .put("Features", JSONArray())
         val access = ProtonAccess(client, store, record)
-        val answer = access.certificate("/vpn/v1/certificate", body, interaction, cancel)
+        ConnectionLog.record("Proton: certificate request - refreshing")
+        val answer = try {
+            access.certificate("/vpn/v1/certificate", body, interaction, cancel)
+        } catch (error: ProtonFailure) {
+            if (keepsOldCertificate(usableOld, error)) {
+                ConnectionLog.record("Proton: certificate refresh failed - ${error.reason}; keeping existing certificate")
+                client.session = ProtonSession()
+                return record.id
+            }
+            throw error
+        }
         val chain = answer.opt("Certificate") as? String ?: throw ProtonFailure("invalid_certificate_response")
         val expiresAt = answer.longField("ExpirationTime") ?: throw ProtonFailure("invalid_certificate_response")
         val refreshAt = answer.longField("RefreshTime") ?: throw ProtonFailure("invalid_certificate_response")
-        ProtonCertificate.validate(chain, keys.ed25519Public, expiresAt, refreshAt, now)
+        val effective = ProtonCertificate.validate(chain, keys.ed25519Public, expiresAt, refreshAt, now)
         access.record = access.record.copy(
             certificateChain = chain,
-            expiresAt = expiresAt,
-            refreshAt = refreshAt,
+            expiresAt = effective.first,
+            refreshAt = effective.second,
         )
         cancel.throwIfCancelled()
         store.save(access.record)
         client.session = ProtonSession()
+        ConnectionLog.record("Proton: certificate refreshed - expires in ${effective.first - now}s")
         return access.record.id
     }
 

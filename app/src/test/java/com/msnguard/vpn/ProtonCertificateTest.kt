@@ -28,8 +28,10 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.math.BigInteger
@@ -337,12 +339,9 @@ class ProtonCertificateTest {
             Bad("nine distinct certificates", chainOf((1L..9L).map { leafDer(now - 100, ok, serial = it) }), ok, now + 1800, "invalid_certificate"),
             Bad("whitespace inside the base64 body", pem(leafDer(now - 100, ok)).replaceFirst("\n", "\n\t"), ok, now + 1800, "invalid_certificate"),
             Bad("leaf key is not the local key", chainOf(leafDer(now - 100, ok, pub = otherPublic)), ok, now + 1800, "invalid_certificate"),
-            Bad("notBefore in the future", chainOf(leafDer(now + 10, ok)), ok, now + 1800, "certificate_expired"),
-            Bad("notAfter not after now", chainOf(leafDer(now - 100, now)), now, now - 200, "certificate_expired"),
+            Bad("notBefore after RefreshTime", chainOf(leafDer(now - 100, ok)), ok, now - 200, "certificate_time"),
             Bad("notAfter differs from ExpirationTime", chainOf(leafDer(now - 100, ok)), ok + 1, now + 1800, "certificate_time"),
             Bad("RefreshTime not before ExpirationTime", chainOf(leafDer(now - 100, ok)), ok, ok, "certificate_time"),
-            Bad("notBefore after RefreshTime", chainOf(leafDer(now - 100, ok)), ok, now - 200, "certificate_time"),
-            Bad("RefreshTime reached on a fresh issue", chainOf(leafDer(now - 100, ok)), ok, now, "certificate_refresh_due"),
         )
         for (case in cases) {
             val store = ProtonStore(newDir(), Cipher())
@@ -398,17 +397,65 @@ class ProtonCertificateTest {
     }
 
     @Test
-    fun transientFailureKeepsAStillValidCertificateAndReportsTheFailure() {
+    fun transientRefreshFailureKeepsAStillValidCertificateAndProceeds() {
         val store = ProtonStore(newDir(), Cipher())
         val chain = chainOf(leafDer(now - 100, now + 100))
         val value = record(chain, now + 100, now + 50)
         val transport = FakeTransport { ProtonHttpResponse(transportFailure = "api_timeout") }
         val view = runCertificate(store, transport, value)
-        assertEquals("api_timeout", view.failure)
+        assertNull("a still-usable certificate must not dead-end the connect", view.failure)
         val kept = store.load(value.id)
         assertEquals(chain, kept.certificateChain)
         assertEquals(now + 100, kept.expiresAt)
         assertEquals(now + 50, kept.refreshAt)
+    }
+
+    @Test
+    fun freshCertificateWithFutureNotBeforeIsAcceptedDespiteClockBehind() {
+        val store = ProtonStore(newDir(), Cipher())
+        val ok = now + 3600
+        val chain = chainOf(leafDer(now + 10, ok))
+        val value = record()
+        val view = runCertificate(store, FakeTransport { certificateReply(chain, ok, now + 1800) }, value)
+        assertNull("a device clock behind the server must not reject a fresh certificate", view.failure)
+        val saved = store.load(value.id)
+        assertEquals(chain, saved.certificateChain)
+        assertEquals(ok, saved.expiresAt)
+        assertEquals(now + 1800, saved.refreshAt)
+    }
+
+    @Test
+    fun freshCertificatePastAbsoluteExpiryUsesLeafLifetime() {
+        val store = ProtonStore(newDir(), Cipher())
+        val value = record()
+        val chain = chainOf(leafDer(now - 7200, now - 10))
+        val view = runCertificate(
+            store,
+            FakeTransport { certificateReply(chain, now - 10, now - 3600) },
+            value,
+        )
+        assertNull("a device clock ahead of the server must not dead-end a fresh certificate", view.failure)
+        val saved = store.load(value.id)
+        val leafLifetime = 7190L
+        val refreshDelay = 3600L
+        assertEquals(now + leafLifetime, saved.expiresAt)
+        assertEquals(now + refreshDelay, saved.refreshAt)
+    }
+
+    @Test
+    fun certificateLogsStateAndRefreshWithoutSecrets() {
+        val store = ProtonStore(newDir(), Cipher())
+        val value = record()
+        val chain = goodChain()
+        ConnectionLog.clear()
+        val view = runCertificate(store, FakeTransport { certificateReply(chain = chain) }, value)
+        assertNull(view.failure)
+        val lines = ConnectionLog.snapshot()
+        assertTrue(lines.any { it.contains("Proton: certificate refreshed") })
+        val joined = lines.joinToString("\n")
+        for (secret in listOf("access-1", "refresh-1", seed, chain)) {
+            assertFalse("certificate log leaked secret", joined.contains(secret))
+        }
     }
 
     @Test
@@ -422,14 +469,14 @@ class ProtonCertificateTest {
     }
 
     @Test
-    fun noValidCertificateFailsWithoutRevokingTheLiveSession() {
+    fun expiredLookingFreshCertificateIsAnchoredLocallyAndNeverRevokes() {
         val store = ProtonStore(newDir(), Cipher())
         val value = record()
         val expired = chainOf(leafDer(now - 7200, now - 10))
         val transport = FakeTransport { certificateReply(expired, now - 10, now - 3600) }
         val view = runCertificate(store, transport, value)
-        assertEquals("certificate_expired", view.failure)
-        assertEquals("", store.load(value.id).certificateChain)
+        assertNull("refresh is possible, so the certificate must not dead-end", view.failure)
+        assertEquals(expired, store.load(value.id).certificateChain)
         assertEquals(0, transport.seen.count { it.method == "DELETE" })
     }
 

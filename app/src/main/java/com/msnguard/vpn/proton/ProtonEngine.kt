@@ -1,5 +1,6 @@
 package com.msnguard.vpn.proton
 
+import com.msnguard.vpn.ConnectionLog
 import org.json.JSONObject
 import java.util.UUID
 
@@ -464,6 +465,7 @@ class ProtonEngine(
             if (!clean) error = ProtonFailure("cleanup_failed_remote_state_unknown")
         }
         if (removed) target.finishRemoved() else target.finish(result, error, signal.isCancelled)
+        if (error != null) ConnectionLog.record("Proton: ${request.action} failed - ${error.reason}")
         synchronized(lock) {
             running = false
         }
