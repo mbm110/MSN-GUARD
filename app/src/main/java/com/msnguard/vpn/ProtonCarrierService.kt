@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import com.msnguard.vpn.proton.ChainLimits
@@ -29,6 +31,7 @@ class ProtonCarrierService : Service() {
         const val ACTION_START = "com.msnguard.vpn.PROTON_CARRIER_START"
         const val ACTION_STOP = "com.msnguard.vpn.PROTON_CARRIER_STOP"
         const val STATE_FILE = "proton_carrier.state"
+        const val REASON_FILE = "proton_carrier.reason"
         const val STATE_STARTING = "starting"
         const val STATE_READY = "ready"
         const val STATE_FAILED = "failed"
@@ -41,12 +44,23 @@ class ProtonCarrierService : Service() {
             File(context.applicationContext.filesDir, STATE_FILE).readText().trim()
         }.getOrDefault("")
 
+        fun reason(context: Context): String = runCatching {
+            File(context.applicationContext.filesDir, REASON_FILE).readText().trim()
+        }.getOrDefault("")
+
+        fun writeFailure(context: Context, reason: String) {
+            runCatching {
+                File(context.applicationContext.filesDir, REASON_FILE).writeText(reason)
+            }
+        }
+
         fun isRunning(context: Context): Boolean = state(context) == STATE_READY
     }
 
     @Volatile private var generation = 0
     @Volatile private var worker: Thread? = null
     private val stateFile: File get() = File(filesDir, STATE_FILE)
+    private val reasonFile: File get() = File(filesDir, REASON_FILE)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -70,34 +84,52 @@ class ProtonCarrierService : Service() {
         runCatching { stateFile.writeText(value) }
     }
 
+    private fun writeReason(token: Int, value: String) {
+        if (token != generation) return
+        runCatching { reasonFile.writeText(value) }
+    }
+
+    private fun fail(token: Int, reason: String) {
+        if (token != generation) return
+        ConnectionLog.record("Proton carrier: $reason")
+        writeReason(token, reason)
+        finish(token, STATE_FAILED)
+    }
+
     private fun startCarrier() {
         val token = ++generation
         worker?.interrupt()
         runCatching { NativeCore.stop() }
+        runCatching { reasonFile.delete() }
         writeState(token, STATE_STARTING)
-        startForegroundCarrier()
+        val foregroundError = startForegroundCarrier()
+        if (foregroundError != null) {
+            fail(token, "foreground service start failed: $foregroundError")
+            return
+        }
         val thread = Thread({
             try {
                 val port = WarpExitManager.SOCKS_PORT
+                ConnectionLog.record("Proton carrier: starting WARP MASQUE on 127.0.0.1:$port")
                 val env = CoreConfig.env(this, protocol = "masque", listenOverride = port)
                 CoreConfig.applyEnv(env)
                 val config = CoreConfig.json(this, "masque", listenOverride = port)
                 NativeCore.prepare(config)
                 val result = NativeCore.startProxy(config)
                 if (result != 0) {
-                    ConnectionLog.record("Proton carrier: WARP start failed (${NativeCore.lastError()})")
-                    finish(token, STATE_FAILED)
+                    val detail = NativeCore.lastError().ifBlank { "unknown error" }
+                    fail(token, "WARP start failed: $detail")
                     return@Thread
                 }
                 val deadline = SystemClock.elapsedRealtime() +
                     TimeUnit.SECONDS.toMillis(ChainLimits.CARRIER_BUDGET_SECONDS)
                 while (token == generation && SystemClock.elapsedRealtime() < deadline) {
                     if (!NativeCore.isRunning()) {
-                        ConnectionLog.record("Proton carrier: WARP stopped before ready")
-                        finish(token, STATE_FAILED)
+                        fail(token, "WARP stopped before ready")
                         return@Thread
                     }
                     if (NativeCore.isReady() && portAccepts(port)) {
+                        ConnectionLog.record("Proton carrier: WARP listener ready on 127.0.0.1:$port")
                         writeState(token, STATE_READY)
                         return@Thread
                     }
@@ -109,14 +141,12 @@ class ProtonCarrierService : Service() {
                     }
                 }
                 if (token == generation) {
-                    ConnectionLog.record("Proton carrier: WARP did not become ready")
                     runCatching { NativeCore.stop() }
-                    finish(token, STATE_FAILED)
+                    fail(token, "WARP did not become ready")
                 }
             } catch (e: Throwable) {
-                ConnectionLog.record("Proton carrier: WARP failed (${e.message ?: "unknown"})")
                 runCatching { NativeCore.stop() }
-                finish(token, STATE_FAILED)
+                fail(token, "WARP failed: ${e.message ?: e.javaClass.simpleName}")
             }
         }, "proton_carrier")
         worker = thread
@@ -136,6 +166,7 @@ class ProtonCarrierService : Service() {
         worker?.interrupt()
         worker = null
         runCatching { NativeCore.stop() }
+        runCatching { reasonFile.delete() }
         runCatching { stateFile.writeText(STATE_STOPPED) }
         stopForegroundCompat()
         stopSelf()
@@ -150,7 +181,8 @@ class ProtonCarrierService : Service() {
         }
     }.isSuccess
 
-    private fun startForegroundCarrier() {
+    /** Builds the carrier notification and starts foreground; returns an error text, or null on success. */
+    private fun startForegroundCarrier(): String? = try {
         val manager = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -180,7 +212,16 @@ class ProtonCarrierService : Service() {
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .build()
-        startForeground(NOTIFICATION_ID, notification)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        null
+    } catch (e: Throwable) {
+        e.message ?: e.javaClass.simpleName
     }
 
     @Suppress("DEPRECATION")

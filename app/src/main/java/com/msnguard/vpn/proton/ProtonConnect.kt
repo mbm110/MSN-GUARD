@@ -17,6 +17,7 @@ class ProtonConnect(
     private val selector: ProtonServerSelector,
     private val nodeFor: (ProtonNodeMeta) -> ProtonNode?,
     private val startCarrier: () -> Boolean,
+    private val carrierFailureReason: () -> String? = { null },
     private val carrierHealthy: () -> Boolean,
     private val stopCarrier: () -> Unit,
     private val ensureCertificateFn: () -> Boolean,
@@ -41,7 +42,14 @@ class ProtonConnect(
     private var agentRecoveries = 0
 
     private val carrier = object : ChainCarrier {
-        override fun start(): Boolean = startCarrier()
+        override fun start(): Boolean {
+            val started = startCarrier()
+            if (!started) {
+                val reason = carrierFailureReason()
+                if (!reason.isNullOrBlank()) throw ProtonFailure(reason)
+            }
+            return started
+        }
 
         override fun probeSelection(automatic: Boolean): SelectionResult {
             val manual = record.selectedServer()

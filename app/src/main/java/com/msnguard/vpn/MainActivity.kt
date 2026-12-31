@@ -18356,8 +18356,13 @@ class MainActivity : Activity() {
         startProtonConnect()
     }
 
+    private fun protonFailureText(code: String?): String {
+        val text = ProtonPage.failureText(code)
+        return if (text == ProtonPage.FAILED && !code.isNullOrBlank()) "$text ($code)" else text
+    }
+
     private fun protonConnectRefuse(step: String, reason: String) {
-        val text = ProtonPage.failureText(reason)
+        val text = protonFailureText(reason)
         ConnectionLog.record("Proton: $step failed - $reason")
         protonPageState = protonPageState.copy(error = text)
         protonRerender()
@@ -18368,12 +18373,23 @@ class MainActivity : Activity() {
         val context = applicationContext
         val state = File(context.filesDir, ProtonCarrierService.STATE_FILE)
         runCatching { state.delete() }
+        runCatching { File(context.filesDir, ProtonCarrierService.REASON_FILE).delete() }
         val intent = Intent(context, ProtonCarrierService::class.java)
             .setAction(ProtonCarrierService.ACTION_START)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
+        val launch = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+        if (launch.isFailure) {
+            val error = launch.exceptionOrNull()
+            ProtonCarrierService.writeFailure(
+                context,
+                "carrier service launch failed: ${error?.message ?: error?.javaClass?.simpleName ?: "unknown"}",
+            )
+            return false
         }
         val deadline = android.os.SystemClock.elapsedRealtime() +
             TimeUnit.SECONDS.toMillis(ChainLimits.CARRIER_BUDGET_SECONDS)
@@ -18385,10 +18401,12 @@ class MainActivity : Activity() {
                 Thread.sleep(100)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
+                ProtonCarrierService.writeFailure(context, "cancelled")
                 stopDirectWarpCarrier()
                 return false
             }
         }
+        ProtonCarrierService.writeFailure(context, "WARP carrier did not become ready in time")
         stopDirectWarpCarrier()
         return false
     }
@@ -18406,6 +18424,7 @@ class MainActivity : Activity() {
 
     /** Runs one Proton chain connect on a worker; every failure names its step. */
     private fun startProtonConnect() {
+        if (protonConnecting || protonConnect != null) return
         val context = applicationContext
         val engine = ProtonAndroid.engine(context)
         val selected = protonPageState.selectedId ?: ProtonAndroid.selectedId
@@ -18417,7 +18436,7 @@ class MainActivity : Activity() {
         val id = selected?.takeIf { candidate -> profiles.any { it.id == candidate } }
             ?: profiles.first().id
         if (TunnelStatus.isActive() || NativeCore.isRunning()) {
-            protonConnectRefuse("CARRIER", "carrier_unavailable")
+            protonConnectRefuse("CARRIER", "another tunnel is active")
             return
         }
         val cancel = ProtonCancel()
@@ -18425,10 +18444,13 @@ class MainActivity : Activity() {
         protonConnecting = true
         protonPageState = protonPageState.copy(error = null)
         protonRerender()
+        showConnecting(Strings.t("Connecting through WARP…"))
+        ConnectionLog.record("Proton: connect start - starting WARP carrier and client chain")
         val thread = Thread({
             var connect: ProtonConnect? = null
             var failure: String? = null
             var failedStep: String? = null
+            var carrierFailure: String? = null
             try {
                 var currentRecord = engine.record(id)
                 if (currentRecord.identity != "guest" && currentRecord.identity != "login") {
@@ -18480,17 +18502,30 @@ class MainActivity : Activity() {
                             val transport = CoreConfig.WarpTransport.MASQUE
                             if (CoreConfig.warpExitIsCustom(this, transport)) {
                                 val ok = WarpExitManager.start(this, CoreConfig.warpExitCustom(this, transport), null)
-                                if (ok) carrierStarted = true
+                                if (ok) {
+                                    carrierStarted = true
+                                } else {
+                                    carrierFailure = WarpExitManager.lastError.ifBlank { "custom WARP exit failed" }
+                                }
                                 ok
                             } else {
                                 directCarrier = true
                                 val ok = startDirectWarpCarrier()
-                                directCarrier = ok
-                                if (ok) carrierStarted = true
+                                if (ok) {
+                                    directCarrier = true
+                                    carrierStarted = true
+                                    ConnectionLog.record("Proton: CARRIER ready on 127.0.0.1:${WarpExitManager.SOCKS_PORT}")
+                                } else {
+                                    carrierFailure = ProtonCarrierService.reason(context)
+                                        .ifBlank { "WARP carrier did not start" }
+                                    directCarrier = false
+                                    stopDirectWarpCarrier()
+                                }
                                 ok
                             }
                         }
                     },
+                    carrierFailureReason = { carrierFailure },
                     carrierHealthy = {
                         WarpExitManager.isRunning ||
                             (directCarrier && ProtonCarrierService.isRunning(context))
@@ -18522,7 +18557,7 @@ class MainActivity : Activity() {
                                 ProtonCarrierSocks.dial(
                                     sockets = DefaultCarrierSockets,
                                     carrierHost = "127.0.0.1",
-                                    carrierPort = CoreConfig.SOCKS_PORT,
+                                    carrierPort = WarpExitManager.SOCKS_PORT,
                                     destinationIp = ProtonAgentSession.agentIpv4(),
                                     destinationPort = ProtonAgentSession.agentPort,
                                     connectTimeoutMs = TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
@@ -18567,7 +18602,7 @@ class MainActivity : Activity() {
                 protonConnecting = false
                 if (failureCode != null) {
                     protonConnect = null
-                    val text = ProtonPage.failureText(failureCode)
+                    val text = protonFailureText(failureCode)
                     val step = stepName ?: "ACCOUNT"
                     protonLogOnce("connect-stop:$step:$failureCode", ProtonPage.STOP_LOG_PREFIX + Strings.t(text))
                     protonPageState = protonPageState.copy(error = text)
@@ -18629,7 +18664,7 @@ class MainActivity : Activity() {
                             protonConnect = null
                             protonConnectThread = null
                             protonWatchdogThread = null
-                            val text = ProtonPage.failureText(reason)
+                            val text = protonFailureText(reason)
                             protonLogOnce("connect-stop:$step:$reason", ProtonPage.STOP_LOG_PREFIX + Strings.t(text))
                             protonPageState = protonPageState.copy(error = text)
                             protonRerender()

@@ -108,13 +108,76 @@ class ProtonDeviceBugFixContract(unittest.TestCase):
         start = manifest.index('android:name=".ProtonCarrierService"')
         block = manifest[manifest.rindex("<service", 0, start):manifest.index("</service>", start) + len("</service>")]
         self.assertIn('android:process=":proton_carrier"', block)
-        self.assertNotIn("foregroundServiceType", block,
-                         "carrier service must not declare a newer-Android foreground type")
-        self.assertNotIn("<property", block,
-                         "carrier service must not declare a newer-Android FGS subtype property")
+
+    def test_carrier_service_declares_special_use_type_and_permission(self):
+        manifest = read(MANIFEST)
+        for perm in (
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+        ):
+            self.assertIn(f'<uses-permission android:name="{perm}" />', manifest)
+        start = manifest.index('android:name=".ProtonCarrierService"')
+        block = manifest[manifest.rindex("<service", 0, start):manifest.index("</service>", start) + len("</service>")]
+        self.assertIn('android:foregroundServiceType="specialUse"', block)
+        self.assertIn('android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"', block)
+        self.assertIn('android:process=":proton_carrier"', block)
+        resolver = manifest.index('android:name=".ResolverScanService"')
+        resolver_block = manifest[manifest.rindex("<service", 0, resolver):manifest.index("</service>", resolver) + len("</service>")]
+        self.assertIn('android:foregroundServiceType="specialUse"', resolver_block)
+        self.assertIn('android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"', resolver_block)
+
+    def test_carrier_start_foreground_is_typed_guarded_and_never_throws(self):
         service = read(SERVICE)
-        self.assertNotIn("FOREGROUND_SERVICE_TYPE_SPECIAL_USE", service)
-        self.assertIn("startForeground(NOTIFICATION_ID, notification)", service)
+        begin = service.index("private fun startForegroundCarrier(")
+        end = service.index("@Suppress(\"DEPRECATION\"", begin)
+        fg = service[begin:end]
+        self.assertIn("Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE", fg)
+        self.assertIn(
+            "startForeground(\n                NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,",
+            fg.replace("\r\n", "\n") + "\n",
+        )
+        self.assertIn("startForeground(NOTIFICATION_ID, notification)", fg)
+        self.assertRegex(fg, re.compile(r"try\s*\{.*?catch\s*\(e:\s*Throwable\)", re.S))
+        start = member(service, "private fun startCarrier()")
+        self.assertIn("fail(token", start)
+
+    def test_first_connect_press_shows_connecting_and_logs_setup(self):
+        main = read(MAIN)
+        start = member(main, "private fun startProtonConnect()")
+        self.assertIn("if (protonConnecting || protonConnect != null) return", start)
+        self.assertIn('showConnecting(Strings.t("Connecting through WARP…"))', start)
+        self.assertIn('ConnectionLog.record("Proton: connect start', start)
+        self.assertLess(start.index("showConnecting("), start.index("thread.start()"))
+        self.assertLess(start.index('ConnectionLog.record("Proton: connect start'), start.index("thread.start()"))
+        tap = member(main, "private fun onProtonCellTapped()")
+        self.assertIn("startProtonConnect()", tap)
+
+    def test_repeated_press_reentry_guard_and_carrier_cleanup(self):
+        main = read(MAIN)
+        start = member(main, "private fun startProtonConnect()")
+        self.assertIn("if (protonConnecting || protonConnect != null) return", start)
+        self.assertIn("stopDirectWarpCarrier()", start)
+        direct = member(main, "private fun startDirectWarpCarrier()")
+        self.assertIn("runCatching", direct)
+        self.assertIn("ProtonCarrierService.writeFailure(context", direct)
+        service = read(SERVICE)
+        start_carrier = member(service, "private fun startCarrier()")
+        self.assertIn("startForegroundCarrier()", start_carrier)
+        self.assertIn("fail(token", start_carrier)
+
+    def test_carrier_failure_shows_real_reason_not_only_generic(self):
+        service = read(SERVICE)
+        self.assertIn('const val REASON_FILE = "proton_carrier.reason"', service)
+        self.assertIn("fun reason(context: Context)", service)
+        self.assertIn("fun writeFailure(context: Context, reason: String)", service)
+        self.assertIn("NativeCore.lastError()", service)
+        self.assertIn("portAccepts(port)", service)
+        main = read(MAIN)
+        self.assertIn("ProtonCarrierService.reason(context)", main)
+        self.assertIn("carrierFailureReason = { carrierFailure }", main)
+        connect = read(APP / "proton/ProtonConnect.kt")
+        self.assertIn("carrierFailureReason: () -> String? = { null }", connect)
+        self.assertIn("throw ProtonFailure(reason)", connect)
 
     def test_bug4a_all_rail_labels_share_one_exact_text_size(self):
         views = read(VIEWS)
