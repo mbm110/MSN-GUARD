@@ -129,10 +129,10 @@ def rows_are_foxy(text):
 
 class Version(unittest.TestCase):
 
-    def test_version_is_3_5_61_and_code_663(self):
+    def test_version_is_3_5_62_and_code_664(self):
         g = src(GRADLE)
-        self.assertIn('versionName = "3.5.61"', g)
-        self.assertIn("versionCode = 663", g)
+        self.assertIn('versionName = "3.5.62"', g)
+        self.assertIn("versionCode = 664", g)
 
 
 class ProtonPageAppearance(unittest.TestCase):

@@ -3,6 +3,7 @@ package com.msnguard.vpn.proton
 import java.io.ByteArrayInputStream
 import java.net.Socket
 import java.security.KeyFactory
+import java.security.PrivateKey
 import java.security.KeyStore
 import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
@@ -30,13 +31,7 @@ object ProtonTls {
             throw ProtonFailure("invalid_saved_key")
         }
         if (seed.size != 32) throw ProtonFailure("invalid_saved_key")
-        val inner = DEROctetString(seed)
-        val info = PrivateKeyInfo(
-            AlgorithmIdentifier(EdECObjectIdentifiers.id_Ed25519),
-            DEROctetString(inner.encoded),
-        )
-        val privateKey = KeyFactory.getInstance("Ed25519")
-            .generatePrivate(PKCS8EncodedKeySpec(info.encoded))
+        val privateKey = privateKey(seed)
         val keyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null) }
         keyStore.setKeyEntry("proton-agent", privateKey, CharArray(0), certificates)
         val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
@@ -50,6 +45,16 @@ object ProtonTls {
         socket.sslParameters = parameters
         socket.startHandshake()
         return socket
+    }
+
+    /** PKCS#8 for the Ed25519 seed: RFC 8410 wraps the 32-byte seed in one OCTET STRING. */
+    internal fun privateKey(seed: ByteArray): PrivateKey {
+        val info = PrivateKeyInfo(
+            AlgorithmIdentifier(EdECObjectIdentifiers.id_Ed25519),
+            DEROctetString(seed),
+        )
+        return KeyFactory.getInstance("Ed25519")
+            .generatePrivate(PKCS8EncodedKeySpec(info.encoded))
     }
 
     private fun parseChain(chain: String): Array<Certificate> {

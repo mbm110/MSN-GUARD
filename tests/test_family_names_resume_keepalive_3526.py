@@ -240,8 +240,8 @@ class FamilyNamesResumeKeepalive(unittest.TestCase):
     # ---- the version the whole build is locked to ------------------------
 
     def test_version(self):
-        self.assertIn('versionCode = 663', GRADLE)
-        self.assertIn('versionName = "3.5.61"', GRADLE)
+        self.assertIn('versionCode = 664', GRADLE)
+        self.assertIn('versionName = "3.5.62"', GRADLE)
         # Every pin in the suite moved with it.
         stale = [p.name for p in (ROOT / 'tests').glob('*.py')
                  if p.name != Path(__file__).name and

@@ -30,8 +30,8 @@ class ProtonSelectionWiringContract(unittest.TestCase):
 
     def test_version_is_unchanged(self):
         build = BUILD.read_text(encoding="utf-8")
-        self.assertRegex(build, r"versionCode\s*=\s*663\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.61"')
+        self.assertRegex(build, r"versionCode\s*=\s*664\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.62"')
 
     def test_manual_and_automatic_both_go_through_the_selector(self):
         text = CONNECT.read_text(encoding="utf-8")

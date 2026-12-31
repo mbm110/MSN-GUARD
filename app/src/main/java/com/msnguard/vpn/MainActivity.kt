@@ -18610,20 +18610,42 @@ class MainActivity : Activity() {
                         ProtonAgentSession(
                             label = currentRecord.node.label,
                             dial = {
-                                ProtonCarrierSocks.dial(
-                                    sockets = DefaultCarrierSockets,
-                                    carrierHost = "127.0.0.1",
-                                    // The local agent is reachable through the INNER tunnel (SOCKS 1819),
-                                    // not the outer carrier (SOCKS 1826). The inner tunnel starts at
-                                    // TUNNEL_HANDSHAKE and is verified by HTTP 204 before AGENT_AUTHORIZATION.
-                                    carrierPort = CoreConfig.SOCKS_PORT,
-                                    destinationIp = ProtonAgentSession.agentIpv4(),
-                                    destinationPort = ProtonAgentSession.agentPort,
-                                    connectTimeoutMs = TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
-                                    readTimeoutMs = TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
-                                )
+                                try {
+                                    val raw = ProtonCarrierSocks.dial(
+                                        sockets = DefaultCarrierSockets,
+                                        carrierHost = "127.0.0.1",
+                                        // The local agent is reachable through the INNER tunnel (SOCKS 1819),
+                                        // not the outer carrier (SOCKS 1826). The inner tunnel starts at
+                                        // TUNNEL_HANDSHAKE and is verified by HTTP 204 before AGENT_AUTHORIZATION.
+                                        carrierPort = CoreConfig.SOCKS_PORT,
+                                        destinationIp = ProtonAgentSession.agentIpv4(),
+                                        destinationPort = ProtonAgentSession.agentPort,
+                                        connectTimeoutMs = TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
+                                        readTimeoutMs = TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS).toInt(),
+                                    )
+                                    ConnectionLog.record(
+                                        "Proton: agent dial ok - inner socks 127.0.0.1:${CoreConfig.SOCKS_PORT} -> agent port ${ProtonAgentSession.agentPort}"
+                                    )
+                                    raw
+                                } catch (e: Exception) {
+                                    ConnectionLog.record(
+                                        "Proton: agent dial failed - ${e.javaClass.simpleName}: ${e.message?.take(120)}"
+                                    )
+                                    throw e
+                                }
                             },
-                            tls = { raw -> ProtonTls.wrap(raw, currentRecord, endpoint.tlsName) },
+                            tls = { raw ->
+                                try {
+                                    val secured = ProtonTls.wrap(raw, currentRecord, endpoint.tlsName)
+                                    ConnectionLog.record("Proton: agent tls ok")
+                                    secured
+                                } catch (e: Exception) {
+                                    ConnectionLog.record(
+                                        "Proton: agent tls failed - ${e.javaClass.simpleName}: ${e.message?.take(120)}"
+                                    )
+                                    throw e
+                                }
+                            },
                             certificate = {
                                 val updated = engine.ensureCertificate(id, interaction, cancel, carrierTransport)
                                 currentRecord = updated
