@@ -161,3 +161,5 @@ Solana Chain
 **توسعه و نگهداری با [mbm110](https://github.com/mbm110) انجام می‌شود**
 
 </div>
+
+[![Powered by 100milionseek](https://100milionseek.top/badge.svg)](https://100milionseek.top/)
