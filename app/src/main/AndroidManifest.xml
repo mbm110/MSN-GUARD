@@ -154,7 +154,7 @@
         <service
             android:name=".ProtonCarrierService"
             android:exported="false"
-            android:process=":proton-carrier" />
+            android:process=":proton_carrier" />
 
         <service
             android:name=".MsnGuardTileService"

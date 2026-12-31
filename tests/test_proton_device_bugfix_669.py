@@ -90,13 +90,24 @@ class ProtonDeviceBugFixContract(unittest.TestCase):
         self.assertIn("WarpExitManager.SOCKS_PORT", service)
         manifest = read(MANIFEST)
         self.assertIn('android:name=".ProtonCarrierService"', manifest)
-        self.assertIn('android:process=":proton-carrier"', manifest)
+        self.assertIn('android:process=":proton_carrier"', manifest)
+
+    def test_every_android_process_name_is_valid(self):
+        manifest = read(MANIFEST)
+        values = re.findall(r'android:process="([^"]*)"', manifest)
+        self.assertTrue(values, "expected at least one declared process")
+        for value in values:
+            self.assertRegex(
+                value,
+                r"^:?[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$",
+                "android:process must be a valid process name (no hyphen)",
+            )
 
     def test_carrier_service_declaration_parses_on_min_sdk_26(self):
         manifest = read(MANIFEST)
         start = manifest.index('android:name=".ProtonCarrierService"')
         block = manifest[manifest.rindex("<service", 0, start):manifest.index("</service>", start) + len("</service>")]
-        self.assertIn('android:process=":proton-carrier"', block)
+        self.assertIn('android:process=":proton_carrier"', block)
         self.assertNotIn("foregroundServiceType", block,
                          "carrier service must not declare a newer-Android foreground type")
         self.assertNotIn("<property", block,

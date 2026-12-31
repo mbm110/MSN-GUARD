@@ -28,7 +28,7 @@ class ProtonCarrierService : Service() {
     companion object {
         const val ACTION_START = "com.msnguard.vpn.PROTON_CARRIER_START"
         const val ACTION_STOP = "com.msnguard.vpn.PROTON_CARRIER_STOP"
-        const val STATE_FILE = "proton-carrier.state"
+        const val STATE_FILE = "proton_carrier.state"
         const val STATE_STARTING = "starting"
         const val STATE_READY = "ready"
         const val STATE_FAILED = "failed"
@@ -118,7 +118,7 @@ class ProtonCarrierService : Service() {
                 runCatching { NativeCore.stop() }
                 finish(token, STATE_FAILED)
             }
-        }, "proton-carrier")
+        }, "proton_carrier")
         worker = thread
         thread.start()
     }
