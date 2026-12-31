@@ -109,8 +109,8 @@ def contract(f):
     assert "protonRail = TransportRail(this, palette, protonPageLabels(), perRow = 4, " \
         "initialSelection = -1) { index ->" in handler, \
         "page two: same rail, four per row, nothing selected yet, indexed pick handler"
-    assert "if (index == 0) onProtonCellTapped()" in handler, \
-        "the first cell runs the Proton connect path; the empty cells stay inert"
+    assert "if (index == 0) onProtonCellSelected()" in handler, \
+        "the first cell only selects; the connect press runs the Proton connect path"
     for forbidden in ("setOnClickListener", "toggleTunnel", "updateConnectionMode",
                       "startService", "MsnGuardVpnService", "putString("):
         assert forbidden not in handler, f"page two must not wire {forbidden}"
@@ -231,8 +231,8 @@ class HomeFixesContract(unittest.TestCase):
              "initialSelection = -1) { index ->",
              "protonRail = TransportRail(this, palette, protonPageLabels(), perRow = 4, "
              "initialSelection = 0) { index ->"),
-            ("page two cell handler", "main", "if (index == 0) onProtonCellTapped()",
-             "if (index == 0) { updateConnectionMode(Protocol.MASQUE) }"),
+            ("page two cell handler", "main", "if (index == 0) onProtonCellSelected()",
+             "if (index == 0) onProtonCellTapped()"),
             ("page two in the pager", "main",
              "methodPager = MethodPager(this, listOf(transportRail, protonRail))",
              "methodPager = MethodPager(this, listOf(transportRail))"),

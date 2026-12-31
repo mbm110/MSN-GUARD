@@ -102,8 +102,8 @@ def contract(f):
     assert "physicalColumnFor(index)" in views
     assert "layoutDirection == LAYOUT_DIRECTION_RTL" in views
 
-    # page two is the same eight-cell frame; its first cell runs the Proton
-    # chain connect path and the seven empty cells stay inert.
+    # page two is the same eight-cell frame; its first cell only selects Proton,
+    # the main connect press runs the chain, and the seven empty cells stay inert.
     at = main.find("protonRail = TransportRail(")
     assert at >= 0, "page two's grid is not wired"
     ph = main[at:main.find("        }", at)]
@@ -114,8 +114,8 @@ def contract(f):
         assert forbidden not in ph, f"page two must not wire {forbidden}"
     assert "initialSelection = -1) { index ->" in ph, \
         "page two's pick handler receives the picked cell index"
-    assert "if (index == 0) onProtonCellTapped()" in ph, \
-        "only the Proton cell starts the connect path"
+    assert "if (index == 0) onProtonCellSelected()" in ph, \
+        "only the Proton cell is selectable; the connect press starts the path"
 
     # ---- dots under the grid
     assert "class PageDots(" in pager

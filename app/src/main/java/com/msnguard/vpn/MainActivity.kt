@@ -898,7 +898,7 @@ class MainActivity : Activity() {
         // The first cell is real: a pick runs the Proton chain connect or closes
         // it through the sequence; the seven empty cells stay inert.
         protonRail = TransportRail(this, palette, protonPageLabels(), perRow = 4, initialSelection = -1) { index ->
-            if (index == 0) onProtonCellTapped()
+            if (index == 0) onProtonCellSelected()
         }
         methodPager = MethodPager(this, listOf(transportRail, protonRail))
         methodPageBar = MethodPageBar(
@@ -6884,6 +6884,10 @@ class MainActivity : Activity() {
     private var v2ConfigSwitchGeneration = 0L
     private var v2ConfigSwitchId: String? = null
     private var v2ConfigPage: View? = null
+
+    /** True once the Proton cell is picked. A pick only selects; the main connect
+     *  press runs or closes the Proton chain. Any method pick clears it. */
+    private var protonSelectedForDial = false
 
     /** 3.5.49 item 28: ownership is by card id, so editing the connected card keeps it. */
     private fun ownsV2Session(entry: V2ConfigEntry): Boolean =
@@ -17348,6 +17352,11 @@ class MainActivity : Activity() {
     }
 
     private fun updateConnectionMode(protocol: Protocol) {
+        // Any method pick ends a Proton selection and drops a Proton connect or
+        // session, so only the picked method runs. Runs before the early return so
+        // a re-pick of the current method also clears a Proton selection.
+        protonSelectedForDial = false
+        stopProtonForOtherMethod()
         if (selectedProtocol == protocol) return
         // 3.5.51 piece-two fix item 5: a rail change ends a queued DNS swap —
         // its start must not dial the protocol the user just left.
@@ -17462,6 +17471,12 @@ class MainActivity : Activity() {
         // a queued DNS swap must not fire after it.
         masterDnsSwitchPending = false
         dnsSwitchGuard.retire()
+        // The Proton method owns the connect press while it is selected, and while
+        // its connect or session is live, so the press cancels or closes it.
+        if (protonSelectedForDial || protonConnecting || protonConnect != null) {
+            onProtonCellTapped()
+            return
+        }
         if (settingsLinkSwitchId != null) {
             settingsLinkSwitchId = null
             settingsLinkSwitchGeneration++
@@ -18295,6 +18310,22 @@ class MainActivity : Activity() {
     private fun protonLogOnce(key: String, line: String) {
         if (!protonLogged.add(key)) return
         ConnectionLog.record(line)
+    }
+
+    /** Page-two Proton cell pick: selects the method only. Setup and connect wait
+     *  for the main connect press, which runs [onProtonCellTapped]. */
+    private fun onProtonCellSelected() {
+        protonSelectedForDial = true
+    }
+
+    /** A method pick drops any Proton connect in flight or Proton session, so the
+     *  MASQUE carrier Proton started cannot carry the newly picked method. */
+    private fun stopProtonForOtherMethod() {
+        if (protonConnecting) {
+            protonConnectCancel?.cancel()
+            protonConnectThread?.interrupt()
+        }
+        disconnectProton()
     }
 
     /** Page-two Proton cell: starts the existing chain, or closes it in order. */

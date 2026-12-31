@@ -38,7 +38,7 @@ class ProtonConnectWiringContract(unittest.TestCase):
         self.assertGreaterEqual(at, 0)
         block = main[at:main.find("        }", at)]
         self.assertIn("initialSelection = -1) { index ->", block)
-        self.assertIn("if (index == 0) onProtonCellTapped()", block)
+        self.assertIn("if (index == 0) onProtonCellSelected()", block)
         self.assertIn("private fun onProtonCellTapped()", main)
         self.assertIn("startProtonConnect()", main)
         self.assertIn("disconnectProton()", main)
