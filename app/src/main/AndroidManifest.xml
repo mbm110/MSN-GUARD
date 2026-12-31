@@ -147,16 +147,14 @@
         </service>
 
         <!-- Proton chain's WARP carrier runs in its own process so the inner
-             Proton proxy job can use the main process's NativeCore slot. -->
+             Proton proxy job can use the main process's NativeCore slot. It
+             calls the two-argument startForeground, so it declares no
+             foreground service type: that keeps the manifest parseable on
+             minSdk 26. -->
         <service
             android:name=".ProtonCarrierService"
             android:exported="false"
-            android:process=":proton-carrier"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="vpn_tunnel" />
-        </service>
+            android:process=":proton-carrier" />
 
         <service
             android:name=".MsnGuardTileService"

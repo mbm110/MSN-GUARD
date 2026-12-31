@@ -91,7 +91,19 @@ class ProtonDeviceBugFixContract(unittest.TestCase):
         manifest = read(MANIFEST)
         self.assertIn('android:name=".ProtonCarrierService"', manifest)
         self.assertIn('android:process=":proton-carrier"', manifest)
-        self.assertIn('android:foregroundServiceType="specialUse"', manifest)
+
+    def test_carrier_service_declaration_parses_on_min_sdk_26(self):
+        manifest = read(MANIFEST)
+        start = manifest.index('android:name=".ProtonCarrierService"')
+        block = manifest[manifest.rindex("<service", 0, start):manifest.index("</service>", start) + len("</service>")]
+        self.assertIn('android:process=":proton-carrier"', block)
+        self.assertNotIn("foregroundServiceType", block,
+                         "carrier service must not declare a newer-Android foreground type")
+        self.assertNotIn("<property", block,
+                         "carrier service must not declare a newer-Android FGS subtype property")
+        service = read(SERVICE)
+        self.assertNotIn("FOREGROUND_SERVICE_TYPE_SPECIAL_USE", service)
+        self.assertIn("startForeground(NOTIFICATION_ID, notification)", service)
 
     def test_bug4a_all_rail_labels_share_one_exact_text_size(self):
         views = read(VIEWS)
