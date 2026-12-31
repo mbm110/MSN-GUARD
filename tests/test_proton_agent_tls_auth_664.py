@@ -44,6 +44,12 @@ class ProtonAgentTlsAuthContract(unittest.TestCase):
                 self.assertNotIn("ed25519Seed", line)
                 self.assertNotIn("certificateChain", line)
 
+    def test_old_android_key_factory_falls_back_to_bundled_provider(self):
+        text = TLS.read_text(encoding="utf-8")
+        self.assertIn("NoSuchAlgorithmException", text)
+        self.assertIn("BouncyCastleProvider", text)
+        self.assertIn('KeyFactory.getInstance("Ed25519", BouncyCastleProvider())', text)
+
     def test_session_io_mapping_unchanged(self):
         session = SESSION.read_text(encoding="utf-8")
         self.assertIn('REASON_IO = "local_agent_io"', session)

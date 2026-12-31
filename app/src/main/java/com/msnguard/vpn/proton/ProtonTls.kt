@@ -3,6 +3,7 @@ package com.msnguard.vpn.proton
 import java.io.ByteArrayInputStream
 import java.net.Socket
 import java.security.KeyFactory
+import java.security.NoSuchAlgorithmException
 import java.security.PrivateKey
 import java.security.KeyStore
 import java.security.cert.Certificate
@@ -16,6 +17,7 @@ import org.bouncycastle.asn1.DEROctetString
 import org.bouncycastle.asn1.edec.EdECObjectIdentifiers
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier
+import org.bouncycastle.jce.provider.BouncyCastleProvider
 
 /**
  * Client mTLS wrapper for the local agent: the saved session certificate and
@@ -53,8 +55,13 @@ object ProtonTls {
             AlgorithmIdentifier(EdECObjectIdentifiers.id_Ed25519),
             DEROctetString(seed),
         )
-        return KeyFactory.getInstance("Ed25519")
-            .generatePrivate(PKCS8EncodedKeySpec(info.encoded))
+        val spec = PKCS8EncodedKeySpec(info.encoded)
+        return try {
+            KeyFactory.getInstance("Ed25519").generatePrivate(spec)
+        } catch (_: NoSuchAlgorithmException) {
+            // Platform Ed25519 JCA starts at API 33; the app bundles BC for older devices.
+            KeyFactory.getInstance("Ed25519", BouncyCastleProvider()).generatePrivate(spec)
+        }
     }
 
     private fun parseChain(chain: String): Array<Certificate> {

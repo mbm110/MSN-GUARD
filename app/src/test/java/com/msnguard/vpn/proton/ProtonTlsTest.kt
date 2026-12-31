@@ -5,6 +5,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.security.KeyFactory
 import java.security.spec.PKCS8EncodedKeySpec
+import org.bouncycastle.jce.provider.BouncyCastleProvider
 
 class ProtonTlsTest {
 
@@ -24,6 +25,14 @@ class ProtonTlsTest {
         val again = KeyFactory.getInstance("Ed25519")
             .generatePrivate(PKCS8EncodedKeySpec(key.encoded))
         assertEquals("EdDSA", again.algorithm)
+    }
+
+    @Test
+    fun bundledProviderAcceptsTheEncodedSeed() {
+        val key = ProtonTls.privateKey(seed)
+        val again = KeyFactory.getInstance("Ed25519", BouncyCastleProvider())
+            .generatePrivate(PKCS8EncodedKeySpec(key.encoded))
+        org.junit.Assert.assertArrayEquals(key.encoded, again.encoded)
     }
 
     @Test
