@@ -95,8 +95,8 @@ class ProtonPageContract(unittest.TestCase):
 
     def test_version_is_3_5_59_and_code_661(self):
         g = src(GRADLE)
-        self.assertIn('versionName = "3.5.62"', g)
-        self.assertIn("versionCode = 664", g)
+        self.assertIn('versionName = "3.5.63"', g)
+        self.assertIn("versionCode = 665", g)
 
     def test_every_page_string_is_in_both_catalogs(self):
         consts = page_consts(src(PAGE))

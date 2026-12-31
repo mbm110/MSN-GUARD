@@ -200,8 +200,8 @@ class TheStringsExist(unittest.TestCase):
 
 class TheVersion(unittest.TestCase):
     def test_the_pair(self):
-        self.assertIn("versionCode = 664", GRADLE)
-        self.assertIn('versionName = "3.5.62"', GRADLE)
+        self.assertIn("versionCode = 665", GRADLE)
+        self.assertIn('versionName = "3.5.63"', GRADLE)
 
 
 if __name__ == "__main__":

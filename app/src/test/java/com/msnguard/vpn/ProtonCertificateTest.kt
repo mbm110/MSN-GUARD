@@ -201,7 +201,7 @@ class ProtonCertificateTest {
     private fun engineFor(store: ProtonStore, transport: ProtonTransport): ProtonEngine =
         ProtonEngine(store, transport, device, { now }, { null })
 
-    private fun awaitFinished(engine: ProtonEngine, timeoutMs: Long = 5000L): ProtonJobView {
+    private fun awaitFinished(engine: ProtonEngine, timeoutMs: Long = 20000L): ProtonJobView {
         val deadline = System.currentTimeMillis() + timeoutMs
         var last: ProtonJobView? = null
         while (System.currentTimeMillis() < deadline) {
@@ -466,6 +466,22 @@ class ProtonCertificateTest {
         val view = runCertificate(store, transport, value)
         assertEquals("api_transport_failed", view.failure)
         assertEquals("", store.load(value.id).certificateChain)
+    }
+
+    @Test
+    fun aSendFailureIsRetriedLikeTheReferenceApiClient() {
+        val store = ProtonStore(newDir(), Cipher())
+        val value = record()
+        var calls = 0
+        val transport = FakeTransport {
+            calls += 1
+            if (calls == 1) ProtonHttpResponse(transportFailure = "api_transport_failed")
+            else certificateReply()
+        }
+        val view = runCertificate(store, transport, value)
+        assertNull(view.failure)
+        assertEquals(2, certificateCalls(transport).size)
+        assertTrue(store.load(value.id).certificateChain.isNotEmpty())
     }
 
     @Test

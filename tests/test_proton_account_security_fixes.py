@@ -47,10 +47,14 @@ class P1_IssuerChainTrustIsFalsePositive(unittest.TestCase):
             cert,
         )
 
-    def test_outbound_tls_uses_platform_trust_store(self):
+    def test_outbound_tls_trusts_saved_issuer_chain(self):
         tls = src(PROTON_TLS)
-        # ProtonTls doc comment confirms server certs are verified by the platform.
-        self.assertIn("platform trust store", tls)
+        # The agent certificate is issued by the account service CA, so the
+        # trust anchors come from the issuer chain saved with the certificate.
+        self.assertIn("issuer chain returned with that saved certificate", tls)
+        self.assertIn("TrustManagerFactory", tls)
+        self.assertIn('endpointIdentificationAlgorithm = "HTTPS"', tls)
+        self.assertNotIn("checkServerTrusted(", tls)
 
 
 class P2_KeystoreKeyRequiresUserAuthFalse(unittest.TestCase):

@@ -1,11 +1,13 @@
 package com.msnguard.vpn.proton
 
+import com.msnguard.vpn.ConnectionLog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.util.Base64
+import java.util.concurrent.ThreadLocalRandom
 
 const val PROTON_API_ORIGIN = "https://vpn-api.proton.me"
 const val PROTON_DIRECTORY_PATH = "/vpn/v2/logicals?WithEntriesForProtocols=WireGuardUDP&WithState=true"
@@ -14,6 +16,19 @@ const val PROTON_ANDROID_VERSION = "5.20.74.0"
 
 /** How long one attempt at a call may take, the reference's own budget. */
 const val PROTON_API_ATTEMPT_TIMEOUT_SECONDS = 20L
+
+/** Send-error retry policy of the reference's API client: attempts, base backoff and cap. */
+const val PROTON_API_ATTEMPTS = 5
+const val PROTON_API_BACKOFF_BASE_MS = 900L
+const val PROTON_API_BACKOFF_CAP_MS = 15_000L
+
+/** The reference's backoff between send retries: capped exponential with jitter. */
+internal fun protonApiBackoffDelay(attempt: Int): Long {
+    val exponential = PROTON_API_BACKOFF_BASE_MS shl minOf(attempt, 5)
+    val capped = minOf(exponential, PROTON_API_BACKOFF_CAP_MS)
+    val jitter = ThreadLocalRandom.current().nextLong(capped / 3 + 1)
+    return capped / 2 + jitter
+}
 
 /** One refused Proton operation; [reason] is the only field the page shows. */
 class ProtonFailure(val reason: String, val code: Int? = null, val httpStatus: Int? = null) : Exception(reason)
@@ -389,6 +404,8 @@ class ProtonClient(
             (path == "/auth/v4/sessions" || path == "/auth/v4/credentialless" || path == "/auth/v4" || path == "/auth/v4/refresh")
         if (changesSession) uncertain = true
         var attempts = 0
+        var sendAttempts = 0
+        var neverSubmitted = true
         while (true) {
             cancel.throwIfCancelled()
             val headers = LinkedHashMap<String, String>()
@@ -411,8 +428,21 @@ class ProtonClient(
                 cancel,
             )
             if (response.transportFailure != null) {
-                if (response.notSubmitted) uncertain = previouslyUncertain
-                throw ProtonFailure(response.transportFailure)
+                if (!response.notSubmitted) neverSubmitted = false
+                val failure = response.transportFailure
+                val sendFailure = failure != "cancelled" &&
+                    failure != "api_size_limit" && failure != "api_encoding_rejected"
+                if (sendFailure && sendAttempts + 1 < PROTON_API_ATTEMPTS) {
+                    val wait = protonApiBackoffDelay(sendAttempts)
+                    sendAttempts += 1
+                    ConnectionLog.record(
+                        "Proton: api retry $sendAttempts/${PROTON_API_ATTEMPTS - 1} in ${wait}ms - $failure"
+                    )
+                    waitFor(wait, cancel)
+                    continue
+                }
+                if (changesSession && neverSubmitted) uncertain = previouslyUncertain
+                throw ProtonFailure(failure)
             }
             if (response.status == 429 && method == "GET" && verification == null && attempts == 0 &&
                 response.retryAfter != null && response.retryAfter <= 30

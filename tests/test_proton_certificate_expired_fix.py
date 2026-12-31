@@ -51,8 +51,8 @@ def fn(text, signature):
 class ProtonCertificateExpiredFix(unittest.TestCase):
     def test_version_is_not_bumped_in_this_piece(self):
         build = src(BUILD)
-        self.assertIn('versionName = "3.5.62"', build)
-        self.assertIn("versionCode = 664", build)
+        self.assertIn('versionName = "3.5.63"', build)
+        self.assertIn("versionCode = 665", build)
 
     def test_validator_never_dead_ends_on_the_device_wall_clock(self):
         c = src(CERT)

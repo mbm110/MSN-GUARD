@@ -100,8 +100,8 @@ class ProtonAgentCodecContract(unittest.TestCase):
 
     def test_version_unchanged_for_this_chunk(self):
         build = _read(BUILD)
-        self.assertRegex(build, r"versionCode\s*=\s*664\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.62"')
+        self.assertRegex(build, r"versionCode\s*=\s*665\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.63"')
 
 
 if __name__ == "__main__":
