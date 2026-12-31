@@ -18,8 +18,10 @@ import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.math.BigInteger
 import java.net.InetAddress
 import java.net.Socket
@@ -28,6 +30,7 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.cert.Certificate
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
@@ -39,6 +42,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 
 class ProtonTlsTest {
 
@@ -84,51 +88,88 @@ class ProtonTlsTest {
     }
 
     @Test
-    fun caSignedServerIsTrustedFromSavedIssuerChain() {
-        val case = case()
+    fun bundledProtonRootsAreTheFixedAgentAnchors() {
+        val roots = parsePem(ProtonAgentRoots.PEM)
+        assertEquals("the bundle carries the root and its intermediate", 2, roots.size)
+        val root = roots.first { it.subjectX500Principal.name.contains("CN=ProtonVPN Root CA") }
+        val intermediate = roots.first {
+            it.subjectX500Principal.name.contains("CN=ProtonVPN Intermediate CA 1")
+        }
+        assertEquals(root.subjectX500Principal, intermediate.issuerX500Principal)
+        val manager = ProtonTls.trustManagers(ProtonAgentRoots.PEM)
+            .filterIsInstance<X509TrustManager>()
+            .single()
+        assertEquals(2, manager.acceptedIssuers.size)
+    }
+
+    @Test
+    fun singleClientCertificateTrustsAgentFromSeparateRootSource() {
+        val authority = authority("Agent")
+        val case = case(authority = authority, savedWithClientCa = false, serverWithIntermediate = true)
         val result = handshake(case, "agent.proton.test")
-        assertEquals("the agent certificate signed by the saved issuer must verify", null, result.clientError?.toString())
+        assertEquals("the agent certificate must verify against the separate root source", null, result.clientError?.toString())
         assertEquals(42, result.read)
         assertNotNull(result.peerCertificates)
     }
 
     @Test
+    fun savedLeafAndClientIntermediateAreIgnoredForServerTrust() {
+        val authority = authority("Agent")
+        val case = case(authority = authority, savedWithClientCa = true, serverWithIntermediate = false)
+        val result = handshake(case, "agent.proton.test")
+        assertEquals(
+            "a saved client issuer chain must not change the agent server trust anchors",
+            null,
+            result.clientError?.toString(),
+        )
+        assertEquals(42, result.read)
+        assertEquals(2, result.peerCertificates!!.size)
+    }
+
+    @Test
+    fun agentSendingOnlyLeafAnchorsAtTheBundledIntermediate() {
+        val authority = authority("Agent")
+        val case = case(authority = authority, savedWithClientCa = false, serverWithIntermediate = false)
+        val result = handshake(case, "agent.proton.test")
+        assertEquals("leaf-only agent chain must anchor at the bundled intermediate", null, result.clientError?.toString())
+        assertEquals(42, result.read)
+    }
+
+    @Test
+    fun savedIssuerChainIsNeverAServerTrustAnchor() {
+        // The 3-arg entry point uses the fixed ProtonVPN roots, so a server
+        // signed by the saved client issuer must still be rejected.
+        val authority = authority("Agent")
+        val case = case(
+            authority = authority,
+            savedWithClientCa = true,
+            serverWithIntermediate = true,
+            useBundledAnchors = true,
+        )
+        val result = handshake(case, "agent.proton.test")
+        assertNotNull("the saved client issuer chain must not anchor the agent server", result.clientError)
+        assertEquals(-1, result.read)
+    }
+
+    @Test
     fun untrustedServerCaIsRejected() {
-        val trusted = case()
-        val otherKey = rsaKeyPair()
-        val otherCa = cert(
-            subject = "CN=Other CA",
-            issuer = "CN=Other CA",
-            spki = SubjectPublicKeyInfo.getInstance(otherKey.public.encoded),
-            signerKey = otherKey.private,
-            serial = 11,
-            ca = true,
-        )
-        val serverKey = rsaKeyPair()
-        val serverCert = cert(
-            subject = "CN=agent.proton.test",
-            issuer = "CN=Other CA",
-            spki = SubjectPublicKeyInfo.getInstance(serverKey.public.encoded),
-            signerKey = otherKey.private,
-            serial = 12,
-            dnsName = "agent.proton.test",
-            eku = KeyPurposeId.id_kp_serverAuth,
-        )
-        val result = handshake(
-            trusted.copy(
-                serverKey = serverKey.private,
-                serverCert = serverCert,
-                serverCa = otherCa,
-            ),
-            "agent.proton.test",
-        )
+        val trusted = authority("Agent")
+        val other = authority("Other")
+        val case = case(authority = other, savedWithClientCa = false, serverWithIntermediate = true)
+        val result = handshake(case.copy(anchorPem = trusted.pem), "agent.proton.test")
         assertNotNull("a server certificate from another CA must not be trusted", result.clientError)
         assertEquals(-1, result.read)
     }
 
     @Test
     fun hostnameMismatchIsRejected() {
-        val case = case(serverDns = "other.proton.test")
+        val authority = authority("Agent")
+        val case = case(
+            authority = authority,
+            savedWithClientCa = false,
+            serverWithIntermediate = true,
+            serverDns = "other.proton.test",
+        )
         val result = handshake(case, "agent.proton.test")
         assertNotNull("the HTTPS hostname check must reject a mismatched name", result.clientError)
         assertEquals(-1, result.read)
@@ -136,7 +177,8 @@ class ProtonTlsTest {
 
     @Test
     fun clientCertificateIsPresentedToAgent() {
-        val case = case()
+        val authority = authority("Agent")
+        val case = case(authority = authority, savedWithClientCa = false, serverWithIntermediate = true)
         val result = handshake(case, "agent.proton.test")
         assertEquals(null, result.clientError?.toString())
         assertEquals(42, result.read)
@@ -148,13 +190,40 @@ class ProtonTlsTest {
         )
     }
 
+    @Test
+    fun clientLeafAndClientIssuerArePresentedToAgentWhenSaved() {
+        val authority = authority("Agent")
+        val case = case(authority = authority, savedWithClientCa = true, serverWithIntermediate = true)
+        val result = handshake(case, "agent.proton.test")
+        assertEquals(null, result.clientError?.toString())
+        assertEquals(42, result.read)
+        val peer = result.peerCertificates
+        assertNotNull(peer)
+        assertEquals(2, peer!!.size)
+        assertEquals(
+            Base64.getEncoder().encodeToString(case.clientLeaf.encoded),
+            Base64.getEncoder().encodeToString(peer[0].encoded),
+        )
+        assertEquals(
+            Base64.getEncoder().encodeToString(case.clientCa.encoded),
+            Base64.getEncoder().encodeToString(peer[1].encoded),
+        )
+    }
+
+    private class Authority(
+        val intermediateKey: PrivateKey,
+        val intermediate: X509Certificate,
+        val pem: String,
+    )
+
     private data class TlsCase(
         val serverKey: PrivateKey,
-        val serverCert: X509Certificate,
-        val serverCa: X509Certificate,
+        val serverChain: Array<Certificate>,
         val clientCa: X509Certificate,
         val clientLeaf: X509Certificate,
-        val chainPem: String,
+        val savedChainPem: String,
+        val anchorPem: String,
+        val useBundledAnchors: Boolean,
     )
 
     private class HandshakeResult(
@@ -163,38 +232,84 @@ class ProtonTlsTest {
         val peerCertificates: Array<Certificate>?,
     )
 
-    private fun case(serverDns: String = "agent.proton.test"): TlsCase {
-        val caKey = rsaKeyPair()
-        val caCert = cert(
-            subject = "CN=Agent CA",
-            issuer = "CN=Agent CA",
-            spki = SubjectPublicKeyInfo.getInstance(caKey.public.encoded),
-            signerKey = caKey.private,
+    private fun authority(prefix: String): Authority {
+        val rootKey = rsaKeyPair()
+        val rootCert = cert(
+            subject = "CN=$prefix Root CA",
+            issuer = "CN=$prefix Root CA",
+            spki = SubjectPublicKeyInfo.getInstance(rootKey.public.encoded),
+            signerKey = rootKey.private,
             serial = 1,
             ca = true,
         )
+        val intermediateKey = rsaKeyPair()
+        val intermediate = cert(
+            subject = "CN=$prefix Intermediate CA 1",
+            issuer = "CN=$prefix Root CA",
+            spki = SubjectPublicKeyInfo.getInstance(intermediateKey.public.encoded),
+            signerKey = rootKey.private,
+            serial = 2,
+            ca = true,
+        )
+        val pem = ProtonCrypto.pem("CERTIFICATE", rootCert.encoded) +
+            ProtonCrypto.pem("CERTIFICATE", intermediate.encoded)
+        return Authority(intermediateKey.private, intermediate, pem)
+    }
+
+    private fun case(
+        authority: Authority,
+        savedWithClientCa: Boolean,
+        serverWithIntermediate: Boolean,
+        serverDns: String = "agent.proton.test",
+        useBundledAnchors: Boolean = false,
+    ): TlsCase {
         val serverKey = rsaKeyPair()
         val serverCert = cert(
             subject = "CN=$serverDns",
-            issuer = "CN=Agent CA",
+            issuer = authority.intermediate.subjectX500Principal.name,
             spki = SubjectPublicKeyInfo.getInstance(serverKey.public.encoded),
-            signerKey = caKey.private,
-            serial = 2,
+            signerKey = authority.intermediateKey,
+            serial = 10,
             dnsName = serverDns,
             eku = KeyPurposeId.id_kp_serverAuth,
+        )
+        val serverChain: Array<Certificate> = if (serverWithIntermediate) {
+            arrayOf(serverCert, authority.intermediate)
+        } else {
+            arrayOf(serverCert)
+        }
+        val clientCaKey = rsaKeyPair()
+        val clientCa = cert(
+            subject = "CN=Client CA",
+            issuer = "CN=Client CA",
+            spki = SubjectPublicKeyInfo.getInstance(clientCaKey.public.encoded),
+            signerKey = clientCaKey.private,
+            serial = 20,
+            ca = true,
         )
         val clientPublic = Ed25519PrivateKeyParameters(seed, 0).generatePublicKey().encoded
         val clientLeaf = cert(
             subject = "CN=msn-guard-test",
-            issuer = "CN=Agent CA",
-            spki = SubjectPublicKeyInfo(AlgorithmIdentifier(EdECObjectIdentifiers.id_Ed25519), clientPublic),
-            signerKey = caKey.private,
-            serial = 3,
+            issuer = "CN=Client CA",
+            spki = SubjectPublicKeyInfo(
+                AlgorithmIdentifier(EdECObjectIdentifiers.id_Ed25519),
+                clientPublic,
+            ),
+            signerKey = clientCaKey.private,
+            serial = 21,
             eku = KeyPurposeId.id_kp_clientAuth,
         )
-        val pem = ProtonCrypto.pem("CERTIFICATE", clientLeaf.encoded) + "\n" +
-            ProtonCrypto.pem("CERTIFICATE", caCert.encoded)
-        return TlsCase(serverKey.private, serverCert, caCert, caCert, clientLeaf, pem)
+        val savedPem = ProtonCrypto.pem("CERTIFICATE", clientLeaf.encoded) +
+            if (savedWithClientCa) ProtonCrypto.pem("CERTIFICATE", clientCa.encoded) else ""
+        return TlsCase(
+            serverKey = serverKey.private,
+            serverChain = serverChain,
+            clientCa = clientCa,
+            clientLeaf = clientLeaf,
+            savedChainPem = savedPem,
+            anchorPem = authority.pem,
+            useBundledAnchors = useBundledAnchors,
+        )
     }
 
     private fun rsaKeyPair() = KeyPairGenerator.getInstance("RSA")
@@ -277,7 +392,7 @@ class ProtonTlsTest {
     private fun handshake(case: TlsCase, tlsName: String): HandshakeResult {
         val serverStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
             load(null)
-            setKeyEntry("server", case.serverKey, CharArray(0), arrayOf(case.serverCert, case.serverCa))
+            setKeyEntry("server", case.serverKey, CharArray(0), case.serverChain)
         }
         val serverKeys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
             .apply { init(serverStore, CharArray(0)) }
@@ -318,7 +433,12 @@ class ProtonTlsTest {
         try {
             raw.connect(java.net.InetSocketAddress(InetAddress.getLoopbackAddress(), server.localPort), 5000)
             raw.soTimeout = 5000
-            val wrapped = ProtonTls.wrap(raw, record(case.chainPem), tlsName)
+            val rec = record(case.savedChainPem)
+            val wrapped = if (case.useBundledAnchors) {
+                ProtonTls.wrap(raw, rec, tlsName)
+            } else {
+                ProtonTls.wrap(raw, rec, tlsName, case.anchorPem)
+            }
             read = wrapped.getInputStream().read()
             wrapped.close()
         } catch (t: Throwable) {
@@ -329,6 +449,13 @@ class ProtonTlsTest {
         }
         thread.join(5000)
         return HandshakeResult(clientError, read, peer.get())
+    }
+
+    private fun parsePem(pem: String): List<X509Certificate> {
+        val factory = CertificateFactory.getInstance("X.509")
+        return factory.generateCertificates(ByteArrayInputStream(pem.toByteArray())).map {
+            it as X509Certificate
+        }
     }
 
     private fun hexToBytes(hex: String): ByteArray =

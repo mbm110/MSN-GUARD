@@ -1,14 +1,15 @@
-"""Pins for Proton agent server trust and the API send retry (3.5.63 / 665).
+"""Pins for Proton agent server trust and the API send retry (3.5.64 / 666).
 
-The local agent presents a certificate issued by the account service CA, not
-by a public root in the platform store. ProtonTls therefore builds its trust
-anchors from the issuer certificates saved beside the leaf, keeps HTTPS
-hostname verification against the endpoint name, and still presents the
-session certificate and Ed25519 key for mTLS.
+The certificate returned by the account certificate endpoint is only the mTLS
+client identity. The local agent's server certificate is issued under the
+fixed ProtonVPN Root CA and ProtonVPN Intermediate CA 1, so ProtonTls trusts
+exactly those bundled anchors, keeps HTTPS hostname verification against the
+endpoint name, and still presents the session certificate and Ed25519 key for
+mTLS.
 
 The first certificate call after a fresh install can lose a send attempt while
-the carrier's in-tunnel name resolution warms up. The API client now follows
-the reference API client's send-error retry policy: five attempts, capped
+the carrier's in-tunnel name resolution warms up. The API client follows the
+reference API client's send-error retry policy: five attempts, capped
 exponential backoff with jitter.
 """
 import re
@@ -18,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app/src/main/java/com/msnguard/vpn"
 TLS = APP / "proton/ProtonTls.kt"
+ROOTS = APP / "proton/ProtonAgentRoots.kt"
 API = APP / "proton/ProtonApi.kt"
 JVM_TLS = ROOT / "app/src/test/java/com/msnguard/vpn/proton/ProtonTlsTest.kt"
 JVM_CERT = ROOT / "app/src/test/java/com/msnguard/vpn/ProtonCertificateTest.kt"
@@ -25,14 +27,27 @@ FORBIDDEN = ("us" + "que", "clu" + "vex", "George" + "Xie")
 
 
 class ProtonAgentTlsTrustContract(unittest.TestCase):
-    def test_server_trust_anchors_come_from_the_saved_issuer_chain(self):
+    def test_server_trust_anchors_are_the_fixed_bundled_ca_roots(self):
         text = TLS.read_text(encoding="utf-8")
         self.assertIn("TrustManagerFactory", text)
-        self.assertIn("private fun trustManagers(certificates: Array<Certificate>)", text)
-        self.assertIn("if (certificates.size > 1) certificates.drop(1) else certificates.toList()", text)
-        self.assertIn("setCertificateEntry(\"proton-agent-anchor-$index\", certificate)", text)
+        self.assertIn("internal fun trustManagers(anchorPem: String)", text)
+        self.assertIn("wrap(raw, record, tlsName, ProtonAgentRoots.PEM)", text)
+        self.assertIn("trustManagers(anchorPem)", text)
+        self.assertIn("setCertificateEntry(\"proton-agent-root-$index\", certificate)", text)
         self.assertIn("init(managers.keyManagers, trustManagers, null)", text)
         self.assertNotIn("init(managers.keyManagers, null, null)", text)
+        self.assertNotIn("certificates.drop(1)", text)
+        self.assertNotIn("certificates.toList()", text)
+        self.assertNotIn("certificates(certificates)", text)
+
+    def test_bundled_roots_are_root_and_intermediate_certificates(self):
+        roots = ROOTS.read_text(encoding="utf-8")
+        self.assertIn("internal object ProtonAgentRoots", roots)
+        self.assertIn("const val PEM: String", roots)
+        self.assertIn("ProtonVPN Root CA", roots)
+        self.assertIn("ProtonVPN Intermediate CA 1", roots)
+        self.assertEqual(2, roots.count("-----BEGIN CERTIFICATE-----"))
+        self.assertEqual(2, roots.count("-----END CERTIFICATE-----"))
 
     def test_hostname_verification_and_mtls_are_kept(self):
         text = TLS.read_text(encoding="utf-8")
@@ -50,13 +65,18 @@ class ProtonAgentTlsTrustContract(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, text, forbidden)
 
-    def test_jvm_handshake_tests_cover_trust_chain_hostname_and_mtls(self):
+    def test_jvm_handshake_tests_cover_every_chain_shape_hostname_and_mtls(self):
         jvm = JVM_TLS.read_text(encoding="utf-8")
         for name in (
-            "caSignedServerIsTrustedFromSavedIssuerChain",
+            "bundledProtonRootsAreTheFixedAgentAnchors",
+            "singleClientCertificateTrustsAgentFromSeparateRootSource",
+            "savedLeafAndClientIntermediateAreIgnoredForServerTrust",
+            "agentSendingOnlyLeafAnchorsAtTheBundledIntermediate",
+            "savedIssuerChainIsNeverAServerTrustAnchor",
             "untrustedServerCaIsRejected",
             "hostnameMismatchIsRejected",
             "clientCertificateIsPresentedToAgent",
+            "clientLeafAndClientIssuerArePresentedToAgentWhenSaved",
         ):
             self.assertIn(name, jvm, name)
 
@@ -89,15 +109,15 @@ class ProtonApiSendRetryContract(unittest.TestCase):
         self.assertIn("const val PROTON_API_ATTEMPT_TIMEOUT_SECONDS = 20L", api)
 
     def test_no_reference_project_names(self):
-        for path in (TLS, API, JVM_TLS, JVM_CERT, Path(__file__)):
+        for path in (TLS, ROOTS, API, JVM_TLS, JVM_CERT, Path(__file__)):
             text = path.read_text(encoding="utf-8").lower()
             for name in FORBIDDEN:
                 self.assertNotIn(name.lower(), text, f"{name} in {path.name}")
 
     def test_no_version_regression(self):
         build = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-        self.assertRegex(build, r"versionCode\s*=\s*665\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.63"')
+        self.assertRegex(build, r"versionCode\s*=\s*666\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.64"')
 
 
 if __name__ == "__main__":

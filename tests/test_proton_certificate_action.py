@@ -44,8 +44,8 @@ class CertificateActionIsWiredAndSafe(unittest.TestCase):
 
     def test_version_is_not_bumped_in_this_piece(self):
         g = src(GRADLE)
-        self.assertIn('versionName = "3.5.63"', g)
-        self.assertIn("versionCode = 665", g)
+        self.assertIn('versionName = "3.5.64"', g)
+        self.assertIn("versionCode = 666", g)
 
     def test_the_certificate_action_is_in_the_wired_set(self):
         m = src(MAIN)

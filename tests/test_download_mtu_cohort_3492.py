@@ -89,8 +89,8 @@ class TheWaitStillFollowsTheSetting(unittest.TestCase):
 
 class VersionAndShape(unittest.TestCase):
     def test_version_moved_one_step(self):
-        self.assertIn("versionCode = 665", GRADLE)
-        self.assertIn('versionName = "3.5.63"', GRADLE)
+        self.assertIn("versionCode = 666", GRADLE)
+        self.assertIn('versionName = "3.5.64"', GRADLE)
 
 
 if __name__ == "__main__":

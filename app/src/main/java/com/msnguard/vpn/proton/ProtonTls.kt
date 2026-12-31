@@ -23,16 +23,20 @@ import org.bouncycastle.jce.provider.BouncyCastleProvider
 /**
  * Client mTLS wrapper for the local agent: the saved session certificate and
  * the account's Ed25519 key are presented to the agent, and the server is
- * verified against the issuer chain returned with that saved certificate,
- * with hostname verification against [tlsName].
+ * verified against the fixed ProtonVPN CA roots in [ProtonAgentRoots] with
+ * hostname verification against [tlsName].
  *
- * The agent certificate is issued by the account's own service CA, not by a
- * public root in the platform store, so the platform trust store can never
- * build the path. The issuer certificates are the same ones the certificate
- * response returned beside the leaf; the leaf itself is the client identity.
+ * The response from the account certificate endpoint is the client identity,
+ * not the server trust source: its issuer chain never anchors the agent's
+ * server certificate. The agent certificate chains to the ProtonVPN Root CA
+ * and ProtonVPN Intermediate CA 1, so those two certificates are the trust
+ * anchors, exactly as the agent protocol defines them.
  */
 object ProtonTls {
-    fun wrap(raw: Socket, record: ProtonRecord, tlsName: String): Socket {
+    fun wrap(raw: Socket, record: ProtonRecord, tlsName: String): Socket =
+        wrap(raw, record, tlsName, ProtonAgentRoots.PEM)
+
+    internal fun wrap(raw: Socket, record: ProtonRecord, tlsName: String, anchorPem: String): Socket {
         val certificates = parseChain(record.certificateChain)
         val seed = try {
             Base64.getDecoder().decode(record.ed25519Seed)
@@ -45,7 +49,7 @@ object ProtonTls {
         keyStore.setKeyEntry("proton-agent", privateKey, CharArray(0), certificates)
         val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
             .apply { init(keyStore, CharArray(0)) }
-        val trustManagers = trustManagers(certificates)
+        val trustManagers = trustManagers(anchorPem)
         val context = SSLContext.getInstance("TLS").apply {
             init(managers.keyManagers, trustManagers, null)
         }
@@ -72,17 +76,13 @@ object ProtonTls {
         }
     }
 
-    /**
-     * Trust anchors for the server path: every certificate after the leaf in
-     * the saved chain. A single-certificate chain has no separate issuer
-     * certificate, so that certificate is its own anchor.
-     */
-    private fun trustManagers(certificates: Array<Certificate>): Array<javax.net.ssl.TrustManager> {
-        val issuers = if (certificates.size > 1) certificates.drop(1) else certificates.toList()
+    /** Trust anchors for the server path: only the certificates in [anchorPem]. */
+    internal fun trustManagers(anchorPem: String): Array<javax.net.ssl.TrustManager> {
+        val anchors = parseChain(anchorPem)
         val trustStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
             load(null)
-            issuers.forEachIndexed { index, certificate ->
-                setCertificateEntry("proton-agent-anchor-$index", certificate)
+            anchors.forEachIndexed { index, certificate ->
+                setCertificateEntry("proton-agent-root-$index", certificate)
             }
         }
         return TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())

@@ -91,8 +91,8 @@ class TheEngineNoLongerCarriesTheBug(unittest.TestCase):
 class VersionAndShape(unittest.TestCase):
     def test_version_moved_one_step(self):
         gradle = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-        self.assertIn("versionCode = 665", gradle)
-        self.assertIn('versionName = "3.5.63"', gradle)
+        self.assertIn("versionCode = 666", gradle)
+        self.assertIn('versionName = "3.5.64"', gradle)
 
 
 if __name__ == "__main__":

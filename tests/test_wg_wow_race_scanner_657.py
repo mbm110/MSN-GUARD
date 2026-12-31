@@ -158,8 +158,8 @@ def race_uses_the_real_ports(f):
 
 def version_is_657(f):
     gradle = text(f, "gradle")
-    if 'versionName = "3.5.63"' not in gradle or "versionCode = 665" not in gradle:
-        raise AssertionError("version must be 3.5.63 / 665")
+    if 'versionName = "3.5.64"' not in gradle or "versionCode = 666" not in gradle:
+        raise AssertionError("version must be 3.5.64 / 666")
 
 
 CHECKS = {

@@ -47,11 +47,12 @@ class P1_IssuerChainTrustIsFalsePositive(unittest.TestCase):
             cert,
         )
 
-    def test_outbound_tls_trusts_saved_issuer_chain(self):
+    def test_outbound_tls_trusts_the_fixed_proton_ca_roots(self):
         tls = src(PROTON_TLS)
-        # The agent certificate is issued by the account service CA, so the
-        # trust anchors come from the issuer chain saved with the certificate.
-        self.assertIn("issuer chain returned with that saved certificate", tls)
+        # The saved certificate is the client identity only; the agent server
+        # chains to the fixed ProtonVPN Root CA and Intermediate CA 1.
+        self.assertIn("verified against the fixed ProtonVPN CA roots", tls)
+        self.assertIn("ProtonAgentRoots.PEM", tls)
         self.assertIn("TrustManagerFactory", tls)
         self.assertIn('endpointIdentificationAlgorithm = "HTTPS"', tls)
         self.assertNotIn("checkServerTrusted(", tls)
