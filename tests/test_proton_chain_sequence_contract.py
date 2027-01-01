@@ -55,6 +55,8 @@ class ProtonChainSequenceContract(unittest.TestCase):
             "TUNNEL_HANDSHAKE",
             "AGENT_AUTHORIZATION",
             "GATE_OPEN",
+            "WHOLE_PHONE",
+            "DONE",
         ]
         positions = [text.index(f"    {name},") for name in order]
         self.assertEqual(positions, sorted(positions))

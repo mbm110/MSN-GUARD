@@ -1227,8 +1227,14 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode == VPN_REQUEST && resultCode == RESULT_OK) {
-            pendingConfig?.let(::connect)
+            if (pendingProtonConnect) {
+                pendingProtonConnect = false
+                startProtonConnect()
+            } else {
+                pendingConfig?.let(::connect)
+            }
         } else if (requestCode == VPN_REQUEST) {
+            pendingProtonConnect = false
             // 3.5.48: a refused VPN consent drops the pending V2 session too —
             // otherwise the DNS bar keeps the card in "Connecting…" and the main
             // dial could start V2 from its own button.
@@ -17992,6 +17998,7 @@ class MainActivity : Activity() {
     private var protonPageState: ProtonPage.State = ProtonPage.State()
     private val protonLogged = HashSet<String>()
     private var protonConnect: ProtonConnect? = null
+    private var pendingProtonConnect = false
     private var protonConnecting = false
     private var protonConnectThread: Thread? = null
     private var protonConnectCancel: ProtonCancel? = null
@@ -18357,6 +18364,12 @@ class MainActivity : Activity() {
             disconnectProton()
             return
         }
+        val permissionIntent = VpnService.prepare(this)
+        if (permissionIntent != null) {
+            pendingProtonConnect = true
+            startActivityForResult(permissionIntent, VPN_REQUEST)
+            return
+        }
         startProtonConnect()
     }
 
@@ -18660,6 +18673,15 @@ class MainActivity : Activity() {
                     clock = { System.currentTimeMillis() / 1000L },
                     log = { line -> ConnectionLog.record(line) },
                     liveRecord = { engine.record(id) },
+                    device = object : ChainDevice {
+                        override fun start(): Boolean {
+                            ConnectionLog.record("Proton: WHOLE_PHONE starting device tunnel")
+                            return ProtonDeviceTunnel.start(context)
+                        }
+                        override fun stop() {
+                            ProtonDeviceTunnel.stop(context)
+                        }
+                    },
                     cancel = cancel,
                 )
                 connect = created
@@ -18754,6 +18776,7 @@ class MainActivity : Activity() {
                 }
                 val reason = tick.failure
                 if (reason != null) {
+                    active.disconnect()
                     val step = tick.failedStep?.name ?: "AGENT_AUTHORIZATION"
                     protonMain.post {
                         if (protonConnect === active) {

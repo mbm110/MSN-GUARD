@@ -27,6 +27,7 @@ class ProtonConnect(
     private val clock: () -> Long,
     private val log: (String) -> Unit,
     private val liveRecord: () -> ProtonRecord = { record },
+    private val device: ChainDevice? = null,
     private val cancel: ProtonCancel? = null,
 ) {
     var sequence: ProtonChainSequence? = null
@@ -158,7 +159,7 @@ class ProtonConnect(
         val automatic = record.selectedServer() == null
         connectedIdentity = null
         agentRecoveries = 0
-        val seq = ProtonChainSequence(carrier, agent, tunnel, automatic, clock)
+        val seq = ProtonChainSequence(carrier, agent, tunnel, automatic, device, clock)
         sequence = seq
         val steps = ArrayList<ChainStep>()
         var failedStep: ChainStep? = null

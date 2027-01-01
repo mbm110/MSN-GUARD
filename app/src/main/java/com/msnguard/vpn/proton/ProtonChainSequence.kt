@@ -21,6 +21,7 @@ enum class ChainStep {
     TUNNEL_HANDSHAKE,
     AGENT_AUTHORIZATION,
     GATE_OPEN,
+    WHOLE_PHONE,
     DONE,
     CLOSED,
 }
@@ -131,6 +132,12 @@ interface ChainTunnel {
     fun close()
 }
 
+/** Whole-phone TUN ownership after the gate opens. Reference establishes it last. */
+interface ChainDevice {
+    fun start(): Boolean
+    fun stop()
+}
+
 /**
  * One connect sequence. Each [advance] runs the current step and either moves
  * on or fails with an explicit reason; there is no silent fallback.
@@ -140,6 +147,7 @@ class ProtonChainSequence(
     private val agent: ChainAgent,
     private val tunnel: ChainTunnel,
     private val automatic: Boolean,
+    private val device: ChainDevice? = null,
     private val clock: () -> Long,
 ) {
     var step: ChainStep = ChainStep.CARRIER
@@ -257,6 +265,11 @@ class ProtonChainSequence(
                 val current = gateNow()
                 gate = current
                 if (!current.isOpen) throw ProtonFailure(current.blockedReason ?: "local_agent_rejected")
+                step = if (device != null) ChainStep.WHOLE_PHONE else ChainStep.DONE
+            }
+            ChainStep.WHOLE_PHONE -> {
+                checkDeadline("connect_timeout")
+                if (device == null || !device.start()) throw ProtonFailure("device_tunnel_failed")
                 step = ChainStep.DONE
             }
             ChainStep.DONE, ChainStep.CLOSED -> Unit
@@ -268,6 +281,7 @@ class ProtonChainSequence(
     fun disconnect(): List<ChainCloseStep> {
         gate = ChainGate.CLOSED
         platformAccepted = false
+        device?.stop()
         agent.close()
         tunnel.close()
         carrier.stop()

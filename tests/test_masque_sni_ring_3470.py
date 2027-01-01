@@ -237,8 +237,8 @@ class Item4PinnedByUnitTests(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version(self):
-        self.assertTrue("versionCode = 668" in GRADLE, "")
-        self.assertTrue('versionName = "3.5.66"' in GRADLE, "")
+        self.assertTrue("versionCode = 669" in GRADLE, "")
+        self.assertTrue('versionName = "3.5.67"' in GRADLE, "")
 
 
 if __name__ == "__main__":

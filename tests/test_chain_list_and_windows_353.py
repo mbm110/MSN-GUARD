@@ -167,8 +167,8 @@ class Http2WindowAndSocketBuffers(unittest.TestCase):
 # ------------------------------------------------------------------ version
 class Version(unittest.TestCase):
     def test_version_is_the_release_version(self):
-        self.assertIn("versionCode = 668", GRADLE)
-        self.assertIn('versionName = "3.5.66"', GRADLE)
+        self.assertIn("versionCode = 669", GRADLE)
+        self.assertIn('versionName = "3.5.67"', GRADLE)
 
 
 if __name__ == "__main__":

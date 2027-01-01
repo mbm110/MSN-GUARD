@@ -967,6 +967,11 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
         const val ACTION_RECONNECT = "com.msnguard.vpn.RECONNECT"
         /** 3.5.59 item 3: the notification's Back after a refused V2 start. */
         const val ACTION_V2_REFUSAL_BACK = "com.msnguard.vpn.V2_REFUSAL_BACK"
+        const val ACTION_PROTON_TUN = "com.msnguard.vpn.PROTON_TUN"
+        const val ACTION_PROTON_TUN_STOP = "com.msnguard.vpn.PROTON_TUN_STOP"
+
+        @Volatile var protonTunState: String = ""
+        @Volatile var protonTunReason: String = ""
         const val ACTION_NOTIFICATION_HEALTH = "com.msnguard.vpn.NOTIFICATION_HEALTH"
         // The UI's verification gate reports its phase so the notification row
         // and the screen never disagree (the row must not say Connected while
@@ -2996,6 +3001,16 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                 cancelAutoReconnect()
                 stopRequested.set(true)
                 try { getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID) } catch (_: Exception) {}
+                stopTunnel()
+            }
+            ACTION_PROTON_TUN -> {
+                startAsForeground()
+                protonTunState = "starting"
+                protonTunReason = ""
+                startProtonDeviceTunnel()
+            }
+            ACTION_PROTON_TUN_STOP -> {
+                protonTunState = ""
                 stopTunnel()
             }
             ACTION_V2_REFUSAL_BACK -> {
@@ -6426,6 +6441,52 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
      * Start a tunnel. Always whole-device VPN mode — proxy mode was removed, so
      * there is no longer a `vpnMode` parameter to branch on.
      */
+    /**
+     * Whole-phone TUN for a Proton session already connected by ProtonConnect.
+     * The inner Proton WireGuard tunnel is the core proxy on CoreConfig.SOCKS_PORT;
+     * device traffic is forwarded there by the selected tun engine, exactly like
+     * every other userspace-tunnel transport. Order: gate opened first, TUN last.
+     */
+    private fun startProtonDeviceTunnel() {
+        worker.execute {
+            try {
+                val address = Tun2SocksManager.selectPrivateAddress()
+                val mtu = Tun2SocksManager.VPN_INTERFACE_MTU
+                currentTunMtu = mtu
+                currentProtocol = "PROTON"
+                ConnectionLog.record("Proton: WHOLE_PHONE creating TUN for device routing")
+                tun = Builder()
+                    .setSession("MSN-GUARD")
+                    .setMtu(mtu)
+                    .addAddress(address.ipAddress, address.prefixLength)
+                    .addRoute("0.0.0.0", 0)
+                    .addRoute(address.subnet, address.prefixLength)
+                    .addDnsServer(address.router)
+                    .applyLanAccess(tun = address)
+                    .applyIranBypass()
+                    .applySplitTunneling()
+                    .establish() ?: error("Android could not establish the VPN interface")
+                vpnModeActive.set(true)
+                if (!TunEngineManager.start(this, tun!!, CoreConfig.SOCKS_PORT, mtu = mtu)) {
+                    error("Could not start device routing")
+                }
+                activeSocksPort = CoreConfig.SOCKS_PORT
+                TunnelStatus.isNativeTunMode = false
+                TunnelStatus.isProxyMode = false
+                connected.set(true)
+                protonTunState = "ready"
+                sendStatus(STATUS_CONNECTED, Strings.t("Proton connected"))
+                ConnectionLog.record("Proton: WHOLE_PHONE TUN ready via 127.0.0.1:${CoreConfig.SOCKS_PORT}")
+                startWatchdog()
+            } catch (e: Exception) {
+                protonTunReason = e.message ?: "device tunnel failed"
+                protonTunState = "failed"
+                ConnectionLog.record("Proton: WHOLE_PHONE failed - $protonTunReason")
+                failAndStop(protonTunReason)
+            }
+        }
+    }
+
     private fun startTunnel(config: String) {
         // One fingerprint per connect round: a random mode is drawn here and every
         // handshake of this round — the gateway scan, the name tests and the live
