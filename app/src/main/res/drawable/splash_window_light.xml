@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Porcelain twin of splash_window.xml: same mark, light canvas. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#EEF1F4" />
+        </shape>
+    </item>
+    <item
+        android:width="360dp"
+        android:height="360dp"
+        android:gravity="center">
+        <shape android:shape="oval">
+            <gradient
+                android:type="radial"
+                android:centerX="0.5"
+                android:centerY="0.5"
+                android:gradientRadius="180dp"
+                android:startColor="#330E9C82"
+                android:centerColor="#120E9C82"
+                android:endColor="#00EEF1F4" />
+        </shape>
+    </item>
+    <item
+        android:width="148dp"
+        android:height="148dp"
+        android:gravity="center">
+        <bitmap
+            android:src="@drawable/msnguard_splash_logo"
+            android:gravity="center"
+            android:filter="true" />
+    </item>
+</layer-list>

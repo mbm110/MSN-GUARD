@@ -339,6 +339,91 @@ object Sculpt {
             mask,
         )
     }
+
+    /**
+     * The flat surface: one solid colour, one hairline, no lighting.
+     *
+     * The sculpted glass (specular, body gradient, inner shadow) reads as
+     * glossy plastic on a weak phone's screen - the field report called it
+     * "shiny like a painting, not a colour". Buttons, rows, chips and cards
+     * now sit flat: fill, hairline border, and a press state that dims the
+     * fill a touch. Depth comes from spacing and the backdrop, not from
+     * faked light.
+     */
+    fun flatBackground(
+        density: Float,
+        fill: Int,
+        radius: Int,
+        stroke: Int? = null,
+        strokeWidth: Int = 1,
+        pressed: Boolean = false,
+    ): Drawable {
+        fun layer(down: Boolean): GradientDrawable = GradientDrawable().apply {
+            setColor(if (down) darken(fill, 0.10f) else fill)
+            cornerRadius = radius * density
+            setStroke(
+                (strokeWidth * density).roundToInt().coerceAtLeast(1),
+                stroke ?: lighting.defaultOutline,
+            )
+        }
+        return StateListDrawable().apply {
+            setEnterFadeDuration(0)
+            setExitFadeDuration(140)
+            addState(intArrayOf(android.R.attr.state_pressed), layer(true))
+            addState(intArrayOf(), layer(false))
+        }
+    }
+
+    /** Flat surface wrapped in a ripple, for tappable rows and cards. */
+    fun flatRipple(
+        density: Float,
+        fill: Int,
+        radius: Int,
+        rippleColor: Int,
+        stroke: Int? = null,
+    ): RippleDrawable {
+        val mask = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius * density
+            setColor(Color.WHITE)
+        }
+        // The ripple is always a DARK wash. Pale brand ripples flashed white
+        // over the fill on press and ate the label; a translucent black wash
+        // darkens the surface without ever touching the text's contrast.
+        return RippleDrawable(
+            ColorStateList.valueOf(withAlpha(Color.BLACK, 0.20f)),
+            flatBackground(density, fill, radius, stroke),
+            mask,
+        )
+    }
+
+    /**
+     * The page backdrop: the launcher mark's lighting rather than a flat fill.
+     *
+     * Two layers, exactly the way the mark itself sits on its field:
+     *   1. a base gradient running from a lifted forest at the top-start edge
+     *      down to the plain canvas,
+     *   2. a soft radial bloom of the brand mint near the top-centre, faded to
+     *      nothing by mid-screen.
+     *
+     * Pages used to paint a single flat `setBackgroundColor(CANVAS)`, which is
+     * why every screen read as a dead black slab — the palette had depth in its
+     * cards but nothing in the void between them. The backdrop gives the void
+     * the same two-step lighting the icon's field has, without touching layout.
+     */
+    fun pageBackdrop(canvas: Int, primary: Int): Drawable = ForestBackdrop(
+        top = lighten(canvas, 0.16f),
+        bottom = darken(canvas, 0.18f),
+        glow = primary,
+        glowAlpha = 0.11f,
+    )
+
+    /**
+     * The system-bar companion of [pageBackdrop]: the colour the top edge of
+     * the backdrop actually lands on, so status-bar, backdrop and content read
+     * as one continuous field instead of a bar welded to a page.
+     */
+    fun topCanvas(canvas: Int): Int = lighten(canvas, 0.16f)
 }
 
 /**
@@ -785,7 +870,6 @@ class OrbitFooterWave(
                 (sin(t * 6.2f + phase) * 0.7f + sin(t * 13f - phase * 1.6f) * 0.3f)
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
-        wave.strokeWidth = 1.5f * density
         wave.shader = LinearGradient(
             0f, 0f, width.toFloat(), 0f,
             intArrayOf(
@@ -796,6 +880,14 @@ class OrbitFooterWave(
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP,
         )
+        // A wide, faint pass under the hairline: the trace reads as light on a
+        // surface rather than a drawn line, and the glow only appears while the
+        // tunnel is actually carrying traffic.
+        wave.strokeWidth = 6f * density
+        wave.alpha = if (lit) 64 else 22
+        canvas.drawPath(path, wave)
+        wave.alpha = 255
+        wave.strokeWidth = 1.5f * density
         canvas.drawPath(path, wave)
         wave.shader = null
 
@@ -803,4 +895,57 @@ class OrbitFooterWave(
         text.color = Sculpt.withAlpha(palette.faint, if (lit) 0.95f else 0.7f)
         canvas.drawText(caption, width / 2f, height * 0.92f, text)
     }
+}
+
+/**
+ * The page backdrop drawable behind [Sculpt.pageBackdrop].
+ *
+ * Two passes, no bitmaps: a three-stop diagonal base gradient and a top-centre
+ * radial bloom of the accent. Both are painted with the same Paint, swapping
+ * shaders — the whole thing costs less per frame than one flat fill with
+ * hardware acceleration, and it never animates.
+ */
+class ForestBackdrop(
+    private val top: Int,
+    private val bottom: Int,
+    private val glow: Int,
+    private val glowAlpha: Float,
+) : Drawable() {
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        if (b.width() <= 0 || b.height() <= 0) return
+        // 1. base: lifted forest at the top-start, plain canvas by mid-screen,
+        //    a touch deeper at the very bottom so cards keep their separation.
+        paint.shader = LinearGradient(
+            0f, 0f, b.width() * 0.55f, b.height().toFloat(),
+            intArrayOf(top, Sculpt.blend(top, bottom, 0.45f), bottom),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawRect(b, paint)
+        // 2. the bloom: centred above the visible top edge so the brightest
+        //    point sits behind the header rather than in its middle, and large
+        //    enough that its feather never reaches mid-screen as a hard ring.
+        paint.shader = RadialGradient(
+            b.width() * 0.5f, -b.height() * 0.18f, b.height() * 0.85f,
+            intArrayOf(
+                Sculpt.withAlpha(glow, glowAlpha),
+                Sculpt.withAlpha(glow, 0f),
+            ),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawRect(b, paint)
+        paint.shader = null
+    }
+
+    override fun setAlpha(alpha: Int) = Unit
+
+    override fun setColorFilter(colorFilter: ColorFilter?) = Unit
+
+    @Deprecated("Deprecated in Java", ReplaceWith("PixelFormat.TRANSLUCENT"))
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }

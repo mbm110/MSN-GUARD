@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.Gravity
@@ -68,6 +69,13 @@ class MetricTile(
      * unchanged; the light palette passes a darkened value.
      */
     private val accentText: Int = accent,
+    /**
+     * Flat cells live INSIDE a stats tray (the double-bezel shell) and draw no
+     * surface of their own — the tray owns the fill, the hairline and the
+     * ripple; the tile contributes only its label, value and bars. Standalone
+     * tiles (any caller that does not pass flat) keep the old sculpted card.
+     */
+    flat: Boolean = false,
     onClick: () -> Unit,
 ) : LinearLayout(context) {
 
@@ -78,11 +86,16 @@ class MetricTile(
 
     init {
         orientation = VERTICAL
-        val fill = Sculpt.blend(palette.surface, palette.ink, 0.03f)
-        background = Sculpt.sculptedRipple(
-            resources.displayMetrics.density, fill, 20, accent,
-            accent = Sculpt.withAlpha(accent, 0.18f),
-        )
+        if (!flat) {
+            val fill = Sculpt.blend(palette.surface, palette.ink, 0.03f)
+            // The tile keeps its accent where it belongs — the caption and the
+            // bars — and loses it from the frame. Three cards with three coloured
+            // borders turned the data row into a candy shelf; a quiet hairline lets
+            // the numbers carry the colour instead.
+            background = Sculpt.flatRipple(
+                resources.displayMetrics.density, fill, 20, palette.primary,
+            )
+        }
         setPadding(context.px(13), context.px(11), context.px(13), 0)
         isClickable = true
         isFocusable = true
@@ -105,7 +118,7 @@ class MetricTile(
         row.addView(unitView, LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { leftMargin = context.px(3); bottomMargin = context.px(3) })
+        ).apply { marginStart = context.px(3); bottomMargin = context.px(3) })
         addView(row, LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -151,7 +164,7 @@ class MetricTile(
         row.post {
             val rowWidth = row.width
             if (rowWidth <= 0) return@post
-            val gap = (unitView.layoutParams as? LinearLayout.LayoutParams)?.leftMargin ?: 0
+            val gap = (unitView.layoutParams as? LinearLayout.LayoutParams)?.marginStart ?: 0
             val unitWidth = if (unitView.width > 0) unitView.width
                 else unitView.paint.measureText(unitView.text.toString()).toInt()
             val available = rowWidth - unitWidth - gap -
@@ -274,20 +287,19 @@ class TransportRail(
         // reads as a lozenge with dead corners. Kept at 999 when there is only one
         // row, so nothing about the single-row look changes.
         val radius = if (rowCount > 1) 24 else 999
-        // v2.0.0: the frame is a fixed neon-blue accent. It was painted from
-        // `palette.primary`/state before, which made the whole rail go flat the
-        // instant a session started. The accent is now unconditional — lit
-        // before, during and after connect.
+        // The rail's lit frame comes from the brand mint now. It was neon
+        // blue — a colour the woven-forest palette doesn't own — and it made
+        // the rail read as chrome borrowed from another app.
         background = Sculpt.recessedBackground(
             resources.displayMetrics.density, fill, radius,
-            accent = Sculpt.withAlpha(palette.neonBlue, 0.55f),
+            accent = Sculpt.withAlpha(palette.primary, 0.38f),
         )
         setPadding(context.px(5), context.px(5), context.px(5), context.px(5))
         // ViewGroups skip onDraw by default; the separators are drawn there.
         setWillNotDraw(false)
 
         thumb = View(context).apply {
-            background = Sculpt.sculptedBackground(
+            background = Sculpt.flatBackground(
                 resources.displayMetrics.density,
                 Sculpt.blend(palette.surface, palette.primary, 0.16f),
                 if (rowCount > 1) 20 else 999,
@@ -318,7 +330,7 @@ class TransportRail(
                     override fun setPressed(pressed: Boolean) {
                         super.setPressed(pressed)
                         background = if (pressed) {
-                            Sculpt.sculptedBackground(
+                            Sculpt.flatBackground(
                                 resources.displayMetrics.density,
                                 Sculpt.recess(palette.surface, 0.18f),
                                 if (rowCount > 1) 20 else 999,
@@ -339,9 +351,14 @@ class TransportRail(
                         setSingleLine(true)
                         ellipsize = TextUtils.TruncateAt.END
                     } else {
-                        setLineSpacing(0f, Typefaces.lineHeightMult())
-                        maxLines = 2
-                        ellipsize = null
+                        // One line in every language: a wrapped rail label
+                        // ("WireGuard" over two rows) wrecked the grid. Shrink
+                        // to fit instead of letting it wrap.
+                        setSingleLine(true)
+                        ellipsize = TextUtils.TruncateAt.END
+                        setAutoSizeTextTypeUniformWithConfiguration(
+                            9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP,
+                        )
                     }
                     isClickable = true
                     isFocusable = true
@@ -482,3 +499,158 @@ class TransportRail(
 
 /** Neon letter-spacing scatters Persian's joined letters — clamp for Persian. */
 private fun spacing(v: Float): Float = if (AppLanguage.current() != "en") 0f else v
+
+/**
+ * The woven M-shield drawn small and still — the launcher mark reduced to two
+ * strokes, for places where the full dial cannot sit (the header wordmark, a
+ * settings dashboard).
+ *
+ * Same two curves as [OrbitDialView]'s glyph: a shield shell whose top edge
+ * dips into the M's valley, and the mint ribbon M inside it. Drawn in code so
+ * the mark always matches the dial it stands beside, at any density.
+ */
+class BrandMarkView(
+    context: Context,
+    private var palette: AppAppearance.Palette,
+) : View(context) {
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    fun applyPalette(next: AppAppearance.Palette) {
+        palette = next
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val d = resources.displayMetrics.density
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        // Shell: rounded shoulders, top edge dipping into the valley, soft
+        // bottom point — the mark's outer contour in one closed path.
+        val shell = Path().apply {
+            val wl = 0f
+            val wr = w
+            val top = d
+            val bot = h - d
+            moveTo(w / 2f, bot - (bot - top) * 0.04f)
+            cubicTo(wl + w * 0.30f, bot - (bot - top) * 0.12f, wl, bot - (bot - top) * 0.34f, wl, bot - (bot - top) * 0.56f)
+            lineTo(wl, top + (bot - top) * 0.26f)
+            cubicTo(wl, top + (bot - top) * 0.10f, wl + w * 0.32f, top, wl + w * 0.16f, top)
+            quadTo(w / 2f - w * 0.02f, top + (bot - top) * 0.04f, w / 2f, top + (bot - top) * 0.14f)
+            quadTo(w / 2f + w * 0.02f, top + (bot - top) * 0.04f, wr - w * 0.16f, top)
+            cubicTo(wr - w * 0.32f, top, wr, top + (bot - top) * 0.10f, wr, top + (bot - top) * 0.26f)
+            lineTo(wr, bot - (bot - top) * 0.56f)
+            cubicTo(wr, bot - (bot - top) * 0.34f, wr - w * 0.30f, bot - (bot - top) * 0.12f, w / 2f, bot - (bot - top) * 0.04f)
+            close()
+        }
+        paint.strokeWidth = 1.7f * d
+        paint.color = Sculpt.withAlpha(palette.muted, 0.9f)
+        canvas.drawPath(shell, paint)
+
+        // The ribbon M: the one element that always wears the brand mint.
+        val legY0 = h - d - (h - 2 * d) * 0.30f
+        val legY1 = d + (h - 2 * d) * 0.34f
+        val valleyY = d + (h - 2 * d) * 0.60f
+        val ribbon = Path().apply {
+            moveTo(w * 0.26f, legY0)
+            lineTo(w * 0.26f, legY1)
+            lineTo(w / 2f, valleyY)
+            lineTo(w * 0.74f, legY1)
+            lineTo(w * 0.74f, legY0)
+        }
+        paint.strokeWidth = 2.3f * d
+        paint.color = palette.primary
+        canvas.drawPath(ribbon, paint)
+    }
+}
+
+/**
+ * The four dashboard category glyphs, drawn in the same 1.7dp hairline the
+ * rest of the app's code-drawn icons use: shield (Protection), a forking route
+ * (Tunnel & data), the dial (Transport), and stacked lines (App & data). Drawn
+ * in code so they re-tint with the palette like every other glyph here.
+ */
+class SettingsGlyphView(
+    context: Context,
+    private var palette: AppAppearance.Palette,
+    private val glyph: Glyph,
+) : View(context) {
+
+    enum class Glyph { SHIELD, ROUTE, DIAL, APP }
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    fun applyPalette(next: AppAppearance.Palette) {
+        palette = next
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val d = resources.displayMetrics.density
+        val w = width.toFloat()
+        val h = height.toFloat()
+        paint.strokeWidth = 1.7f * d
+        paint.color = Sculpt.withAlpha(palette.primary, 0.9f)
+        when (glyph) {
+            Glyph.SHIELD -> {
+                // Small shield outline, mirroring the dial's shell.
+                val path = Path().apply {
+                    val top = h * 0.08f
+                    val bot = h * 0.94f
+                    val wl = w * 0.08f
+                    val wr = w * 0.92f
+                    moveTo(w / 2f, bot - (bot - top) * 0.04f)
+                    cubicTo(w / 2f - w * 0.30f, bot - (bot - top) * 0.12f, wl, bot - (bot - top) * 0.34f, wl, bot - (bot - top) * 0.56f)
+                    lineTo(wl, top + (bot - top) * 0.26f)
+                    cubicTo(wl, top + (bot - top) * 0.10f, wl + w * 0.32f, top, wl + w * 0.16f, top)
+                    lineTo(wr - w * 0.16f, top)
+                    cubicTo(wr - w * 0.32f, top, wr, top + (bot - top) * 0.10f, wr, top + (bot - top) * 0.26f)
+                    lineTo(wr, bot - (bot - top) * 0.56f)
+                    cubicTo(wr, bot - (bot - top) * 0.34f, wr - w * 0.30f, bot - (bot - top) * 0.12f, w / 2f, bot - (bot - top) * 0.04f)
+                    close()
+                }
+                canvas.drawPath(path, paint)
+            }
+            Glyph.ROUTE -> {
+                // A trunk that forks: one stem, two branches.
+                canvas.drawLine(w * 0.5f, h * 0.90f, w * 0.5f, h * 0.55f, paint)
+                canvas.drawLine(w * 0.5f, h * 0.55f, w * 0.16f, h * 0.16f, paint)
+                canvas.drawLine(w * 0.5f, h * 0.55f, w * 0.84f, h * 0.16f, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(w * 0.16f, h * 0.16f, 1.9f * d, paint)
+                canvas.drawCircle(w * 0.84f, h * 0.16f, 1.9f * d, paint)
+                paint.style = Paint.Style.STROKE
+            }
+            Glyph.DIAL -> {
+                // The dial in miniature: outer ring, inner dot, one open arc.
+                canvas.drawCircle(w * 0.5f, h * 0.5f, h * 0.36f, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(w * 0.5f, h * 0.5f, 2.1f * d, paint)
+                paint.style = Paint.Style.STROKE
+                canvas.drawArc(
+                    w * 0.5f - h * 0.46f, h * 0.5f - h * 0.46f,
+                    w * 0.5f + h * 0.46f, h * 0.5f + h * 0.46f,
+                    -125f, 70f, false, paint,
+                )
+            }
+            Glyph.APP -> {
+                // Stacked lines, the last one short: a list of settings.
+                canvas.drawLine(w * 0.14f, h * 0.24f, w * 0.86f, h * 0.24f, paint)
+                canvas.drawLine(w * 0.14f, h * 0.52f, w * 0.86f, h * 0.52f, paint)
+                canvas.drawLine(w * 0.14f, h * 0.80f, w * 0.58f, h * 0.80f, paint)
+            }
+        }
+    }
+}
