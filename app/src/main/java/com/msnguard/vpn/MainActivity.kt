@@ -77,6 +77,7 @@ import com.msnguard.vpn.shard.ShardType
 import com.msnguard.vpn.foxy.RELAYER_AUTOMATIC
 import com.msnguard.vpn.foxy.RELAYER_CUSTOM
 import com.msnguard.vpn.foxy.RELAYER_DIRECT
+import com.msnguard.vpn.proton.ChainDevice
 import com.msnguard.vpn.proton.ChainLimits
 import com.msnguard.vpn.IdentityProvisioner
 import com.msnguard.vpn.IdentityRelayClient
@@ -90,6 +91,7 @@ import com.msnguard.vpn.proton.ProtonCarrierSocks
 import com.msnguard.vpn.proton.ProtonClock
 import com.msnguard.vpn.proton.ProtonConnect
 import com.msnguard.vpn.proton.ProtonDataPath
+import com.msnguard.vpn.proton.ProtonDeviceTunnel
 import com.msnguard.vpn.proton.ProtonEngine
 import com.msnguard.vpn.proton.ProtonFailure
 import com.msnguard.vpn.proton.ProtonInteraction

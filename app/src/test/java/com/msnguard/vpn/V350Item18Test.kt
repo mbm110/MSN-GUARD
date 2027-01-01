@@ -41,7 +41,9 @@ class V350Item18Test {
         val src = mainSource()
         val at = src.indexOf("requestCode == VPN_REQUEST")
         assertTrue("the VPN_REQUEST branch must exist", at >= 0)
-        val slice = src.substring(at, minOf(src.length, at + 700))
+        val end = src.indexOf("pendingConfig = null", at)
+        assertTrue("the VPN_REQUEST branch must end with pendingConfig = null", end > at)
+        val slice = src.substring(at, end)
         assertTrue("a refused VPN permission must clear pendingV2Session", slice.contains("pendingV2Session = null"))
         assertTrue("a refused VPN permission must clear pendingSettingsSession too",
             slice.contains("pendingSettingsSession = null"))
