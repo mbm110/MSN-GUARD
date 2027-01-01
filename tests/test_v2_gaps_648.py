@@ -29,8 +29,8 @@ JVM = read("app", "src", "test", "java", "com", "msnguard", "vpn", "V2RoundTripT
 
 class Version(unittest.TestCase):
     def test_version_is_648_and_3_5_46(self):
-        self.assertIn("versionCode = 666", GRADLE)
-        self.assertIn('versionName = "3.5.64"', GRADLE)
+        self.assertIn("versionCode = 667", GRADLE)
+        self.assertIn('versionName = "3.5.65"', GRADLE)
 
 
 class HelperIsCheckedByTheCore(unittest.TestCase):

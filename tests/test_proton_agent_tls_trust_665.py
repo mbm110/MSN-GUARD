@@ -1,4 +1,4 @@
-"""Pins for Proton agent server trust and the API send retry (3.5.64 / 666).
+"""Pins for Proton agent server trust and the API send retry (3.5.65 / 667).
 
 The certificate returned by the account certificate endpoint is only the mTLS
 client identity. The local agent's server certificate is issued under the
@@ -116,8 +116,8 @@ class ProtonApiSendRetryContract(unittest.TestCase):
 
     def test_no_version_regression(self):
         build = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-        self.assertRegex(build, r"versionCode\s*=\s*666\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.64"')
+        self.assertRegex(build, r"versionCode\s*=\s*667\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.65"')
 
 
 if __name__ == "__main__":

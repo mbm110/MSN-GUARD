@@ -59,21 +59,49 @@ class ProtonAgentSessionTest {
         certificate: () -> Boolean = { true },
         tls: (Socket) -> Socket = { it },
         expires: () -> Long = { 1000L },
-    ) = ProtonAgentSession(label, agent::dial, tls, certificate, expires)
+        deadlineMillis: Long = 5_000L,
+        clock: () -> Long = { System.nanoTime() / 1_000_000L },
+        log: (String) -> Unit = {},
+    ) = ProtonAgentSession(
+        label,
+        agent::dial,
+        tls,
+        certificate,
+        expires,
+        log = log,
+        authorizationDeadlineMillis = deadlineMillis,
+        clock = clock,
+    )
 
     private fun onlyStatusReplies(status: String): (String) -> String? =
         { text -> if (text.contains("features-set")) null else status }
 
+    /** First status is jailed; connected only after the client has sent features-set. */
+    private fun connectedAfterFeatures(): (String) -> String? {
+        var featuresSeen = false
+        return { text ->
+            when {
+                text.contains("features-set") -> {
+                    featuresSeen = true
+                    null
+                }
+                featuresSeen -> connected
+                else -> """{"status":{"state":"jailed"}}"""
+            }
+        }
+    }
+
     @Test
     fun a_connected_agent_with_the_matching_label_authorizes() {
-        Agent(onlyStatusReplies(connected)).use { agent ->
+        Agent(connectedAfterFeatures()).use { agent ->
             val s = session(agent)
             val result = s.authorize()
             assertTrue(result.authorized)
             assertNull(result.code)
-            assertTrue(agent.seen[0].contains("\"features-set\""))
-            assertTrue(agent.seen[0].contains("\"bouncing\":\"L1\""))
-            assertTrue(agent.seen[1].contains("status-get"))
+            assertTrue(agent.seen[0].contains("\"status-get\""))
+            assertTrue(agent.seen[1].contains("\"features-set\""))
+            assertTrue(agent.seen[1].contains("\"bouncing\":\"L1\""))
+            assertTrue(agent.seen[2].contains("\"status-get\""))
             s.close()
         }
     }
@@ -82,7 +110,7 @@ class ProtonAgentSessionTest {
     fun a_jailed_agent_does_not_authorize_and_reports_no_error() {
         val jailed = """{"status":{"state":"jailed"}}"""
         Agent(onlyStatusReplies(jailed)).use { agent ->
-            val s = session(agent)
+            val s = session(agent, deadlineMillis = 100L)
             val result = s.authorize()
             assertFalse(result.authorized)
             assertNull(result.code)
@@ -178,7 +206,7 @@ class ProtonAgentSessionTest {
             val s = session(agent)
             assertTrue(s.authorize().authorized)
             assertTrue(s.pollStatus().authorized)
-            assertEquals(2, agent.seen.count { it.contains("status-get") })
+            assertEquals(3, agent.seen.count { it.contains("status-get") })
             assertTrue(s.isAuthorized(999L))
             s.close()
             assertFalse(s.isAuthorized(999L))
@@ -205,4 +233,78 @@ class ProtonAgentSessionTest {
             s.close()
         }
     }
+    @Test
+    fun authorizationStartsWithStatusGetThenFeaturesSetThenStatusGet() {
+        Agent(connectedAfterFeatures()).use { agent ->
+            val s = session(agent)
+            assertTrue(s.authorize().authorized)
+            assertEquals(3, agent.seen.size)
+            assertTrue(agent.seen[0].contains("\"status-get\""))
+            assertTrue(agent.seen[1].contains("\"features-set\""))
+            assertTrue(agent.seen[2].contains("\"status-get\""))
+            s.close()
+        }
+    }
+
+    @Test
+    fun authorizationWaitsThroughJailedThenAuthorizesAfterFeaturesSet() {
+        var statusGets = 0
+        Agent { text ->
+            when {
+                text.contains("features-set") -> null
+                text.contains("status-get") -> {
+                    statusGets++
+                    if (statusGets == 1) """{"status":{"state":"jailed"}}""" else connected
+                }
+                else -> null
+            }
+        }.use { agent ->
+            val s = session(agent)
+            val result = s.authorize()
+            assertTrue(result.authorized)
+            assertTrue(agent.seen[0].contains("status-get"))
+            assertTrue(agent.seen[1].contains("features-set"))
+            assertTrue(agent.seen[2].contains("status-get"))
+            s.close()
+        }
+    }
+
+    @Test
+    fun authorizationKeepsWaitingThroughRestrictedStatusUntilMatchingLabel() {
+        var statusGets = 0
+        Agent { text ->
+            when {
+                text.contains("features-set") -> null
+                text.contains("status-get") -> {
+                    statusGets++
+                    if (statusGets == 1) {
+                        """{"status":{"state":"hard-jailed","reason":{"code":86104,"final":false}}}"""
+                    } else {
+                        connected
+                    }
+                }
+                else -> null
+            }
+        }.use { agent ->
+            val s = session(agent)
+            assertTrue(s.authorize().authorized)
+            s.close()
+        }
+    }
+
+    @Test
+    fun protocolSubstepsAreLoggedWithoutMessageBodies() {
+        val logs = CopyOnWriteArrayList<String>()
+        Agent(onlyStatusReplies(connected)).use { agent ->
+            val s = session(agent, log = { logs.add(it) })
+            assertTrue(s.authorize().authorized)
+            s.close()
+        }
+        assertTrue(logs.any { it.contains("status-get") })
+        assertTrue(logs.any { it.contains("features-set") })
+        assertTrue(logs.any { it.contains("status") })
+        assertTrue(logs.none { it.contains("netshield-level") })
+        assertTrue(logs.none { it.contains("bouncing") })
+    }
+
 }

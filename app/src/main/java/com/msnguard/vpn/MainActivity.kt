@@ -18652,6 +18652,7 @@ class MainActivity : Activity() {
                                 updated.certificateChain.isNotEmpty()
                             },
                             expiresAt = { currentRecord.expiresAt },
+                            log = { line -> ConnectionLog.record(line) },
                         )
                     },
                     clock = { System.currentTimeMillis() / 1000L },
