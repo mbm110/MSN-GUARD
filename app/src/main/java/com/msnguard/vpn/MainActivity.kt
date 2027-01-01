@@ -18636,7 +18636,9 @@ class MainActivity : Activity() {
                             },
                             tls = { raw ->
                                 try {
-                                    val secured = ProtonTls.wrap(raw, currentRecord, endpoint.tlsName)
+                                    val secured = ProtonTls.wrap(raw, currentRecord, endpoint.tlsName) { line ->
+                                        ConnectionLog.record(line)
+                                    }
                                     ConnectionLog.record("Proton: agent tls ok")
                                     secured
                                 } catch (e: Exception) {

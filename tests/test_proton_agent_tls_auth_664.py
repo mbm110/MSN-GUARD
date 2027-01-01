@@ -1,4 +1,4 @@
-"""Pins for the Proton local-agent TLS client key (3.5.65 / 667).
+"""Pins for the Proton local-agent TLS client key (3.5.66 / 668).
 
 The agent mTLS client key is the account Ed25519 seed wrapped once as RFC 8410
 PKCS#8. The dial and TLS stage logs stay secret-free, and the session keeps
@@ -18,7 +18,7 @@ JVM = ROOT / "app/src/test/java/com/msnguard/vpn/proton/ProtonTlsTest.kt"
 class ProtonAgentTlsAuthContract(unittest.TestCase):
     def test_ed25519_key_is_wrapped_once(self):
         text = TLS.read_text(encoding="utf-8")
-        self.assertIn("privateKey(seed)", text)
+        self.assertIn("internal fun privateKey(seed: ByteArray)", text)
         self.assertIn("DEROctetString(seed)", text)
         self.assertNotIn("inner.encoded", text)
         self.assertNotIn("DEROctetString(inner", text)
@@ -57,8 +57,8 @@ class ProtonAgentTlsAuthContract(unittest.TestCase):
 
     def test_no_version_regression(self):
         build = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-        self.assertRegex(build, r"versionCode\s*=\s*667\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.65"')
+        self.assertRegex(build, r"versionCode\s*=\s*668\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.66"')
 
     def test_no_reference_project_names(self):
         forbidden = ("us" + "que", "George" + "Xie")

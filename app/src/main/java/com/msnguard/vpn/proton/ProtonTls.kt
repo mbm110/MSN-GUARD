@@ -5,15 +5,10 @@ import java.net.Socket
 import java.security.KeyFactory
 import java.security.NoSuchAlgorithmException
 import java.security.PrivateKey
-import java.security.KeyStore
-import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
-import javax.net.ssl.KeyManagerFactory
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.TrustManagerFactory
 import org.bouncycastle.asn1.DEROctetString
 import org.bouncycastle.asn1.edec.EdECObjectIdentifiers
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
@@ -34,31 +29,30 @@ import org.bouncycastle.jce.provider.BouncyCastleProvider
  */
 object ProtonTls {
     fun wrap(raw: Socket, record: ProtonRecord, tlsName: String): Socket =
-        wrap(raw, record, tlsName, ProtonAgentRoots.PEM)
+        wrap(raw, record, tlsName, ProtonAgentRoots.PEM, {})
 
-    internal fun wrap(raw: Socket, record: ProtonRecord, tlsName: String, anchorPem: String): Socket {
-        val certificates = parseChain(record.certificateChain)
+    fun wrap(raw: Socket, record: ProtonRecord, tlsName: String, log: (String) -> Unit): Socket =
+        wrap(raw, record, tlsName, ProtonAgentRoots.PEM, log)
+
+    internal fun wrap(raw: Socket, record: ProtonRecord, tlsName: String, anchorPem: String): Socket =
+        wrap(raw, record, tlsName, anchorPem, {})
+
+    internal fun wrap(
+        raw: Socket,
+        record: ProtonRecord,
+        tlsName: String,
+        anchorPem: String,
+        log: (String) -> Unit,
+    ): Socket {
+        val certificates = parseChain(record.certificateChain).toList()
         val seed = try {
             Base64.getDecoder().decode(record.ed25519Seed)
         } catch (_: IllegalArgumentException) {
             throw ProtonFailure("invalid_saved_key")
         }
         if (seed.size != 32) throw ProtonFailure("invalid_saved_key")
-        val privateKey = privateKey(seed)
-        val keyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null) }
-        keyStore.setKeyEntry("proton-agent", privateKey, CharArray(0), certificates)
-        val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-            .apply { init(keyStore, CharArray(0)) }
-        val trustManagers = trustManagers(anchorPem)
-        val context = SSLContext.getInstance("TLS").apply {
-            init(managers.keyManagers, trustManagers, null)
-        }
-        val socket = context.socketFactory.createSocket(raw, tlsName, raw.port, true) as SSLSocket
-        val parameters = socket.sslParameters
-        parameters.endpointIdentificationAlgorithm = "HTTPS"
-        socket.sslParameters = parameters
-        socket.startHandshake()
-        return socket
+        val anchors = trustAnchors(anchorPem)
+        return ProtonTls13.connect(raw, certificates, seed, tlsName, anchors, log)
     }
 
     /** PKCS#8 for the Ed25519 seed: RFC 8410 wraps the 32-byte seed in one OCTET STRING. */
@@ -77,22 +71,11 @@ object ProtonTls {
     }
 
     /** Trust anchors for the server path: only the certificates in [anchorPem]. */
-    internal fun trustManagers(anchorPem: String): Array<javax.net.ssl.TrustManager> {
-        val anchors = parseChain(anchorPem)
-        val trustStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-            load(null)
-            anchors.forEachIndexed { index, certificate ->
-                setCertificateEntry("proton-agent-root-$index", certificate)
-            }
-        }
-        return TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-            .apply { init(trustStore) }
-            .trustManagers
-    }
+    internal fun trustAnchors(anchorPem: String): List<X509Certificate> = parseChain(anchorPem).toList()
 
-    private fun parseChain(chain: String): Array<Certificate> {
+    private fun parseChain(chain: String): Array<X509Certificate> {
         val factory = CertificateFactory.getInstance("X.509")
-        val out = ArrayList<Certificate>()
+        val out = ArrayList<X509Certificate>()
         val begin = "-----BEGIN CERTIFICATE-----"
         val end = "-----END CERTIFICATE-----"
         var at = chain.indexOf(begin)
@@ -105,7 +88,7 @@ object ProtonTls {
             } catch (_: IllegalArgumentException) {
                 throw ProtonFailure("invalid_certificate")
             }
-            out.add(factory.generateCertificate(ByteArrayInputStream(der)))
+            out.add(factory.generateCertificate(ByteArrayInputStream(der)) as X509Certificate)
             at = chain.indexOf(begin, stop + end.length)
         }
         if (out.isEmpty()) throw ProtonFailure("invalid_certificate")

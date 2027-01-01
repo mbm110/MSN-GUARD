@@ -42,7 +42,6 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
-import javax.net.ssl.X509TrustManager
 
 class ProtonTlsTest {
 
@@ -96,10 +95,8 @@ class ProtonTlsTest {
             it.subjectX500Principal.name.contains("CN=ProtonVPN Intermediate CA 1")
         }
         assertEquals(root.subjectX500Principal, intermediate.issuerX500Principal)
-        val manager = ProtonTls.trustManagers(ProtonAgentRoots.PEM)
-            .filterIsInstance<X509TrustManager>()
-            .single()
-        assertEquals(2, manager.acceptedIssuers.size)
+        val anchors = ProtonTls.trustAnchors(ProtonAgentRoots.PEM)
+        assertEquals(2, anchors.size)
     }
 
     @Test
@@ -210,6 +207,28 @@ class ProtonTlsTest {
         )
     }
 
+    @Test
+    fun negotiatesTls13WithEd25519ClientCertificate() {
+        val authority = authority("Agent")
+        val case = case(authority = authority, savedWithClientCa = false, serverWithIntermediate = true)
+        val result = handshake(case, "agent.proton.test")
+        assertEquals(null, result.clientError?.toString())
+        assertEquals("TLSv1.3", result.protocol)
+        assertEquals(42, result.read)
+        assertNotNull(result.peerCertificates)
+    }
+
+    @Test
+    fun tls12OnlyServerIsRejected() {
+        val authority = authority("Agent")
+        val case = case(authority = authority, savedWithClientCa = false, serverWithIntermediate = true)
+        val result = handshake(case, "agent.proton.test") { server ->
+            server.enabledProtocols = arrayOf("TLSv1.2")
+        }
+        assertNotNull("TLS 1.2 must not be negotiated", result.clientError)
+        assertEquals(-1, result.read)
+    }
+
     private class Authority(
         val intermediateKey: PrivateKey,
         val intermediate: X509Certificate,
@@ -230,6 +249,7 @@ class ProtonTlsTest {
         val clientError: Throwable?,
         val read: Int,
         val peerCertificates: Array<Certificate>?,
+        val protocol: String? = null,
     )
 
     private fun authority(prefix: String): Authority {
@@ -389,7 +409,11 @@ class ProtonTlsTest {
         )
     }
 
-    private fun handshake(case: TlsCase, tlsName: String): HandshakeResult {
+    private fun handshake(
+        case: TlsCase,
+        tlsName: String,
+        configureServer: (SSLServerSocket) -> Unit = {},
+    ): HandshakeResult {
         val serverStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
             load(null)
             setKeyEntry("server", case.serverKey, CharArray(0), case.serverChain)
@@ -410,14 +434,17 @@ class ProtonTlsTest {
             .createServerSocket(0, 1, InetAddress.getLoopbackAddress()) as SSLServerSocket
         server.useClientMode = false
         server.needClientAuth = true
+        configureServer(server)
         val peer = AtomicReference<Array<Certificate>?>(null)
         val serverError = AtomicReference<Throwable?>(null)
+        val protocol = AtomicReference<String?>(null)
         val thread = Thread {
             try {
                 server.accept().use { socket ->
                     val ssl = socket as SSLSocket
                     ssl.startHandshake()
                     peer.set(ssl.session.peerCertificates)
+                    protocol.set(ssl.session.protocol)
                     ssl.outputStream.write(42)
                     ssl.outputStream.flush()
                 }
@@ -448,7 +475,7 @@ class ProtonTlsTest {
             runCatching { server.close() }
         }
         thread.join(5000)
-        return HandshakeResult(clientError, read, peer.get())
+        return HandshakeResult(clientError, read, peer.get(), protocol.get())
     }
 
     private fun parsePem(pem: String): List<X509Certificate> {

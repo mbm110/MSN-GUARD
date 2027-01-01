@@ -24,6 +24,7 @@ APP  = ROOT / "app/src/main/java/com/msnguard/vpn"
 PROTON_ANDROID   = APP / "proton/ProtonAndroid.kt"
 PROTON_CERT      = APP / "proton/ProtonCertificate.kt"
 PROTON_TLS       = APP / "proton/ProtonTls.kt"
+PROTON_TLS13     = APP / "proton/ProtonTls13.kt"
 PROTON_API       = APP / "proton/ProtonApi.kt"
 VPN_SERVICE      = APP / "MsnGuardVpnService.kt"
 
@@ -49,13 +50,17 @@ class P1_IssuerChainTrustIsFalsePositive(unittest.TestCase):
 
     def test_outbound_tls_trusts_the_fixed_proton_ca_roots(self):
         tls = src(PROTON_TLS)
+        tls13 = src(PROTON_TLS13)
         # The saved certificate is the client identity only; the agent server
         # chains to the fixed ProtonVPN Root CA and Intermediate CA 1.
         self.assertIn("verified against the fixed ProtonVPN CA roots", tls)
         self.assertIn("ProtonAgentRoots.PEM", tls)
-        self.assertIn("TrustManagerFactory", tls)
-        self.assertIn('endpointIdentificationAlgorithm = "HTTPS"', tls)
+        self.assertIn("trustAnchors(anchorPem)", tls)
+        self.assertIn("ProtonTls13.connect(raw, certificates, seed, tlsName, anchors, log)", tls)
+        self.assertIn("verifyServerChain(chain)", tls13)
+        self.assertIn("verifyHostname(leaf, tlsName)", tls13)
         self.assertNotIn("checkServerTrusted(", tls)
+        self.assertNotIn("checkServerTrusted(", tls13)
 
 
 class P2_KeystoreKeyRequiresUserAuthFalse(unittest.TestCase):
