@@ -1,4 +1,4 @@
-"""Pins for the Proton whole-phone stage after gate open (3.5.67 / 669).
+"""Pins for the Proton whole-phone stage after gate open (3.5.68 / 670).
 
 Reference order: carrier first, certificate through carrier, inner connect,
 agent gate open, then the Android device TUN. The stage lives in the chain
@@ -21,10 +21,10 @@ FORBIDDEN = ("us" + "que", "clu" + "vex", "George" + "Xie")
 
 
 class ProtonWholePhoneTunnel(unittest.TestCase):
-    def test_version_is_3_5_67_code_669(self):
+    def test_version_is_3_5_68_code_670(self):
         build = BUILD.read_text(encoding="utf-8")
-        self.assertIn('versionName = "3.5.67"', build)
-        self.assertIn("versionCode = 669", build)
+        self.assertIn('versionName = "3.5.68"', build)
+        self.assertIn("versionCode = 670", build)
 
     def test_whole_phone_step_follows_gate_open(self):
         text = SEQ.read_text(encoding="utf-8")

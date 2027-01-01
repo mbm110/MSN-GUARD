@@ -1,8 +1,17 @@
 package com.msnguard.vpn.proton
 
+import org.bouncycastle.asn1.ASN1Integer
+import org.bouncycastle.asn1.ASN1Primitive
+import org.bouncycastle.asn1.ASN1Sequence
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers
+import org.bouncycastle.asn1.pkcs.RSASSAPSSparams
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
 import org.bouncycastle.crypto.Digest
 import org.bouncycastle.crypto.agreement.X25519Agreement
+import org.bouncycastle.crypto.digests.SHA1Digest
+import org.bouncycastle.crypto.digests.SHA224Digest
 import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.digests.SHA384Digest
 import org.bouncycastle.crypto.digests.SHA512Digest
@@ -10,14 +19,18 @@ import org.bouncycastle.crypto.engines.AESEngine
 import org.bouncycastle.crypto.engines.RSABlindedEngine
 import org.bouncycastle.crypto.modes.GCMBlockCipher
 import org.bouncycastle.crypto.params.AEADParameters
+import org.bouncycastle.crypto.params.AsymmetricKeyParameter
+import org.bouncycastle.crypto.params.ECPublicKeyParameters
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.params.KeyParameter
 import org.bouncycastle.crypto.params.RSAKeyParameters
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.X25519PublicKeyParameters
+import org.bouncycastle.crypto.signers.ECDSASigner
 import org.bouncycastle.crypto.signers.Ed25519Signer
 import org.bouncycastle.crypto.signers.PSSSigner
+import org.bouncycastle.crypto.signers.RSADigestSigner
 import org.bouncycastle.crypto.util.PublicKeyFactory
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -34,6 +47,7 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import javax.security.auth.x500.X500Principal
 
 /**
  * Minimal TLS 1.3 client for the local agent.
@@ -503,41 +517,196 @@ internal object ProtonTls13 {
             checkValid(leaf, now)
             if (leaf.basicConstraints != -1) throw IOException("tls server certificate is a CA")
             val usage = leaf.keyUsage
-            if (usage != null && !usage[0]) throw IOException("tls server certificate key usage invalid")
+            if (usage != null && (usage.isEmpty() || !usage[0])) {
+                throw IOException("tls server certificate key usage invalid")
+            }
             val eku = try { leaf.extendedKeyUsage } catch (_: Exception) { null }
             if (eku != null && "1.3.6.1.5.5.7.3.1" !in eku) {
                 throw IOException("tls server certificate extended key usage invalid")
             }
-            val intermediates = chain.drop(1)
-            var current = leaf
-            var trusted = anchors.any { it.encoded.contentEquals(current.encoded) }
-            var depth = 0
-            while (!trusted) {
-                if (depth++ >= 10) throw IOException("tls server chain too long")
-                val issuer = (intermediates + anchors).firstOrNull { candidate ->
-                    candidate.subjectX500Principal == current.issuerX500Principal &&
-                        try {
-                            current.verify(candidate.publicKey)
-                            true
-                        } catch (_: Exception) {
-                            false
-                        }
-                } ?: throw IOException("tls server chain not anchored")
-                checkValid(issuer, now)
-                val anchor = anchors.firstOrNull { it.encoded.contentEquals(issuer.encoded) }
-                if (anchor != null) {
-                    trusted = true
-                } else {
-                    if (issuer.basicConstraints < 0) {
-                        throw IOException("tls server intermediate is not a CA")
-                    }
-                    val caUsage = issuer.keyUsage
-                    if (caUsage != null && !caUsage[5]) {
-                        throw IOException("tls server intermediate key usage invalid")
-                    }
-                    current = issuer
-                }
+            val presented = chain.drop(1)
+            log("Proton: agent tls server chain presented=${chain.size} anchors=${anchors.size}")
+            val result = buildPath(leaf, presented, now, 0, emptyList())
+            if (!result.anchored) {
+                log("Proton: agent tls server chain failed - ${result.reason}")
+                throw IOException("tls server chain not anchored: ${result.reason}")
             }
+        }
+
+        private class PathResult(val anchored: Boolean, val reason: String = "")
+
+        /**
+         * Builds every path from [current] through the presented intermediates and
+         * the bundled anchors, like the reference verifier. A candidate must carry
+         * the issuer name (canonical DN comparison) and verify the current
+         * certificate's signature; the path is anchored only at a bundled anchor.
+         * All candidates are tried so a cross-signed or reordered chain still finds
+         * its anchor.
+         */
+        private fun buildPath(
+            current: X509Certificate,
+            presented: List<X509Certificate>,
+            now: Long,
+            depth: Int,
+            path: List<X509Certificate>,
+        ): PathResult {
+            if (depth >= 10) return PathResult(false, "chain too long")
+            var nameMatch = false
+            var signatureFailure = false
+            var invalidReason = ""
+            for (candidate in presented + anchors) {
+                if (candidate.encoded.contentEquals(current.encoded)) continue
+                if (path.any { it.encoded.contentEquals(candidate.encoded) }) continue
+                if (!sameName(current.issuerX500Principal, candidate.subjectX500Principal)) continue
+                nameMatch = true
+                if (!verifyCertificateSignature(current, candidate.publicKey)) {
+                    signatureFailure = true
+                    continue
+                }
+                if (!isValidAt(candidate, now)) {
+                    invalidReason = "issuer certificate expired"
+                    continue
+                }
+                if (anchors.any { it.encoded.contentEquals(candidate.encoded) }) {
+                    return PathResult(true)
+                }
+                if (candidate.basicConstraints < 0) {
+                    invalidReason = "issuer is not a CA"
+                    continue
+                }
+                val caUsage = candidate.keyUsage
+                if (caUsage != null && (caUsage.size <= 5 || !caUsage[5])) {
+                    invalidReason = "issuer key usage invalid"
+                    continue
+                }
+                val next = buildPath(candidate, presented, now, depth + 1, path + candidate)
+                if (next.anchored) return next
+                if (next.reason.isNotEmpty()) invalidReason = next.reason
+            }
+            val reason = when {
+                !nameMatch -> "no issuer name match"
+                invalidReason.isNotEmpty() -> invalidReason
+                signatureFailure -> "issuer signature invalid"
+                else -> "no issuer"
+            }
+            return PathResult(false, reason)
+        }
+
+        private fun sameName(a: X500Principal, b: X500Principal): Boolean =
+            try {
+                X500Name.getInstance(a.encoded) == X500Name.getInstance(b.encoded)
+            } catch (_: Exception) {
+                a == b
+            }
+
+        /**
+         * Verifies a certificate signature with the BouncyCastle lightweight API
+         * instead of the platform X509Certificate.verify, which on Android goes
+         * through native X509_verify and rejects some valid issuer algorithms
+         * (notably RSASSA-PSS). Supports the RSA, RSA-PSS, ECDSA and Ed25519
+         * certificate signature algorithms.
+         */
+        private fun verifyCertificateSignature(
+            cert: X509Certificate,
+            issuerKey: java.security.PublicKey,
+        ): Boolean {
+            return try {
+                val key = PublicKeyFactory.createKey(issuerKey.encoded)
+                val tbs = cert.tbsCertificate
+                val signature = cert.signature
+                when (val oid = cert.sigAlgOID) {
+                    "1.2.840.113549.1.1.5" -> verifyRsa(key, SHA1Digest(), tbs, signature)
+                    "1.2.840.113549.1.1.14" -> verifyRsa(key, SHA224Digest(), tbs, signature)
+                    "1.2.840.113549.1.1.11" -> verifyRsa(key, SHA256Digest(), tbs, signature)
+                    "1.2.840.113549.1.1.12" -> verifyRsa(key, SHA384Digest(), tbs, signature)
+                    "1.2.840.113549.1.1.13" -> verifyRsa(key, SHA512Digest(), tbs, signature)
+                    "1.2.840.113549.1.1.10" -> verifyRsaPss(key, cert.sigAlgParams, tbs, signature)
+                    "1.2.840.10045.4.1" -> verifyEcdsa(key, SHA1Digest(), tbs, signature)
+                    "1.2.840.10045.4.3.1" -> verifyEcdsa(key, SHA224Digest(), tbs, signature)
+                    "1.2.840.10045.4.3.2" -> verifyEcdsa(key, SHA256Digest(), tbs, signature)
+                    "1.2.840.10045.4.3.3" -> verifyEcdsa(key, SHA384Digest(), tbs, signature)
+                    "1.2.840.10045.4.3.4" -> verifyEcdsa(key, SHA512Digest(), tbs, signature)
+                    "1.3.101.112" -> {
+                        val ed = key as? Ed25519PublicKeyParameters ?: return false
+                        Ed25519Signer().run {
+                            init(false, ed)
+                            update(tbs, 0, tbs.size)
+                            verifySignature(signature)
+                        }
+                    }
+                    else -> {
+                        log("Proton: agent tls server chain signature algorithm unsupported $oid")
+                        false
+                    }
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun verifyRsa(
+            key: AsymmetricKeyParameter,
+            digest: Digest,
+            tbs: ByteArray,
+            signature: ByteArray,
+        ): Boolean {
+            val rsa = key as? RSAKeyParameters ?: return false
+            val signer = RSADigestSigner(digest)
+            signer.init(false, rsa)
+            signer.update(tbs, 0, tbs.size)
+            return signer.verifySignature(signature)
+        }
+
+        private fun verifyRsaPss(
+            key: AsymmetricKeyParameter,
+            params: ByteArray?,
+            tbs: ByteArray,
+            signature: ByteArray,
+        ): Boolean {
+            val rsa = key as? RSAKeyParameters ?: return false
+            val pss = if (params == null) RSASSAPSSparams() else RSASSAPSSparams.getInstance(params)
+            val hashDigest = digestForOid(pss.hashAlgorithm.algorithm.id) ?: return false
+            val maskGen = pss.maskGenAlgorithm
+            if (maskGen.algorithm != PKCSObjectIdentifiers.id_mgf1) return false
+            val maskParams = AlgorithmIdentifier.getInstance(maskGen.parameters)
+            val mgfDigest = digestForOid(maskParams.algorithm.id) ?: return false
+            val signer = PSSSigner(
+                RSABlindedEngine(),
+                hashDigest,
+                mgfDigest,
+                pss.saltLength.toInt(),
+            )
+            signer.init(false, rsa)
+            signer.update(tbs, 0, tbs.size)
+            return signer.verifySignature(signature)
+        }
+
+        private fun verifyEcdsa(
+            key: AsymmetricKeyParameter,
+            digest: Digest,
+            tbs: ByteArray,
+            signature: ByteArray,
+        ): Boolean {
+            val ec = key as? ECPublicKeyParameters ?: return false
+            val seq = ASN1Sequence.getInstance(ASN1Primitive.fromByteArray(signature))
+            if (seq.size() != 2) return false
+            val r = ASN1Integer.getInstance(seq.getObjectAt(0)).value
+            val s = ASN1Integer.getInstance(seq.getObjectAt(1)).value
+            val hash = ByteArray(digest.digestSize)
+            digest.update(tbs, 0, tbs.size)
+            digest.doFinal(hash, 0)
+            val signer = ECDSASigner()
+            signer.init(false, ec)
+            return signer.verifySignature(hash, r, s)
+        }
+
+        private fun digestForOid(oid: String): Digest? = when (oid) {
+            "1.3.14.3.2.26" -> SHA1Digest()
+            "2.16.840.1.101.3.4.2.4" -> SHA224Digest()
+            "2.16.840.1.101.3.4.2.1" -> SHA256Digest()
+            "2.16.840.1.101.3.4.2.2" -> SHA384Digest()
+            "2.16.840.1.101.3.4.2.3" -> SHA512Digest()
+            else -> null
         }
 
         private fun checkValid(cert: X509Certificate, now: Long) {
@@ -547,6 +716,14 @@ internal object ProtonTls13 {
                 throw IOException("tls certificate expired")
             }
         }
+
+        private fun isValidAt(cert: X509Certificate, now: Long): Boolean =
+            try {
+                cert.checkValidity(java.util.Date(now))
+                true
+            } catch (_: Exception) {
+                false
+            }
 
         private fun verifyHostname(leaf: X509Certificate, host: String) {
             val target = host.trim().trimEnd('.')
@@ -565,12 +742,11 @@ internal object ProtonTls13 {
             } catch (_: Exception) {
                 emptyList()
             }
-            if (dnsNames.isNotEmpty()) {
-                if (dnsNames.none { dnsMatches(it, target) }) throw IOException("tls hostname mismatch")
-                return
+            // The reference verifier matches DNS names only against the SAN
+            // extension and never falls back to the subject common name.
+            if (dnsNames.none { dnsMatches(it, target) }) {
+                throw IOException("tls hostname mismatch")
             }
-            val cn = commonName(leaf) ?: throw IOException("tls hostname mismatch")
-            if (!dnsMatches(cn, target)) throw IOException("tls hostname mismatch")
         }
 
         private fun dnsMatches(pattern: String, host: String): Boolean {
@@ -582,34 +758,6 @@ internal object ProtonTls13 {
             if (suffix.indexOf('*') >= 0 || h.length <= suffix.length || !h.endsWith(suffix)) return false
             val label = h.substring(0, h.length - suffix.length)
             return label.isNotEmpty() && !label.contains('.')
-        }
-
-        private fun commonName(cert: X509Certificate): String? {
-            val name = cert.subjectX500Principal.name
-            var start = 0
-            var escaped = false
-            val parts = ArrayList<String>()
-            var index = 0
-            while (index < name.length) {
-                val ch = name[index]
-                if (escaped) {
-                    escaped = false
-                } else if (ch == '\\') {
-                    escaped = true
-                } else if (ch == ',' || ch == '+') {
-                    parts.add(name.substring(start, index))
-                    start = index + 1
-                }
-                index++
-            }
-            parts.add(name.substring(start))
-            for (part in parts) {
-                val trimmed = part.trim()
-                if (trimmed.startsWith("CN=", ignoreCase = true)) {
-                    return trimmed.substring(3).replace("\\,", ",").replace("\\+", "+")
-                }
-            }
-            return null
         }
 
         private fun verifyCertificateVerify(

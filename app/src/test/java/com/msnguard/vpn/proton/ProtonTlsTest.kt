@@ -1,7 +1,11 @@
 package com.msnguard.vpn.proton
 
+import org.bouncycastle.asn1.DERPrintableString
+import org.bouncycastle.asn1.DERUTF8String
 import org.bouncycastle.asn1.edec.EdECObjectIdentifiers
 import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x500.X500NameBuilder
+import org.bouncycastle.asn1.x500.style.BCStyle
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier
 import org.bouncycastle.asn1.x509.BasicConstraints
 import org.bouncycastle.asn1.x509.ExtendedKeyUsage
@@ -229,7 +233,120 @@ class ProtonTlsTest {
         assertEquals(-1, result.read)
     }
 
+    @Test
+    fun rsaPssSignedAgentCertificateAnchorsAtBundledIntermediate() {
+        val authority = authority("Agent")
+        val case = case(
+            authority = authority,
+            savedWithClientCa = false,
+            serverWithIntermediate = false,
+            signatureAlgorithm = "SHA256withRSAandMGF1",
+        )
+        val result = handshake(case, "agent.proton.test")
+        assertEquals(
+            "an RSASSA-PSS signed agent certificate must verify against the bundled anchors",
+            null,
+            result.clientError?.toString(),
+        )
+        assertEquals(42, result.read)
+    }
+
+    @Test
+    fun issuerNameStringEncodingDifferenceStillAnchors() {
+        val authority = authority("Agent")
+        val subjectEncoded = authority.intermediate.subjectX500Principal.encoded
+        val utf8Issuer = X500NameBuilder(BCStyle.INSTANCE)
+            .addRDN(BCStyle.CN, DERUTF8String("Agent Intermediate CA 1"))
+            .build()
+        val printableIssuer = X500NameBuilder(BCStyle.INSTANCE)
+            .addRDN(BCStyle.CN, DERPrintableString("Agent Intermediate CA 1"))
+            .build()
+        val issuer = if (!utf8Issuer.encoded.contentEquals(subjectEncoded)) utf8Issuer else printableIssuer
+        val case = case(
+            authority = authority,
+            savedWithClientCa = false,
+            serverWithIntermediate = false,
+            issuerX500 = issuer,
+        )
+        assertTrue(
+            "the test must exercise a different DN string encoding",
+            !issuer.encoded.contentEquals(subjectEncoded),
+        )
+        val result = handshake(case, "agent.proton.test")
+        assertEquals(
+            "the issuer name must match canonically like the reference verifier",
+            null,
+            result.clientError?.toString(),
+        )
+        assertEquals(42, result.read)
+    }
+
+    @Test
+    fun crossSignedIntermediateBeforeAnchorStillAnchors() {
+        val authority = authority("Agent")
+        val otherRootKey = rsaKeyPair()
+        val crossSigned = cert(
+            subject = authority.intermediate.subjectX500Principal.name,
+            issuer = "CN=Other Root CA",
+            spki = SubjectPublicKeyInfo.getInstance(authority.intermediate.publicKey.encoded),
+            signerKey = otherRootKey.private,
+            serial = 30,
+            ca = true,
+        )
+        val case = case(
+            authority = authority,
+            savedWithClientCa = false,
+            serverWithIntermediate = false,
+            chainAfterLeaf = listOf(crossSigned),
+        )
+        val result = handshake(case, "agent.proton.test")
+        assertEquals(
+            "a cross-signed intermediate must not hide the bundled anchor",
+            null,
+            result.clientError?.toString(),
+        )
+        assertEquals(42, result.read)
+    }
+
+    @Test
+    fun commonNameWithoutSubjectAlternativeNameIsRejected() {
+        val authority = authority("Agent")
+        val case = case(
+            authority = authority,
+            savedWithClientCa = false,
+            serverWithIntermediate = true,
+            serverDns = "agent.proton.test",
+            includeSan = false,
+        )
+        val result = handshake(case, "agent.proton.test")
+        assertNotNull("the reference verifier requires a SAN match and never falls back to CN", result.clientError)
+        assertEquals(-1, result.read)
+    }
+
+    @Test
+    fun intermediateThatIsNotCaIsRejected() {
+        val authority = authority("Agent")
+        val case = case(authority = authority, savedWithClientCa = false, serverWithIntermediate = true)
+        val broken = authority.intermediate
+        val nonCa = cert(
+            subject = broken.subjectX500Principal.name,
+            issuer = "CN=Agent Root CA",
+            spki = SubjectPublicKeyInfo.getInstance(broken.publicKey.encoded),
+            signerKey = authority.rootKey,
+            serial = 31,
+            ca = false,
+        )
+        val result = handshake(
+            case.copy(serverChain = arrayOf(case.serverChain[0], nonCa), anchorPem = authority.rootPem),
+            "agent.proton.test",
+        )
+        assertNotNull("an intermediate without CA basic constraints must be rejected", result.clientError)
+        assertEquals(-1, result.read)
+    }
+
     private class Authority(
+        val rootKey: PrivateKey,
+        val rootPem: String,
         val intermediateKey: PrivateKey,
         val intermediate: X509Certificate,
         val pem: String,
@@ -271,9 +388,9 @@ class ProtonTlsTest {
             serial = 2,
             ca = true,
         )
-        val pem = ProtonCrypto.pem("CERTIFICATE", rootCert.encoded) +
-            ProtonCrypto.pem("CERTIFICATE", intermediate.encoded)
-        return Authority(intermediateKey.private, intermediate, pem)
+        val rootPem = ProtonCrypto.pem("CERTIFICATE", rootCert.encoded)
+        val pem = rootPem + ProtonCrypto.pem("CERTIFICATE", intermediate.encoded)
+        return Authority(rootKey.private, rootPem, intermediateKey.private, intermediate, pem)
     }
 
     private fun case(
@@ -282,21 +399,27 @@ class ProtonTlsTest {
         serverWithIntermediate: Boolean,
         serverDns: String = "agent.proton.test",
         useBundledAnchors: Boolean = false,
+        signatureAlgorithm: String = "SHA256withRSA",
+        issuerX500: X500Name? = null,
+        includeSan: Boolean = true,
+        chainAfterLeaf: List<X509Certificate>? = null,
     ): TlsCase {
         val serverKey = rsaKeyPair()
         val serverCert = cert(
             subject = "CN=$serverDns",
             issuer = authority.intermediate.subjectX500Principal.name,
+            issuerX500 = issuerX500,
             spki = SubjectPublicKeyInfo.getInstance(serverKey.public.encoded),
             signerKey = authority.intermediateKey,
             serial = 10,
-            dnsName = serverDns,
+            dnsName = if (includeSan) serverDns else null,
             eku = KeyPurposeId.id_kp_serverAuth,
+            signatureAlgorithm = signatureAlgorithm,
         )
-        val serverChain: Array<Certificate> = if (serverWithIntermediate) {
-            arrayOf(serverCert, authority.intermediate)
-        } else {
-            arrayOf(serverCert)
+        val serverChain: Array<Certificate> = when {
+            chainAfterLeaf != null -> (listOf(serverCert) + chainAfterLeaf).toTypedArray()
+            serverWithIntermediate -> arrayOf(serverCert, authority.intermediate)
+            else -> arrayOf(serverCert)
         }
         val clientCaKey = rsaKeyPair()
         val clientCa = cert(
@@ -345,9 +468,11 @@ class ProtonTlsTest {
         ca: Boolean = false,
         dnsName: String? = null,
         eku: KeyPurposeId? = null,
+        issuerX500: X500Name? = null,
+        signatureAlgorithm: String = "SHA256withRSA",
     ): X509Certificate {
         val builder = X509v3CertificateBuilder(
-            X500Name(issuer),
+            issuerX500 ?: X500Name(issuer),
             BigInteger.valueOf(serial),
             Date(now - 3_600_000L),
             Date(now + 3_600_000L),
@@ -374,7 +499,7 @@ class ProtonTlsTest {
         if (eku != null) {
             builder.addExtension(Extension.extendedKeyUsage, false, ExtendedKeyUsage(eku))
         }
-        val signer = JcaContentSignerBuilder("SHA256withRSA").setProvider(bc).build(signerKey)
+        val signer = JcaContentSignerBuilder(signatureAlgorithm).setProvider(bc).build(signerKey)
         return JcaX509CertificateConverter().setProvider(bc).getCertificate(builder.build(signer))
     }
 
