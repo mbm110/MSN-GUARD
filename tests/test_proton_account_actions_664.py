@@ -114,8 +114,8 @@ class AccountActionsReachTheEngine(unittest.TestCase):
 
     def test_version_is_not_bumped_in_this_piece(self):
         g = src(GRADLE)
-        self.assertIn('versionName = "3.5.69"', g)
-        self.assertIn("versionCode = 671", g)
+        self.assertIn('versionName = "3.5.70"', g)
+        self.assertIn("versionCode = 672", g)
 
     def test_the_old_empty_door_note_is_gone_from_both_files(self):
         main = src(MAIN)

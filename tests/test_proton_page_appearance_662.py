@@ -131,8 +131,8 @@ class Version(unittest.TestCase):
 
     def test_version_is_3_5_63_and_code_668(self):
         g = src(GRADLE)
-        self.assertIn('versionName = "3.5.69"', g)
-        self.assertIn("versionCode = 671", g)
+        self.assertIn('versionName = "3.5.70"', g)
+        self.assertIn("versionCode = 672", g)
 
 
 class ProtonPageAppearance(unittest.TestCase):

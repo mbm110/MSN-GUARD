@@ -26,12 +26,6 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/**
- * Light turquoise of the pager arrows and of the flow beside the page dots
- * (3.5.58). One value, so the buttons and the sparks cannot drift apart.
- */
-internal val FLOW_TURQUOISE = 0xFF3DE8DC.toInt()
-
 /** Cells on one page of the methods grid: two rows of four. */
 internal const val METHOD_PAGE_CELLS = 8
 
@@ -258,8 +252,8 @@ class MethodPager(
 /**
  * Glowing circular arrow button for the methods pager.
  *
- * The face is a light-turquoise [LinearGradient] disc over a light-turquoise
- * [RadialGradient] halo, both drawn in code; the glyph is a tinted vector
+ * The face is a [LinearGradient] disc over a [RadialGradient] halo in the
+ * palette's blue, both drawn in code; the glyph is a tinted vector
  * [Drawable]. Pressing the button lifts both the halo and the face — no bitmap,
  * no blur layer, no extra library. It is disabled and dimmed at the ends of the
  * pager and while the console is locked.
@@ -268,13 +262,11 @@ class GlowArrowButton(
     context: Context,
     iconRes: Int,
     description: String,
+    private val glow: Int,
     onClick: () -> Unit,
 ) : View(context) {
 
     private val density = resources.displayMetrics.density
-    // 3.5.58: light turquoise instead of the green the arrows used to take from
-    // the palette. Halo, face gradient, rim and press lift are unchanged.
-    private val glow = FLOW_TURQUOISE
     private val icon: Drawable = requireNotNull(context.getDrawable(iconRes)).mutate().apply {
         setTint(Color.WHITE)
     }
@@ -426,14 +418,15 @@ class PageDots(
  * Data-flow sparkles in the two empty spaces beside the page dots (3.5.58).
  *
  * Each gap runs from the arrow on its own side to the dots in the middle: small
- * light-turquoise points are born at the button and travel inward, fading in at
- * the button and out at the dots. It is points, not a line — no [Path], no wave,
+ * orange points are born at the button and travel inward, fading in at the
+ * button and out at the dots. It is points, not a line — no [Path], no wave,
  * one Paint and a handful of circles. Lit only while a session is carrying, and
  * the ticker runs only while the bar is attached AND on screen, so a
  * disconnected, hidden or backgrounded console pays nothing.
  */
 class MethodFlowTrail(
     context: Context,
+    private val flowColor: Int,
 ) : View(context) {
 
     private val density = resources.displayMetrics.density
@@ -526,7 +519,7 @@ class MethodFlowTrail(
             // running from the arrow towards the middle, never a hard start.
             val fade = sin(t * PI).toFloat()
             val jitter = ((i * 37) % 11) / 10f - 0.5f
-            dotPaint.color = Sculpt.withAlpha(FLOW_TURQUOISE, 0.9f * fade)
+            dotPaint.color = Sculpt.withAlpha(flowColor, 0.9f * fade)
             canvas.drawCircle(
                 x, midY + jitter * height * 0.42f,
                 (1.1f + (i % 3) * 0.55f) * density, dotPaint,
@@ -559,15 +552,15 @@ class MethodPageBar(
 
     private val previous = GlowArrowButton(
         context, R.drawable.ic_transfer_left,
-        Strings.t("Previous methods page"), onPrevious,
+        Strings.t("Previous methods page"), palette.neonBlue, onPrevious,
     )
     private val next = GlowArrowButton(
         context, R.drawable.ic_transfer_right,
-        Strings.t("Next methods page"), onNext,
+        Strings.t("Next methods page"), palette.neonBlue, onNext,
     )
     private val dots = PageDots(context, palette)
     /** Added first: it paints behind both arrows and behind the dots. */
-    private val trail = MethodFlowTrail(context)
+    private val trail = MethodFlowTrail(context, palette.amber)
     private var page = 0
     private var pages = 0
     private var barEnabled = true

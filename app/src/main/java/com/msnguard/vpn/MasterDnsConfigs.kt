@@ -877,9 +877,7 @@ object MasterDnsConfigs {
 
     /**
      * 3.4.58: true when the first link in [text] names a server this list
-     * already holds — same engine, same domain. The carried profile asks this
-     * before importing, so a profile the user added by hand is never duplicated
-     * by the built-in one.
+     * already holds — same engine, same domain.
      */
     fun holdsSameServer(context: Context, text: String): Boolean {
         val link = extractShareLinks(text).firstOrNull() ?: return false
@@ -888,6 +886,49 @@ object MasterDnsConfigs {
         return list(context).any {
             it.engine == incoming.engine && it.domain.equals(incoming.domain, ignoreCase = true)
         }
+    }
+
+    /**
+     * 3.5.70: a one-way fingerprint of ONE stored config — what makes it the
+     * same profile as another, not merely a profile of the same server.
+     *
+     * [holdsSameServer] answers "does this list already have this server?" and
+     * deliberately says yes for two profiles of the same domain. This answers a
+     * narrower question: "is this entry that exact profile, as it was imported
+     * and never saved since?" It covers the server, the encryption method, the
+     * key kept in the secure store, the display name and every lock term — and
+     * also the five things a LOCKED profile's page may still change (resolver
+     * text, resolver list, Fast, the early-start count and Advance), so a
+     * profile the user saved from that page is never matched either. A config
+     * added by hand, imported from another link, or edited in any of those
+     * fields gets a different fingerprint.
+     *
+     * The fingerprint is SHA-256 over the fields joined by U+001F, so it cannot
+     * be read back into the profile. Callers pass the key from [getKey]; a
+     * profile with no key passes "".
+     */
+    fun identityDigest(config: Config, key: String): String {
+        val canonical = listOf(
+            config.engine,
+            config.domain,
+            config.method.toString(),
+            key,
+            config.remark,
+            config.resolvers,
+            config.resolverSource,
+            config.fastMode.toString(),
+            config.healthyResolvers.toString(),
+            config.advanced,
+            config.isLocked.toString(),
+            config.lockPasswordHash,
+            config.expirationDate.toString(),
+            config.allowSharing.toString(),
+            config.boundDeviceId,
+            config.resolversHidden.toString(),
+        ).joinToString("\u001F")
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(canonical.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
     }
 
     /** Outcome of one paste/deep-link import. */

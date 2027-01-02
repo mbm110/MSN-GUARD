@@ -1,4 +1,4 @@
-"""Pins for the Proton local-agent TLS client key (3.5.69 / 671).
+"""Pins for the Proton local-agent TLS client key (3.5.70 / 672).
 
 The agent mTLS client key is the account Ed25519 seed wrapped once as RFC 8410
 PKCS#8. The dial and TLS stage logs stay secret-free, and the session keeps
@@ -57,8 +57,8 @@ class ProtonAgentTlsAuthContract(unittest.TestCase):
 
     def test_no_version_regression(self):
         build = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-        self.assertRegex(build, r"versionCode\s*=\s*671\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.69"')
+        self.assertRegex(build, r"versionCode\s*=\s*672\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.70"')
 
     def test_no_reference_project_names(self):
         forbidden = ("us" + "que", "George" + "Xie")

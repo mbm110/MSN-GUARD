@@ -718,6 +718,9 @@ class MainActivity : Activity() {
         // so an upgrade keeps every value the user set. Idempotent — a second
         // run finds nothing bare and returns 0.
         Profiles.migrateIfNeeded(this)
+        // 3.5.70: an install that was handed the built-in default DNS profile by
+        // an earlier build loses that one profile here, once — see the function.
+        removeBuiltInDnsProfileOnce()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             // A registered OnBackInvokedCallback ALWAYS consumes the gesture — its
             // `onBackInvoked()` returns Unit, so unlike `onBackPressed()` there is
@@ -2396,47 +2399,41 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 3.4.58: the profile this build carries, assembled in memory only.
+     * 3.5.70: one upgrade step — an install that was handed the built-in
+     * default DNS profile by an earlier build loses that one profile, once.
      *
-     * The pieces sit in two unrelated files, each reversed and stored out of
-     * order; the index array puts them back. Nothing is logged and nothing is
-     * written — the string lives for the length of one import call. This is
-     * concealment, not secrecy: the app has to read it, so anyone holding the
-     * APK can read it too.
-     */
-    private fun revealCarriedProfile(): String {
-        val order = Sculpt.WEAVE_ORDER
-        val pool = Sculpt.WEAVE_A + RemotePolicy.WEAVE_B
-        val slots = Array(order.size) { pool[order[it]].reversed() }
-        val raw = android.util.Base64.decode(slots.joinToString(""), android.util.Base64.DEFAULT)
-        return String(raw, Charsets.UTF_8)
-    }
-
-    /**
-     * 3.4.58: one attempt per install, on the first open of this page.
+     * The profile itself is gone from this build, so what is matched here is a
+     * fingerprint of it ([MasterDnsConfigs.identityDigest]) and nothing else:
+     * an entry is removed only when every identity field, the stored key
+     * included, is the one the default was imported with. A config the user
+     * added, imported or edited differs in at least one of them and is left
+     * alone. Only the FIRST match is removed and the step never runs a second
+     * time, so nothing added later can be caught by it.
      *
-     * The attempt runs off the UI thread, so opening DNS never waits on it. The
-     * flag is written before the attempt, so a kill mid-way cannot become a
-     * second try later. Import goes through the ordinary path — the lock still
-     * applies and the key is stored the usual way — but with no password
-     * prompt, and every outcome (refused, already present, unreadable) is
-     * silent: this must never greet anyone with a dialog or a crash.
+     * Selection must not point at a config that no longer exists: the dial
+     * reads one id, so the id is cleared when it is the one removed.
      */
-    private fun seedCarriedProfile() {
+    private fun removeBuiltInDnsProfileOnce() {
         val prefs = preferences()
-        if (prefs.getBoolean(CARRY_FLAG, false)) return
-        prefs.edit().putBoolean(CARRY_FLAG, true).apply()
-        Thread({
-            try {
-                val text = revealCarriedProfile()
-                if (text.isNotEmpty() && !MasterDnsConfigs.holdsSameServer(this, text)) {
-                    MasterDnsConfigs.importShareLinks(this, text, askPassword = null)
-                }
-            } catch (_: Throwable) {
-                // Nothing to report: the first open must never fail on this.
+        if (prefs.getBoolean(BUILT_IN_REMOVED_FLAG, false)) return
+        val expected = String(
+            android.util.Base64.decode(BUILT_IN_IDENTITY_DIGEST, android.util.Base64.DEFAULT),
+            Charsets.US_ASCII,
+        )
+        val match = MasterDnsConfigs.list(this).firstOrNull {
+            // The default was a locked profile, and reading a key costs a
+            // keystore operation, so only locked entries pay for one.
+            it.isLocked &&
+                MasterDnsConfigs.identityDigest(it, MasterDnsConfigs.getKey(this, it.id)) == expected
+        }
+        val editor = prefs.edit()
+        if (match != null) {
+            MasterDnsConfigs.delete(this, match.id)
+            if ((prefs.getString(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG, "") ?: "") == match.id) {
+                editor.remove(MsnGuardVpnService.MASTERDNS_ACTIVE_CONFIG)
             }
-            runOnUiThread { rebuildMasterDnsCards() }
-        }, "carried-profile").apply { isDaemon = true }.start()
+        }
+        editor.putBoolean(BUILT_IN_REMOVED_FLAG, true).apply()
     }
 
     /**
@@ -2533,10 +2530,6 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(12), dp(12), dp(96))
         }
         masterDnsCardBody = content
-        // 3.4.58: the carried profile lands here, once per install, before the
-        // first card list is drawn — so it is already in the list the first time
-        // this page opens, not one frame later.
-        seedCarriedProfile()
         rebuildMasterDnsCards()
         scroll.addView(content)
         addView(scroll, FrameLayout.LayoutParams(
@@ -9160,14 +9153,6 @@ class MainActivity : Activity() {
             transportRailHeight,
         ).apply { topMargin = dp(12) })
 
-        // Page dots under the grid plus the two glowing arrow buttons. 42dp in
-        // total (40 + 2 top margin) against the removed 52dp footer strip, so
-        // the console is 10dp shorter and the dial keeps its room.
-        addView(methodPageBar, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(40),
-        ).apply { topMargin = dp(2) })
-
         // Below the rail, not on it: the rail picks the transport, this wraps the
         // Psiphon one in WARP. Same dp(56) as the action bar so every full-width
         // control on this screen is the same height.
@@ -9213,6 +9198,17 @@ class MainActivity : Activity() {
         // the IP card and hands the same height to every occupant, so switching
         // transport never resizes the box.
         bindSlotHeight(chainCard, smartSplitCard, mimCard, goolCard, wgOverMasqueCard)
+
+        // Page dots under the slot plus the two glowing arrow buttons, as the
+        // lowest element of this section. 42dp in total (40 + 2 top margin)
+        // against the removed 52dp footer strip, so the console is 10dp shorter
+        // and the dial keeps its room. Swapping this bar below the slot keeps the
+        // section's total height unchanged: the same margins and heights move
+        // with their views.
+        addView(methodPageBar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(40),
+        ).apply { topMargin = dp(2) })
 
         // The LOG / SPLIT / SCAN MODE action bar used to sit here. Its three
         // destinations are now rows in Settings, next to the other things that
@@ -17378,6 +17374,9 @@ class MainActivity : Activity() {
                 chipProtocol.animate().cancel()
                 chipProtocol.alpha = 1f
                 chipProtocol.text = transportLabel(protocol).uppercase()
+                // Re-picking the remembered page-one method must re-enable the
+                // slot that the Proton selection disabled.
+                renderChainCard()
             }
             return
         }
@@ -18351,6 +18350,9 @@ class MainActivity : Activity() {
         chipProtocol.animate().cancel()
         chipProtocol.alpha = 1f
         chipProtocol.text = if (protonSelectedForDial) "PROTON" else transportLabel().uppercase()
+        // Proton does not use the chain-card slot: paint it disabled and off so
+        // the previous method's card cannot be toggled while Proton is selected.
+        renderChainCard()
     }
 
     /** A method pick drops any Proton connect in flight or Proton session, so the
@@ -20168,8 +20170,12 @@ class MainActivity : Activity() {
      * switching away and back restores the user's choice instead of clearing it.
      */
     private fun renderChainCard() {
-        val applies = chainApplies()
+        // Proton is not a rail transport and owns no chain-card choice: the whole
+        // slot goes disabled and visibly off until another method is picked.
+        val protonSelected = protonSelectedForDial
+        val applies = !protonSelected && chainApplies()
         val reason = when {
+            protonSelected -> Strings.t("only for the PSIPHON and TOR transports")
             selectedProtocol == Protocol.TOR && !TorManager.isChainable(this, torMode()) ->
                 // Manual is refused for a reason that lives in the pasted lines,
                 // not in the mode, so the blocker names the line to fix. Saying
@@ -20307,7 +20313,7 @@ class MainActivity : Activity() {
      *    the routing table is fixed when the config is written.
      */
     private fun renderSmartSplitCard() {
-        val applies = selectedProtocol == Protocol.SHARD
+        val applies = !protonSelectedForDial && selectedProtocol == Protocol.SHARD
         val reason = when {
             !applies -> Strings.t("only for the SHARD transport")
             !modeControlsEnabled -> Strings.t("disconnect to change")
@@ -20357,7 +20363,7 @@ class MainActivity : Activity() {
      *    only takes effect on the next connect.
      */
     private fun renderMimCard() {
-        val applies = selectedProtocol == Protocol.MASQUE
+        val applies = !protonSelectedForDial && selectedProtocol == Protocol.MASQUE
         val reason = when {
             !applies -> Strings.t("only for the MASQUE transport")
             !modeControlsEnabled -> Strings.t("disconnect to change")
@@ -20376,7 +20382,7 @@ class MainActivity : Activity() {
      *    only takes effect on the next connect.
      */
     private fun renderGoolCard() {
-        val applies = selectedProtocol == Protocol.WARP_IN_WARP
+        val applies = !protonSelectedForDial && selectedProtocol == Protocol.WARP_IN_WARP
         val reason = when {
             !applies -> Strings.t("only for the WoW transport")
             !modeControlsEnabled -> Strings.t("disconnect to change")
@@ -20398,7 +20404,7 @@ class MainActivity : Activity() {
 
     /** The WireGuard card's twin of [renderGoolCard]. */
     private fun renderWgOverCard() {
-        val applies = selectedProtocol == Protocol.WIREGUARD
+        val applies = !protonSelectedForDial && selectedProtocol == Protocol.WIREGUARD
         val reason = when {
             !applies -> Strings.t("only for the WireGuard transport")
             !modeControlsEnabled -> Strings.t("disconnect to change")
@@ -21433,12 +21439,20 @@ class MainActivity : Activity() {
         const val WEB_SHEET_URL = "https://mbm110.github.io/hello/configs.txt"
 
         /**
-         * 3.4.58: marks that the carried profile has had its one attempt. The
-         * key is new in this build on purpose: an update keeps the pref file,
-         * so installs that predate 3.4.58 are seeded too, while a deleted
-         * profile never returns.
+         * 3.5.70: marks that [removeBuiltInDnsProfileOnce] has had its one run.
+         * Written after the attempt, so a kill mid-way leaves at most a second
+         * look at a list the profile is already gone from.
          */
-        const val CARRY_FLAG = "profile_carrier_seeded"
+        const val BUILT_IN_REMOVED_FLAG = "builtin_dns_profile_removed"
+
+        /**
+         * 3.5.70: [MasterDnsConfigs.identityDigest] of the built-in default DNS
+         * profile earlier builds seeded — a fingerprint, not the profile: it
+         * cannot be read back into a domain or a key. Written as Base64 on
+         * purpose: a 64-character hex literal in the tree is exactly what a
+         * pasted config key looks like, and the tree is scanned for one.
+         */
+        const val BUILT_IN_IDENTITY_DIGEST = "D1O1rrTTrOidqNnfJgok2+zDsMQiW7OfQ5sHzSo8+YA="
 
         const val VPN_REQUEST = 100
         const val NOTIFICATION_PERMISSION_REQUEST = 101

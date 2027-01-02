@@ -1,6 +1,6 @@
 """3.5.58 / 660 — three home-screen fixes, pinned where they are wired.
 
-1. The two pager arrows are light turquoise, not green: same radial halo, same
+1. The two pager arrows take the palette's blue: same radial halo, same
    linear-gradient face, same lift on press, same two Pictogrammers vectors, no
    new library and nothing rasterized.
 2. Page two of the methods pager is the same eight-cell frame as page one — the
@@ -8,7 +8,7 @@
    gaps — with the dedicated method in the first cell and the other seven empty.
    Page two starts with nothing selected; a pick lights the cell through the
    rail's own select() path and starts nothing (its pick handler is empty).
-3. The two empty spaces beside the page dots carry a light turquoise data flow:
+3. The two empty spaces beside the page dots carry an orange data flow:
    small points, born at each arrow and travelling inward to the dots, lit by
    the one status hook in CONNECTED only, and painted only while on screen.
 
@@ -34,6 +34,7 @@ def load():
         "main": (APP / "MainActivity.kt").read_text(encoding="utf-8"),
         "pager": (APP / "MethodPager.kt").read_text(encoding="utf-8"),
         "views": (APP / "OrbitViews.kt").read_text(encoding="utf-8"),
+        "palette": (APP / "AppAppearance.kt").read_text(encoding="utf-8"),
     }
 
 
@@ -71,21 +72,33 @@ def block(src, start, end=None):
 def contract(f):
     main, pager, views = f["main"], f["pager"], f["views"]
 
-    # ---- the colour itself: a light turquoise, not the green it replaced
-    m = re.search(r"FLOW_TURQUOISE\s*=\s*0x([0-9A-Fa-f]{8})", pager)
-    assert m, "FLOW_TURQUOISE must be a literal 32-bit colour"
-    colour = int(m.group(1), 16)
-    r, g, b = (colour >> 16) & 0xFF, (colour >> 8) & 0xFF, colour & 0xFF
-    assert g >= 0xB0 and b >= 0xB0, f"not a light colour: #{colour:08X}"
-    assert b >= g - 0x20, f"that is green, not turquoise: #{colour:08X}"
-    assert r < g and r < b, f"that is not turquoise: #{colour:08X}"
+    # ---- the palette's own blue for arrows and amber (closest to orange) for flow
+    palette_src = f["palette"]
+    def palette_hex(name):
+        m = re.search(rf"\b{name}\s*=\s*0x([0-9A-Fa-f]{{8}})", palette_src)
+        assert m, f"palette.{name} missing"
+        return int(m.group(1), 16)
+    for name in ("neonBlue", "amber"):
+        assert palette_hex(name), name
+    for blue in re.findall(r"neonBlue\s*=\s*0x([0-9A-Fa-f]{8})", palette_src):
+        colour = int(blue, 16)
+        r, g, b = (colour >> 16) & 0xFF, (colour >> 8) & 0xFF, colour & 0xFF
+        assert b > r and b > g, f"palette.neonBlue is not blue: #{colour:08X}"
+    for orange in re.findall(r"\bamber\s*=\s*0x([0-9A-Fa-f]{8})", palette_src):
+        colour = int(orange, 16)
+        r, g, b = (colour >> 16) & 0xFF, (colour >> 8) & 0xFF, colour & 0xFF
+        assert r > g > b and r - b >= 0x40, f"palette.amber is not orange: #{colour:08X}"
 
-    # ---- fix 1: the arrows are light turquoise, everything else about them stays
+    # ---- fix 1: the arrows take the palette blue, everything else about them stays
     arrow = block(pager, "class GlowArrowButton(", "class PageDots(")
-    assert "private val glow = FLOW_TURQUOISE" in arrow, \
-        "the arrows take the light turquoise"
+    assert "private val glow: Int" in arrow, "the arrow takes its colour as a parameter"
     assert "palette.connected" not in arrow, "the green the arrows took is gone"
-    assert "private val palette" not in arrow, "the arrow reads no palette colour"
+    assert "private val palette" not in arrow, "the arrow reads no palette colour itself"
+    assert "FLOW_TURQUOISE" not in pager, "the turquoise constant is gone"
+    assert "R.drawable.ic_transfer_left,\n        Strings.t(\"Previous methods page\"), palette.neonBlue" in pager, \
+        "the previous arrow is blue"
+    assert "R.drawable.ic_transfer_right,\n        Strings.t(\"Next methods page\"), palette.neonBlue" in pager, \
+        "the next arrow is blue"
     assert "RadialGradient(" in arrow, "same halo"
     assert "LinearGradient(" in arrow, "same face gradient"
     assert "isPressed" in arrow, "press still lifts the button"
@@ -152,8 +165,9 @@ def contract(f):
     # ---- fix 3: the flow in the two empty spaces beside the dots
     trail = block(pager, "class MethodFlowTrail(", "class MethodPageBar(")
     assert "canvas.drawCircle(" in trail, "points, not a line"
-    assert "Sculpt.withAlpha(FLOW_TURQUOISE" in trail, \
-        "the flow is the same light turquoise as the arrows"
+    assert "private val flowColor: Int" in trail, "the flow takes its colour as a parameter"
+    assert "Sculpt.withAlpha(flowColor" in trail, \
+        "the flow uses the colour handed to it"
     for banned in ("Path(", "drawPath", "drawLine", "Bitmap", "BlurMaskFilter",
                    "RenderEffect", "LinearGradient", "RadialGradient"):
         assert banned not in trail, f"{banned} is not the light point flow"
@@ -167,7 +181,11 @@ def contract(f):
     assert "isClickable = false" in trail, "the flow never takes a touch"
 
     bar = block(pager, "class MethodPageBar(")
-    assert "private val trail = MethodFlowTrail(context)" in bar
+    assert "private val trail = MethodFlowTrail(context, palette.amber)" in bar, \
+        "the connected flow is orange (palette.amber)"
+    dots = block(pager, "class PageDots(", "class MethodFlowTrail(")
+    assert "palette.connected" in dots and "palette.faint" in dots, \
+        "the page dots keep their own colours"
     assert bar.index("addView(trail, FrameLayout.LayoutParams(") < bar.index("addView(previous,"), \
         "the flow is painted behind the arrows and the dots"
     on_layout = fn(bar, "override fun onLayout(")
@@ -224,8 +242,12 @@ class HomeFixesContract(unittest.TestCase):
     def test_deleting_each_real_invocation_reddens_the_contract(self):
         base = load()
         mutations = [
-            ("arrow turquoise", "pager", "private val glow = FLOW_TURQUOISE",
-             "private val glow = 0xFF5CE68F.toInt()"),
+            ("arrow blue", "pager",
+             "Strings.t(\"Previous methods page\"), palette.neonBlue",
+             "Strings.t(\"Previous methods page\"), palette.connected"),
+            ("flow orange", "pager",
+             "MethodFlowTrail(context, palette.amber)",
+             "MethodFlowTrail(context, palette.neonBlue)"),
             ("arrow halo", "pager", "haloPaint.shader = RadialGradient(",
              "haloPaint.shader = SweepGradient("),
             ("page two rail", "main",

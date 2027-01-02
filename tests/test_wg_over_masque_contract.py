@@ -122,7 +122,7 @@ class WgOverMasqueContract(unittest.TestCase):
         self.assertIn('name = "WireGuard over Masque",', UI)
         self.assertIn("renderWgOverCard()", UI)
         self.assertIn("private fun renderWgOverCard()", UI)
-        self.assertIn("applies = selectedProtocol == Protocol.WIREGUARD", UI)
+        self.assertIn("applies = !protonSelectedForDial && selectedProtocol == Protocol.WIREGUARD", UI)
         self.assertIn("private fun setWgOverArmed(armed: Boolean)", UI)
         # 3.5.54: the pref has one writer, CoreConfig.setWgOverMasque, called by
         # the card and by a wg-over-masque settings link alike.

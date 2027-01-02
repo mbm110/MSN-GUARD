@@ -9,7 +9,7 @@ grow and the green connect dial keeps its size.
 
 3.5.58 filled that slot: page two is now the same eight-cell TransportRail frame
 as page one (one named cell, seven empty, an empty pick handler), the arrows are
-light turquoise instead of the palette green, and the pager's page offset is
+palette blue with an orange connected flow, and the pager's page offset is
 MethodPageGeometry.left. The pins below moved with it; the rest of 3.5.57 stands.
 
 Source contracts only: no SDK, no device. Every assertion names the real call
@@ -147,12 +147,16 @@ def contract(f):
     assert "onNext = { methodPager.showPage(1, animate = true) }" in main
 
     # glowing gradient button, brighter on press, lightweight vector only
-    # 3.5.58: the green is gone — the arrows are light turquoise (FLOW_TURQUOISE)
+    # 3.5.70: the arrows are the palette's blue; the connected flow is orange
     arrow = pager[pager.index("class GlowArrowButton("):pager.index("class PageDots(")]
     assert "RadialGradient(" in arrow, "the halo still needs a radial gradient"
     assert "LinearGradient(" in arrow, "the button face needs a gradient"
-    assert "FLOW_TURQUOISE" in arrow, "the glow is the light turquoise"
+    assert "private val glow: Int" in arrow, "the arrow colour is handed in"
     assert "palette.connected" not in arrow, "the green must not come back"
+    assert "FLOW_TURQUOISE" not in pager, "the old turquoise is gone"
+    assert pager.count("palette.neonBlue, on") == 2, "both arrows take the palette blue"
+    assert "MethodFlowTrail(context, palette.amber)" in pager, \
+        "the connected flow takes the palette orange"
     assert "isPressed" in arrow, "press must brighten the button"
     assert "context.getDrawable(iconRes)" in arrow
     assert "setTint(" in arrow
