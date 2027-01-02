@@ -57,6 +57,15 @@ object ChainLimits {
     /** Agent status poll cadence. */
     const val STATUS_INTERVAL_SECONDS = 30L
 
+    /** First retry delay after a failed certificate renewal. */
+    const val RENEWAL_RETRY_SECONDS = 30L
+
+    /** First retry delay after a failed metadata refresh. */
+    const val METADATA_RETRY_SECONDS = 30L
+
+    /** Upper bound of the renewal and metadata retry backoff. */
+    const val RETRY_MAX_SECONDS = 300L
+
     /** Window granted to re-authorize after a connection drops, including renewal. */
     const val AUTHORIZATION_DEADLINE_SECONDS = 35L
 
@@ -217,7 +226,7 @@ class ProtonChainSequence(
                 checkDeadline("connect_timeout")
                 val result = carrier.probeSelection(automatic)
                 if (!result.available) {
-                    throw ProtonFailure(if (automatic) "no_free_wireguard_nodes" else "node_unavailable")
+                    throw ProtonFailure(if (automatic) "no_free_wireguard_nodes" else "selected_server_unavailable")
                 }
                 fallbackUsed = result.fallbackUsed
                 step = ChainStep.ENDPOINT

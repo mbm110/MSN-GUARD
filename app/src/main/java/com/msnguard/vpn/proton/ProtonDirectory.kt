@@ -38,6 +38,8 @@ data class ProtonNode(
     val port: Int,
     val publicKey: String,
     val label: String?,
+    /// False for an older cache snapshot saved without a state classification.
+    val stateKnown: Boolean = true,
 ) {
     fun validate() {
         meta.validate()
@@ -65,18 +67,21 @@ data class ProtonNode(
         if (peer.size != 32 || peer.all { it.toInt() == 0 }) throw ProtonFailure("invalid_node")
     }
 
-    fun toJson(): JSONObject = JSONObject()
-        .put("id", meta.id)
-        .put("name", meta.name)
-        .put("country", meta.country)
-        .put("city", meta.city)
-        .put("load", meta.load)
-        .put("state", state)
-        .put("domain", domain)
-        .put("host", host)
-        .put("port", port)
-        .put("publicKey", publicKey)
-        .put("label", label ?: JSONObject.NULL)
+    fun toJson(): JSONObject {
+        val value = JSONObject()
+            .put("id", meta.id)
+            .put("name", meta.name)
+            .put("country", meta.country)
+            .put("city", meta.city)
+            .put("load", meta.load)
+            .put("domain", domain)
+            .put("host", host)
+            .put("port", port)
+            .put("publicKey", publicKey)
+            .put("label", label ?: JSONObject.NULL)
+        if (stateKnown) value.put("state", state)
+        return value
+    }
 
     companion object {
         fun fromJson(value: JSONObject): ProtonNode? {
@@ -87,7 +92,8 @@ data class ProtonNode(
                 city = value.optString("city"),
                 load = value.intField("load") ?: return null,
             )
-            val state = value.optString("state")
+            val stateKnown = value.has("state") && !value.isNull("state")
+            val state = if (stateKnown) value.optString("state") else ""
             val label = if (value.has("label") && !value.isNull("label")) value.optString("label") else null
             val node = ProtonNode(
                 meta = meta,
@@ -97,6 +103,7 @@ data class ProtonNode(
                 port = value.intField("port") ?: return null,
                 publicKey = value.optString("publicKey"),
                 label = label,
+                stateKnown = stateKnown,
             )
             return try {
                 node.validate(); node

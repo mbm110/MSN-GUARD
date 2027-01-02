@@ -90,6 +90,7 @@ import com.msnguard.vpn.proton.ProtonCarrierProbe
 import com.msnguard.vpn.proton.ProtonCarrierSocks
 import com.msnguard.vpn.proton.ProtonClock
 import com.msnguard.vpn.proton.ProtonConnect
+import com.msnguard.vpn.proton.ProtonConnectionSelection
 import com.msnguard.vpn.proton.ProtonDataPath
 import com.msnguard.vpn.proton.ProtonDeviceTunnel
 import com.msnguard.vpn.proton.ProtonEngine
@@ -18006,6 +18007,13 @@ class MainActivity : Activity() {
     private var protonConnectCancel: ProtonCancel? = null
     private var protonWatchdogThread: Thread? = null
 
+    /** Process-local node pin for the current user connection; a fresh user connect replaces it. */
+    private var protonSelection: ProtonConnectionSelection? = null
+
+    /** One-shot options for the next [startProtonConnect]: fresh user intent by default. */
+    private var protonConnectNewSession = true
+    private var protonConnectAllowRetry = true
+
     /** Engine replies land on the main thread through this handler. */
     private val protonMain = Handler(Looper.getMainLooper())
 
@@ -18465,6 +18473,14 @@ class MainActivity : Activity() {
     /** Runs one Proton chain connect on a worker; every failure names its step. */
     private fun startProtonConnect() {
         if (protonConnecting || protonConnect != null) return
+        val newSession = protonConnectNewSession
+        val allowReconnectRetry = protonConnectAllowRetry
+        protonConnectNewSession = true
+        protonConnectAllowRetry = true
+        // Only a fresh user intent may reselect a Proton node. Automatic
+        // reconnects and the one reconnect retry keep the process-local pin.
+        if (newSession) protonSelection = ProtonConnectionSelection()
+        val selection = protonSelection ?: ProtonConnectionSelection().also { protonSelection = it }
         val context = applicationContext
         val engine = ProtonAndroid.engine(context)
         val selected = protonPageState.selectedId ?: ProtonAndroid.selectedId
@@ -18491,6 +18507,7 @@ class MainActivity : Activity() {
             var failure: String? = null
             var failedStep: String? = null
             var carrierFailure: String? = null
+            var reconnect = false
             try {
                 var currentRecord = engine.record(id)
                 if (currentRecord.identity != "guest" && currentRecord.identity != "login") {
@@ -18506,7 +18523,8 @@ class MainActivity : Activity() {
                     throw ProtonFailure(failure)
                 }
                 val nodeLookup: (ProtonNodeMeta) -> ProtonNode? = { meta ->
-                    if (meta.id == currentRecord.node.meta.id) currentRecord.node else null
+                    currentRecord.connectionCache?.peers?.firstOrNull { it.meta.id == meta.id }
+                        ?: currentRecord.node.takeIf { it.meta.id == meta.id }
                 }
                 val selector = ProtonServerSelector(
                     ProtonCarrierProbe(
@@ -18519,15 +18537,13 @@ class MainActivity : Activity() {
                     },
                 )
                 val interaction = object : ProtonInteraction {
-                    override fun phase(name: String) {
-                        ConnectionLog.record("Proton: certificate phase $name")
-                    }
+                    override fun phase(name: String) = Unit
 
                     override fun totp(cancel: ProtonCancel): String =
-                        throw ProtonFailure("verification_unavailable")
+                        throw ProtonFailure("reauthentication_required")
 
                     override fun verify(challenge: String, methods: List<String>, cancel: ProtonCancel): Pair<String, String> =
-                        throw ProtonFailure("verification_unavailable")
+                        throw ProtonFailure("reauthentication_required")
                 }
                 var carrierStarted = false
                 var directCarrier = false
@@ -18623,7 +18639,7 @@ class MainActivity : Activity() {
                     },
                     agentFor = { endpoint ->
                         ProtonAgentSession(
-                            label = currentRecord.node.label,
+                            label = (connect?.connectionNode ?: currentRecord.node).label,
                             dial = {
                                 try {
                                     val raw = ProtonCarrierSocks.dial(
@@ -18670,6 +18686,19 @@ class MainActivity : Activity() {
                             },
                             expiresAt = { currentRecord.expiresAt },
                             log = { line -> ConnectionLog.record(line) },
+                            recoverCredential = { code ->
+                                val updated = engine.recoverCredential(
+                                    id,
+                                    code,
+                                    currentRecord,
+                                    interaction,
+                                    cancel,
+                                    carrierTransport,
+                                )
+                                currentRecord = updated
+                                updated.certificateChain.isNotEmpty()
+                            },
+                            tunnelKey = { currentRecord.tunnelSeed ?: currentRecord.ed25519Seed },
                         )
                     },
                     clock = { System.currentTimeMillis() / 1000L },
@@ -18685,6 +18714,48 @@ class MainActivity : Activity() {
                         }
                     },
                     cancel = cancel,
+                    prepare = {
+                        val updated = engine.prepareConnection(
+                            id,
+                            interaction,
+                            cancel,
+                            carrierTransport,
+                            selection = selection,
+                        )
+                        currentRecord = updated
+                        updated
+                    },
+                    rotateCertificateFn = {
+                        try {
+                            val updated = engine.rotateConnection(
+                                id,
+                                currentRecord,
+                                interaction,
+                                cancel,
+                                carrierTransport,
+                            )
+                            currentRecord = updated
+                        } catch (e: ProtonFailure) {
+                            currentRecord = runCatching { engine.record(id) }.getOrDefault(currentRecord)
+                            throw e
+                        }
+                    },
+                    refreshMetadataFn = {
+                        try {
+                            val updated = engine.refreshConnection(
+                                id,
+                                currentRecord,
+                                interaction,
+                                cancel,
+                                carrierTransport,
+                            )
+                            currentRecord = updated
+                        } catch (e: ProtonFailure) {
+                            currentRecord = runCatching { engine.record(id) }.getOrDefault(currentRecord)
+                            throw e
+                        }
+                    },
+                    selection = selection,
                 )
                 connect = created
                 val result = created.connect { step ->
@@ -18700,7 +18771,9 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-                if (result.failure != null) {
+                if (result.reconnect) {
+                    reconnect = true
+                } else if (result.failure != null) {
                     failure = result.failure
                     failedStep = result.failedStep?.name ?: "ACCOUNT"
                 } else {
@@ -18713,14 +18786,39 @@ class MainActivity : Activity() {
             } catch (_: Throwable) {
                 failure = failure ?: "failed"
             }
+            if ((failure != null || reconnect) && !cancel.isCancelled) {
+                try {
+                    engine.invalidatePeer(id)
+                } catch (e: ProtonFailure) {
+                    ConnectionLog.record("Proton: peer invalidation failed - ${e.reason}")
+                    failure = "cleanup"
+                    reconnect = false
+                } catch (_: Exception) {
+                    ConnectionLog.record("Proton: peer invalidation failed")
+                    failure = "cleanup"
+                    reconnect = false
+                }
+            }
+            val retry = reconnect && allowReconnectRetry
+            if (reconnect && !allowReconnectRetry) {
+                failure = "reconnect"
+                failedStep = "AGENT_AUTHORIZATION"
+            }
             val failureCode = failure
             val stepName = failedStep
-            val finished = if (failureCode == null) connect else null
+            val finished = if (failureCode == null && !retry) connect else null
             protonMain.post {
                 protonConnectCancel = null
                 protonConnectThread = null
                 protonConnecting = false
-                if (failureCode != null) {
+                if (retry) {
+                    protonConnect = null
+                    protonPageState = protonPageState.copy(error = null)
+                    protonRerender()
+                    protonConnectNewSession = false
+                    protonConnectAllowRetry = false
+                    startProtonConnect()
+                } else if (failureCode != null) {
                     protonConnect = null
                     val text = protonFailureText(failureCode)
                     val step = stepName ?: "ACCOUNT"
@@ -18771,6 +18869,7 @@ class MainActivity : Activity() {
                             protonConnecting = false
                             protonPageState = protonPageState.copy(error = null)
                             protonRerender()
+                            protonConnectNewSession = false
                             startProtonConnect()
                         }
                     }

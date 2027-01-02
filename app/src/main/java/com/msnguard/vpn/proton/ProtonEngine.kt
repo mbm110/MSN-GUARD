@@ -206,6 +206,7 @@ class ProtonEngine(
     private val device: ProtonDevice,
     private val clock: () -> Long = { System.currentTimeMillis() / 1000L },
     private val selectedId: () -> String? = { null },
+    private val activeIds: () -> Set<String> = { emptySet() },
 ) {
 
     class Snapshot(
@@ -255,6 +256,124 @@ class ProtonEngine(
         }
     }
 
+    /**
+     * Connection-time metadata preparation through [via]: retired-session
+     * cleanup, permissions freshness, the full automatic directory and the
+     * directory cache. Returns the refreshed record; no probe and no
+     * certificate request happen here.
+     */
+    fun prepareConnection(
+        id: String,
+        interaction: ProtonInteraction,
+        cancel: ProtonCancel,
+        via: ProtonTransport = transport,
+        now: Long = clock(),
+        selection: ProtonConnectionSelection? = null,
+    ): ProtonRecord {
+        synchronized(lock) {
+            if (running) throw ProtonFailure("job_busy")
+            running = true
+        }
+        try {
+            val client = ProtonClient(via, device.identity(), device, ProtonSession())
+            ProtonWorkflow.prepareMetadata(client, id, store, interaction, cancel, now, selection)
+            return store.load(id)
+        } finally {
+            synchronized(lock) { running = false }
+        }
+    }
+
+    /** Clears the parsed peer directory and cached config after a failed chain start. */
+    fun invalidatePeer(id: String) {
+        synchronized(lock) {
+            if (running) throw ProtonFailure("job_busy")
+            running = true
+        }
+        try {
+            ProtonWorkflow.invalidatePeer(store, id)
+        } finally {
+            synchronized(lock) { running = false }
+        }
+    }
+
+    /**
+     * One credential recovery for the connected account: 86102/86105
+     * regenerate the tunnel key before the certificate, 86101 rotates the
+     * certificate only. The held record must still match [expected].
+     */
+    fun recoverCredential(
+        id: String,
+        code: Int,
+        expected: ProtonRecord?,
+        interaction: ProtonInteraction,
+        cancel: ProtonCancel,
+        via: ProtonTransport = transport,
+        now: Long = clock(),
+    ): ProtonRecord {
+        synchronized(lock) {
+            if (running) throw ProtonFailure("job_busy")
+            running = true
+        }
+        try {
+            val client = ProtonClient(via, device.identity(), device, ProtonSession())
+            ProtonWorkflow.recoverCredential(client, id, store, interaction, cancel, now, code, expected)
+            return store.load(id)
+        } finally {
+            synchronized(lock) { running = false }
+        }
+    }
+
+    /**
+     * Connected certificate rotation: cleanup, permissions, tier check and a
+     * fresh certificate for the saved tunnel key. The held record must still
+     * match [expected].
+     */
+    fun rotateConnection(
+        id: String,
+        expected: ProtonRecord?,
+        interaction: ProtonInteraction,
+        cancel: ProtonCancel,
+        via: ProtonTransport = transport,
+        now: Long = clock(),
+    ): ProtonRecord {
+        synchronized(lock) {
+            if (running) throw ProtonFailure("job_busy")
+            running = true
+        }
+        try {
+            val client = ProtonClient(via, device.identity(), device, ProtonSession())
+            ProtonWorkflow.rotateCertificate(client, id, store, interaction, cancel, now, expected)
+            return store.load(id)
+        } finally {
+            synchronized(lock) { running = false }
+        }
+    }
+
+    /**
+     * Connected metadata refresh: permissions and directory/config when due,
+     * with the tier/uid check; a non-transient failure clears the cache.
+     */
+    fun refreshConnection(
+        id: String,
+        expected: ProtonRecord?,
+        interaction: ProtonInteraction,
+        cancel: ProtonCancel,
+        via: ProtonTransport = transport,
+        now: Long = clock(),
+    ): ProtonRecord {
+        synchronized(lock) {
+            if (running) throw ProtonFailure("job_busy")
+            running = true
+        }
+        try {
+            val client = ProtonClient(via, device.identity(), device, ProtonSession())
+            ProtonWorkflow.refreshMetadata(client, id, store, interaction, cancel, now, expected)
+            return store.load(id)
+        } finally {
+            synchronized(lock) { running = false }
+        }
+    }
+
     fun snapshot(error: String? = null): Snapshot {
         if (error != null) return Snapshot(null, emptyList(), emptySet(), error)
         synchronized(lock) {
@@ -268,7 +387,7 @@ class ProtonEngine(
         var unreadable: Set<String> = emptySet()
         var failure: String? = null
         try {
-            profiles = store.summaries()
+            profiles = store.summaries(selectedId())
             unreadable = store.unreadable()
         } catch (item: ProtonFailure) {
             failure = item.reason
@@ -290,6 +409,9 @@ class ProtonEngine(
         synchronized(lock) {
             try {
                 validate(action, profileId, jobId, challengeId, nodeId, input, offset)
+                if (action in ACCOUNT_MUTATIONS || action == "choose_server") {
+                    checkNotInUse(action, profileId)
+                }
                 when (action) {
                     "servers" -> {
                         val id = profileId ?: throw ProtonFailure("missing_profile")
@@ -377,6 +499,30 @@ class ProtonEngine(
         return reply ?: Snapshot(null, emptyList(), emptySet(), "invalid_request")
     }
 
+    /**
+     * An account in use by the active connection or, for sign-out and forget,
+     * picked for the chain cannot be mutated or removed. Missing records are
+     * tolerated only for sign-out and forget, which own the local removal.
+     */
+    private fun checkNotInUse(action: String, profileId: String?) {
+        if (profileId == null) return
+        val related = try {
+            store.relatedIds(profileId)
+        } catch (failure: ProtonFailure) {
+            if (failure.reason == "session_not_found" && (action == "logout" || action == "forget")) {
+                listOf(profileId)
+            } else {
+                throw failure
+            }
+        }
+        val active = activeIds()
+        val selected = selectedId()
+        val removing = action == "logout" || action == "forget"
+        if (related.any { it in active } || (removing && selected != null && selected in related)) {
+            throw ProtonFailure("profile_in_use")
+        }
+    }
+
     /** The request's own shape is checked before any file, thread or socket is touched. */
     private fun validate(
         action: String,
@@ -448,7 +594,7 @@ class ProtonEngine(
                     removed = true
                 }
                 else -> result = ProtonWorkflow.provision(
-                    built, request, request.input, store, target, signal, selectedId(),
+                    built, request, request.input, store, target, signal, selectedId(), activeIds(),
                 )
             }
         } catch (failure: ProtonFailure) {
@@ -474,5 +620,9 @@ class ProtonEngine(
         synchronized(lock) {
             running = false
         }
+    }
+
+    private companion object {
+        val ACCOUNT_MUTATIONS = setOf("guest", "login", "refresh", "logout", "forget")
     }
 }

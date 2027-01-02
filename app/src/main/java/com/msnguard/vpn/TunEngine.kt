@@ -93,7 +93,20 @@ object TunEngineManager {
      * app says "connected", and no site loads. Every other transport keeps the
      * user's engine (Hev by default) and its fallback behaviour untouched.
      */
-    fun start(ctx: Context, fd: ParcelFileDescriptor, socksPort: Int, mtu: Int = Tun2SocksManager.VPN_INTERFACE_MTU, dnsOnly: Boolean = false, psiphon: Boolean = false, forceLegacy: Boolean = false, shard: Boolean = false): Boolean {
+    fun start(ctx: Context, fd: ParcelFileDescriptor, socksPort: Int, mtu: Int = Tun2SocksManager.VPN_INTERFACE_MTU, dnsOnly: Boolean = false, psiphon: Boolean = false, forceLegacy: Boolean = false, shard: Boolean = false, proton: Boolean = false): Boolean {
+        // The Proton whole-phone tunnel always uses Hev; never read or overwrite
+        // the saved engine choice, and never fall back to BadVPN or Zeptun.
+        if (proton) {
+            ConnectionLog.record("Proton: WHOLE_PHONE pinned to Hev; saved engine preference unchanged")
+            return try {
+                HevEngine.start(fd, socksPort, mtu, dnsOnly).also { ok ->
+                    if (!ok) ConnectionLog.record("Proton: WHOLE_PHONE Hev start returned false; no engine fallback")
+                }
+            } catch (e: Throwable) {
+                ConnectionLog.record("Proton: WHOLE_PHONE Hev start failed: ${e.message}; no engine fallback")
+                false
+            }
+        }
         // SHARD always uses Hev; never read or overwrite the saved engine choice.
         // A failed Hev start must fail this connection, not silently use another engine.
         if (shard) {

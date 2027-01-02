@@ -1,5 +1,6 @@
 package com.msnguard.vpn.proton
 
+import java.security.GeneralSecurityException
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -48,9 +49,13 @@ object ProtonPing {
         if (timestampSeconds !in 0L..MAX_TIMESTAMP) throw ProtonFailure("api_transport_failed")
         val serverKey = decodeServerKey(serverKeyBase64)
         val timestamp = ByteArray(4) { i -> (timestampSeconds ushr (8 * i)).toByte() }
-        val mac = Mac.getInstance(HMAC_ALGORITHM).run {
-            init(SecretKeySpec(HMAC_KEY.toByteArray(Charsets.US_ASCII), HMAC_ALGORITHM))
-            doFinal(serverKey + timestamp)
+        val mac = try {
+            Mac.getInstance(HMAC_ALGORITHM).run {
+                init(SecretKeySpec(HMAC_KEY.toByteArray(Charsets.US_ASCII), HMAC_ALGORITHM))
+                doFinal(serverKey + timestamp)
+            }
+        } catch (_: GeneralSecurityException) {
+            throw ProtonFailure("cryptographic_validation_failed")
         }
         val data = ByteArray(PACKET_BYTES)
         data[0] = MAGIC.toByte()

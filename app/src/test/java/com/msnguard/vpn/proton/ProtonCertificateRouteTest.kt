@@ -136,4 +136,45 @@ class ProtonCertificateRouteTest {
         assertEquals("engine_transport", reason)
         assertTrue(engineTransport.seen.isNotEmpty())
     }
+
+    @Test
+    fun connectedRotateAndRefreshCallsCanGoOverTheCarrier() {
+        val rotateStore = store()
+        val rotateValue = record()
+        rotateStore.save(rotateValue)
+        val rotateEngineTransport = MarkerTransport("engine_transport")
+        val rotateCarrier = MarkerTransport("carrier_transport")
+        val rotateEngine = ProtonEngine(rotateStore, rotateEngineTransport, device, { 1_700_000_000L }, { null })
+        val rotateReason = reasonOf {
+            rotateEngine.rotateConnection(
+                rotateValue.id,
+                rotateValue,
+                NoInteraction(),
+                ProtonCancel(),
+                rotateCarrier,
+            )
+        }
+        assertEquals("carrier_transport", rotateReason)
+        assertTrue(rotateCarrier.seen.isNotEmpty())
+        assertTrue(rotateEngineTransport.seen.isEmpty())
+
+        val refreshStore = store()
+        val refreshValue = record()
+        refreshStore.save(refreshValue)
+        val refreshEngineTransport = MarkerTransport("engine_transport")
+        val refreshCarrier = MarkerTransport("carrier_transport")
+        val refreshEngine = ProtonEngine(refreshStore, refreshEngineTransport, device, { 1_700_000_000L }, { null })
+        val refreshReason = reasonOf {
+            refreshEngine.refreshConnection(
+                refreshValue.id,
+                refreshValue,
+                NoInteraction(),
+                ProtonCancel(),
+                refreshCarrier,
+            )
+        }
+        assertEquals("carrier_transport", refreshReason)
+        assertTrue(refreshCarrier.seen.isNotEmpty())
+        assertTrue(refreshEngineTransport.seen.isEmpty())
+    }
 }

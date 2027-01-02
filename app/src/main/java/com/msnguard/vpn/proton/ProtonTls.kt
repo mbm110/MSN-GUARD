@@ -46,7 +46,7 @@ object ProtonTls {
     ): Socket {
         val certificates = parseChain(record.certificateChain).toList()
         val seed = try {
-            Base64.getDecoder().decode(record.ed25519Seed)
+            Base64.getDecoder().decode(record.tunnelSeed ?: record.ed25519Seed)
         } catch (_: IllegalArgumentException) {
             throw ProtonFailure("invalid_saved_key")
         }

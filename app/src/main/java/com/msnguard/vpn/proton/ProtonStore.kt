@@ -5,7 +5,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
+import java.nio.file.StandardOpenOption
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
@@ -55,6 +58,213 @@ fun retiredHandle(session: ProtonSession, apiIdentity: ProtonIdentity): ProtonRe
     )
 }
 
+
+/** Freshness windows of the parsed connection hints (seconds). */
+const val PROTON_CACHE_TTL_SECONDS = 12 * 60 * 60L
+const val PROTON_MAX_PEER_BYTES = 4 * 1024 * 1024
+
+private fun cacheFresh(at: Long, now: Long, ttl: Long = PROTON_CACHE_TTL_SECONDS): Boolean =
+    at > 0 && now >= at && now - at < ttl
+
+/**
+ * Parsed directory hints kept inside the encrypted account record. Only
+ * validated peer hints, ports and timestamps enter it: API responses, feature
+ * authorization and local-agent admission are deliberately excluded.
+ */
+data class ProtonConnectionCache(
+    val permissionsAt: Long = 0,
+    val directoryAt: Long = 0,
+    val peers: List<ProtonNode> = emptyList(),
+    val configAt: Long = 0,
+    val udpPorts: List<Int> = emptyList(),
+    val directoryComplete: Boolean = false,
+    val directoryLastModified: String? = null,
+) {
+    private fun invalid(): Nothing {
+        throw ProtonFailure("invalid_record")
+    }
+
+    fun permissionsFresh(now: Long): Boolean = cacheFresh(permissionsAt, now)
+
+    fun permissionsRefreshDue(now: Long): Boolean = !permissionsFresh(now)
+
+    fun directoryRefreshDue(now: Long): Boolean = !cacheFresh(directoryAt, now)
+
+    fun configFresh(now: Long): Boolean = udpPorts.isNotEmpty() && cacheFresh(configAt, now)
+
+    fun configRefreshDue(now: Long): Boolean = !configFresh(now)
+
+    fun setConfig(ports: List<Int>, now: Long): ProtonConnectionCache {
+        val base = if (udpPorts != ports) invalidateDirectory() else this
+        return base.copy(udpPorts = ports.toList(), configAt = now)
+    }
+
+    fun invalidateDirectory(): ProtonConnectionCache =
+        copy(directoryAt = 0, peers = emptyList(), directoryComplete = false, directoryLastModified = null)
+
+    /** An opaque validator is usable only for a complete, non-empty, non-future snapshot. */
+    fun directoryValidator(now: Long): String? {
+        if (!directoryComplete || peers.isEmpty() || directoryAt <= 0 || now < directoryAt) return null
+        return directoryLastModified
+    }
+
+    fun peer(selected: String?, now: Long): ProtonNode? {
+        if (!cacheFresh(directoryAt, now)) return null
+        return if (selected != null) {
+            peers.firstOrNull { it.meta.id == selected }
+        } else {
+            peers.firstOrNull()
+        }
+    }
+
+    fun setDirectory(nodes: List<ProtonNode>, selected: String?, now: Long): ProtonConnectionCache {
+        var next = copy(
+            peers = nodes.take(MAX_CATALOG_NODES),
+            directoryComplete = nodes.size <= MAX_CATALOG_NODES,
+            directoryLastModified = null,
+        )
+        while (peerBytes(next.peers) > PROTON_MAX_PEER_BYTES) {
+            val (shrunk, changed) = next.shrink(selected)
+            if (!changed) break
+            next = shrunk
+        }
+        val selectedNode = selected?.let { id -> nodes.firstOrNull { it.meta.id == id } }
+        if (selectedNode != null && next.peers.none { it.meta.id == selectedNode.meta.id }) {
+            val kept = if (next.peers.size == MAX_CATALOG_NODES) next.peers.dropLast(1) else next.peers
+            next = next.copy(peers = kept + selectedNode)
+        }
+        return next.copy(directoryAt = now)
+    }
+
+    /** Halves the peer list while preserving the selected peer; false when nothing could shrink. */
+    fun shrink(selected: String?): Pair<ProtonConnectionCache, Boolean> {
+        if (peers.size <= 2) return this to false
+        val chosen = selected?.let { id -> peers.firstOrNull { it.meta.id == id } }
+        var kept = peers.take(peers.size / 2)
+        if (chosen != null && kept.none { it.meta.id == chosen.meta.id }) kept = kept + chosen
+        return copy(
+            peers = kept,
+            directoryComplete = false,
+            directoryLastModified = null,
+        ) to true
+    }
+
+    fun validate() {
+        if (permissionsAt < 0 || directoryAt < 0 || peers.size > MAX_CATALOG_NODES ||
+            configAt < 0 || udpPorts.size > 32 || udpPorts.any { it !in 1..65535 } ||
+            (directoryLastModified != null && !validDirectoryValidator(directoryLastModified)) ||
+            peerBytes(peers) > PROTON_MAX_PEER_BYTES + 4096
+        ) {
+            invalid()
+        }
+        val ids = HashSet<String>()
+        for (peer in peers) {
+            try {
+                peer.validate()
+            } catch (_: ProtonFailure) {
+                invalid()
+            }
+            if (!ids.add(peer.meta.id)) invalid()
+        }
+    }
+
+    fun toJson(): JSONObject {
+        val array = JSONArray()
+        for (peer in peers) array.put(peer.toJson())
+        val ports = JSONArray()
+        for (port in udpPorts) ports.put(port)
+        return JSONObject()
+            .put("permissionsAt", permissionsAt)
+            .put("directoryAt", directoryAt)
+            .put("peers", array)
+            .put("configAt", configAt)
+            .put("udpPorts", ports)
+            .put("directoryComplete", directoryComplete)
+            .put("directoryLastModified", directoryLastModified ?: JSONObject.NULL)
+    }
+
+    companion object {
+        private fun peerBytes(peers: List<ProtonNode>): Int {
+            val array = JSONArray()
+            for (peer in peers) array.put(peer.toJson())
+            return array.toString().toByteArray(Charsets.UTF_8).size
+        }
+
+        private fun parsePeer(value: JSONObject): ProtonNode? {
+            val id = value.stringOrNull("id") ?: return null
+            val name = value.stringOrNull("name") ?: return null
+            val country = value.stringOrNull("country") ?: return null
+            val city = value.stringOrNull("city") ?: return null
+            val load = value.intField("load") ?: return null
+            val stateKnown = value.has("state") && !value.isNull("state")
+            val state = if (stateKnown) value.stringOrNull("state") ?: return null else ""
+            val domain = value.stringOrNull("domain") ?: return null
+            val host = value.stringOrNull("host") ?: return null
+            val port = value.intField("port") ?: return null
+            val publicKey = value.stringOrNull("publicKey") ?: return null
+            val label = if (value.has("label") && !value.isNull("label")) {
+                value.stringOrNull("label") ?: return null
+            } else {
+                null
+            }
+            val node = ProtonNode(
+                meta = ProtonNodeMeta(id, name, country, city, load),
+                state = state,
+                domain = domain,
+                host = host,
+                port = port,
+                publicKey = publicKey,
+                label = label,
+                stateKnown = stateKnown,
+            )
+            return try {
+                node.validate(); node
+            } catch (_: ProtonFailure) {
+                null
+            }
+        }
+
+        fun fromJson(value: JSONObject): ProtonConnectionCache? {
+            val permissionsAt = value.longField("permissionsAt") ?: return null
+            val directoryAt = value.longField("directoryAt") ?: return null
+            val peersArray = value.optJSONArray("peers") ?: return null
+            if (peersArray.length() > MAX_CATALOG_NODES) return null
+            val peers = ArrayList<ProtonNode>(peersArray.length())
+            for (index in 0 until peersArray.length()) {
+                val item = peersArray.optJSONObject(index) ?: return null
+                peers.add(parsePeer(item) ?: return null)
+            }
+            val configAt = if (value.has("configAt")) value.longField("configAt") ?: return null else 0L
+            val portsArray = if (value.has("udpPorts")) value.optJSONArray("udpPorts") ?: return null else JSONArray()
+            if (portsArray.length() > 32) return null
+            val ports = ArrayList<Int>(portsArray.length())
+            for (index in 0 until portsArray.length()) {
+                ports.add(portsArray.optInt(index, -1).takeIf { it in 1..65535 } ?: return null)
+                if (portsArray.opt(index) !is Number) return null
+            }
+            val complete = if (value.has("directoryComplete")) {
+                value.boolOrNull("directoryComplete") ?: return null
+            } else {
+                false
+            }
+            val lastModified = if (value.has("directoryLastModified") && !value.isNull("directoryLastModified")) {
+                value.stringOrNull("directoryLastModified") ?: return null
+            } else {
+                null
+            }
+            return ProtonConnectionCache(
+                permissionsAt = permissionsAt,
+                directoryAt = directoryAt,
+                peers = peers,
+                configAt = configAt,
+                udpPorts = ports,
+                directoryComplete = complete,
+                directoryLastModified = lastModified,
+            )
+        }
+    }
+}
+
 data class ProtonRecord(
     val version: Int = 2,
     val id: String,
@@ -77,6 +287,7 @@ data class ProtonRecord(
     val tunnelSeed: String? = null,
     val keyRecoveryAt: Long = 0,
     val permissionsAt: Long,
+    val connectionCache: ProtonConnectionCache? = null,
 ) {
     private fun invalid(): Nothing {
         throw ProtonFailure("invalid_record")
@@ -116,15 +327,20 @@ data class ProtonRecord(
             if (!validToken(item.session.uid) || !validToken(item.session.accessToken)) invalid()
             if (!rotationPending && item.session.uid == session.uid) invalid()
         }
+        connectionCache?.let {
+            if (version !in 4..5) invalid()
+            it.validate()
+        }
     }
 
     /** The server this record is set to; empty or null means Automatic. */
     fun selectedServer(): String? =
-        serverId ?: if (version == 1) node.meta.id.split(":").first() else null
+        if (version == 1) node.meta.id.split(":").first() else serverId
 
     fun summary(): AccountSummary {
         val server = selectedServer()
-        val nodeName = serverCatalog.firstOrNull { it.id == server }?.name ?: ""
+        val nodeName = serverCatalog.firstOrNull { it.id == server }?.name
+            ?: if (server != null) node.meta.name else ""
         return AccountSummary(
             id = id,
             name = name,
@@ -174,6 +390,9 @@ data class ProtonRecord(
             .put("tunnelSeed", tunnelSeed ?: JSONObject.NULL)
             .put("keyRecoveryAt", keyRecoveryAt)
             .put("permissionsAt", permissionsAt)
+            .apply {
+                if (connectionCache != null) put("connectionCache", connectionCache.toJson())
+            }
     }
 
     companion object {
@@ -244,6 +463,12 @@ data class ProtonRecord(
             }
             val keyRecoveryAt = value.longField("keyRecoveryAt") ?: 0L
             val permissionsAt = value.longField("permissionsAt") ?: return null
+            val connectionCache = if (value.has("connectionCache") && !value.isNull("connectionCache")) {
+                val cache = value.optJSONObject("connectionCache") ?: return null
+                ProtonConnectionCache.fromJson(cache) ?: return null
+            } else {
+                null
+            }
             return ProtonRecord(
                 version = version,
                 id = id,
@@ -266,6 +491,7 @@ data class ProtonRecord(
                 tunnelSeed = tunnelSeed,
                 keyRecoveryAt = keyRecoveryAt,
                 permissionsAt = permissionsAt,
+                connectionCache = connectionCache,
             )
         }
     }
@@ -310,6 +536,23 @@ internal fun JSONObject.toSession(): ProtonSession? {
         session.validate(); session
     } catch (_: ProtonFailure) {
         null
+    }
+}
+
+/** An exclusive per-account lease file, released when its operation ends. */
+class ProtonLease internal constructor(
+    private val channel: FileChannel,
+    private val lock: FileLock,
+) : AutoCloseable {
+    override fun close() {
+        try {
+            lock.release()
+        } catch (_: Exception) {
+        }
+        try {
+            channel.close()
+        } catch (_: Exception) {
+        }
     }
 }
 
@@ -464,7 +707,7 @@ class ProtonStore(private val dir: File, private val cipher: ProtonCipher) {
 
     fun records(): List<ProtonRecord> = locked { allLocked() }
 
-    fun summaries(): List<AccountSummary> = unlocked {
+    fun summaries(selected: String?): List<AccountSummary> = unlocked {
         val records = ArrayList<ProtonRecord>()
         for (id in idsLocked()) {
             try {
@@ -472,12 +715,30 @@ class ProtonStore(private val dir: File, private val cipher: ProtonCipher) {
             } catch (_: ProtonFailure) {
             }
         }
-        val byUser = records.groupBy { it.session.userId }
-        records.map { record ->
-            val related = byUser[record.session.userId].orEmpty().map { it.id }
-            record.summary().copy(relatedIds = related)
+        val out = ArrayList<AccountSummary>()
+        while (records.isNotEmpty()) {
+            val record = records.removeAt(records.size - 1)
+            val related = ArrayList<ProtonRecord>()
+            related.add(record)
+            var index = 0
+            while (index < records.size) {
+                if (records[index].session.userId == record.session.userId) {
+                    related.add(records.removeAt(index))
+                } else {
+                    index += 1
+                }
+            }
+            related.sortWith(
+                compareBy<ProtonRecord>({ selected != it.id }, { it.rotationPending }, { it.version == 1 })
+                    .thenByDescending { it.expiresAt }
+                    .thenBy { it.id },
+            )
+            out.add(related[0].summary().copy(relatedIds = related.map { it.id }))
         }
+        out
     }
+
+    fun summaries(): List<AccountSummary> = summaries(null)
 
     /** Ids sharing this record's Proton user id, the record itself included. */
     fun relatedIds(id: String): List<String> = locked {
@@ -495,15 +756,33 @@ class ProtonStore(private val dir: File, private val cipher: ProtonCipher) {
             if (isSymlink(path) || (path.exists() && !path.isFile)) {
                 throw ProtonFailure("secure_storage_failed")
             }
-            val plain = record.toJson().toString().toByteArray(Charsets.UTF_8)
-            if (plain.size > MAX_RECORD_PLAINTEXT_BYTES) throw ProtonFailure("secure_storage_failed")
-            val sealed = try {
-                cipher.seal(record.id, plain)
-            } catch (_: Exception) {
-                throw ProtonFailure("secure_storage_failed")
-            }
-            if (sealed.isEmpty() || sealed.size > MAX_RECORD_CIPHERTEXT_BYTES) {
-                throw ProtonFailure("secure_storage_failed")
+            var candidate = record
+            val sealed: ByteArray
+            while (true) {
+                val plain = candidate.toJson().toString().toByteArray(Charsets.UTF_8)
+                if (plain.size <= MAX_RECORD_PLAINTEXT_BYTES) {
+                    val sealedCandidate = try {
+                        cipher.seal(record.id, plain)
+                    } catch (_: Exception) {
+                        throw ProtonFailure("secure_storage_failed")
+                    }
+                    if (sealedCandidate.isEmpty()) throw ProtonFailure("secure_storage_failed")
+                    if (sealedCandidate.size <= MAX_RECORD_CIPHERTEXT_BYTES) {
+                        sealed = sealedCandidate
+                        break
+                    }
+                }
+                val selected = candidate.selectedServer()
+                val cache = candidate.connectionCache
+                if (cache != null) {
+                    val (shrunk, changed) = cache.shrink(selected)
+                    if (changed) {
+                        candidate = candidate.copy(connectionCache = shrunk)
+                        continue
+                    }
+                }
+                if (candidate.connectionCache == null) throw ProtonFailure("secure_storage_failed")
+                candidate = candidate.copy(connectionCache = null)
             }
             val temp = try {
                 File.createTempFile(".proton-", ".tmp", dir)
@@ -526,7 +805,48 @@ class ProtonStore(private val dir: File, private val cipher: ProtonCipher) {
                 temp.delete()
                 throw ProtonFailure("secure_storage_failed")
             }
+            // The rename is not committed until the directory entry is durable.
+            try {
+                FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { channel ->
+                    channel.force(true)
+                }
+            } catch (_: Exception) {
+                throw ProtonFailure("secure_storage_failed")
+            }
         }
+    }
+
+    /**
+     * Nonblocking per-account lease held across one account operation. Busy is
+     * refused immediately with session_busy; the catalogue lock is separate.
+     */
+    fun lease(id: String): ProtonLease {
+        prepare()
+        val leaseFile = File(dir, "$id.lease")
+        val channel = try {
+            RandomAccessFile(leaseFile, "rw").channel
+        } catch (_: Exception) {
+            throw ProtonFailure("secure_storage_failed")
+        }
+        val lock = try {
+            channel.tryLock()
+        } catch (_: OverlappingFileLockException) {
+            null
+        } catch (_: Exception) {
+            try {
+                channel.close()
+            } catch (_: Exception) {
+            }
+            throw ProtonFailure("secure_storage_failed")
+        }
+        if (lock == null) {
+            try {
+                channel.close()
+            } catch (_: Exception) {
+            }
+            throw ProtonFailure("session_busy")
+        }
+        return ProtonLease(channel, lock)
     }
 
     fun delete(id: String) {

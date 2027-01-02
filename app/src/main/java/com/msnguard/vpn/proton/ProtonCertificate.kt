@@ -21,7 +21,9 @@ internal object ProtonCertificate {
     private const val BEGIN = "-----BEGIN CERTIFICATE-----"
     private const val END = "-----END CERTIFICATE-----"
 
-    private fun invalid(): Nothing = throw ProtonFailure("invalid_certificate")
+    private class Rejected(val reason: String) : Exception()
+
+    private fun invalid(): Nothing = throw Rejected("invalid_proton_certificate")
 
     private fun bodyChar(c: Char): Boolean =
         (c in 'A'..'Z') || (c in 'a'..'z') || (c in '0'..'9') || c == '+' || c == '/' || c == '='
@@ -73,32 +75,64 @@ internal object ProtonCertificate {
         return certificates
     }
 
-    /**
-     * Throws [ProtonFailure] with the reason of the first structural rule the
-     * chain breaks: format, leaf key, then the response times. The device wall
-     * clock is never used to reject a fresh certificate; like the reference
-     * lifecycle, validity is measured from the local issue time. When the
-     * clock puts the grant in the past, the leaf's own lifetime anchors it to
-     * `now` and returns the effective (expiresAt, refreshAt) pair.
-     */
-    fun validate(chain: String, localPublic: ByteArray, expiresAt: Long, refreshAt: Long, now: Long): Pair<Long, Long> {
+    private fun validateInternal(chain: String, localPublic: ByteArray, expiresAt: Long, refreshAt: Long, now: Long): Pair<Long, Long> {
         val leaf = parseChain(chain)[0]
-        val spki = leaf.subjectPublicKeyInfo
-        if (spki.algorithm.algorithm != EdECObjectIdentifiers.id_Ed25519) invalid()
+        val spki = try {
+            leaf.subjectPublicKeyInfo
+        } catch (_: Exception) {
+            invalid()
+        }
+        if (spki.algorithm.algorithm != EdECObjectIdentifiers.id_Ed25519) {
+            throw Rejected("proton_certificate_key_mismatch")
+        }
         val raw = spki.publicKeyData.bytes
-        if (raw.size != 32 || !MessageDigest.isEqual(raw, localPublic)) invalid()
+        if (raw.size != 32 || !MessageDigest.isEqual(raw, localPublic)) {
+            throw Rejected("proton_certificate_key_mismatch")
+        }
         val notBefore = leaf.notBefore.time / 1000
         val notAfter = leaf.notAfter.time / 1000
-        if (notAfter <= notBefore) throw ProtonFailure("certificate_time")
-        if (notAfter != expiresAt) throw ProtonFailure("certificate_time")
-        if (refreshAt >= expiresAt) throw ProtonFailure("certificate_time")
-        if (notBefore > refreshAt) throw ProtonFailure("certificate_time")
-        if (expiresAt <= now) {
-            val lifetime = notAfter - notBefore
-            val refreshDelay = refreshAt - notBefore
-            if (refreshDelay <= 0 || refreshDelay >= lifetime) throw ProtonFailure("certificate_time")
-            return (now + lifetime) to (now + refreshDelay)
+        if (notBefore > now || notAfter <= now) {
+            throw Rejected("proton_certificate_expired_or_not_yet_valid")
         }
+        if (notAfter != expiresAt || refreshAt >= expiresAt) {
+            throw Rejected("proton_certificate_time_mismatch")
+        }
+        if (notBefore > refreshAt) throw Rejected("proton_certificate_time_mismatch")
+        if (refreshAt <= now) throw Rejected("proton_certificate_refresh_due")
         return expiresAt to refreshAt
     }
+
+    /**
+     * Validates the leaf and the response times exactly as the reference
+     * certificate validator does: the leaf must be currently valid on the
+     * device clock (`notBefore <= now < notAfter`), `ExpirationTime` must equal
+     * the leaf's `notAfter`, `RefreshTime` must be before the expiration and
+     * not before the leaf's `notBefore`. Every rejection is reported as the
+     * single cryptographic failure reason, including a refresh time already
+     * reached. Nothing is re-anchored: a certificate that expired is refused.
+     */
+    fun validate(chain: String, localPublic: ByteArray, expiresAt: Long, refreshAt: Long, now: Long): Pair<Long, Long> =
+        try {
+            validateInternal(chain, localPublic, expiresAt, refreshAt, now)
+        } catch (_: Rejected) {
+            throw ProtonFailure(ProtonCrypto.FAILURE_REASON)
+        }
+
+    /**
+     * Validation of a cached certificate before reuse: the same rules as
+     * [validate], except that a certificate still inside its validity window
+     * whose refresh time has passed is accepted (renewal happens after
+     * admission rather than blocking connect). Any other rejection is still the
+     * cryptographic failure reason.
+     */
+    fun validateCached(chain: String, localPublic: ByteArray, expiresAt: Long, refreshAt: Long, now: Long): Pair<Long, Long> =
+        try {
+            validateInternal(chain, localPublic, expiresAt, refreshAt, now)
+        } catch (rejected: Rejected) {
+            if (rejected.reason != "proton_certificate_refresh_due") {
+                throw ProtonFailure(ProtonCrypto.FAILURE_REASON)
+            }
+            expiresAt to refreshAt
+        }
+
 }

@@ -1,10 +1,14 @@
 """Renewal, watchdog and status-timer wiring for the real Proton chain.
 
-Renewal closes the gate and the old agent socket, re-dials and reopens the
-agent, then logs Connected. The watchdog polls status every 30 seconds with
-the existing 10 second IO budget, requests Reconnect on a key or name change,
-allows one recovery for the certificate codes and reports explicit errors.
-No version bump and no reference project names are allowed.
+Renewal rotates the certificate first while the old agent and gate stay up,
+then closes the gate and the old agent socket, re-dials and reopens the agent,
+then logs Connected. A transient rotation failure keeps the old certificate and
+only schedules the retry backoff. The watchdog polls status every 30 seconds
+with the existing 10 second IO budget, fails with reauthentication_required
+when the persisted record diverges, requests Reconnect on a tier change or a
+key-changing recovery, allows one recovery for the certificate codes and
+reports explicit errors. No version bump and no reference project names are
+allowed.
 """
 import re
 import unittest
@@ -26,13 +30,22 @@ FORBIDDEN = ("us" + "que", "George" + "Xie")
 
 class ProtonRenewalWatchdogContract(unittest.TestCase):
     def test_files_exist(self):
-        for path in (CONNECT, SEQUENCE, SESSION, CODEC, CERTIFICATE, JVM):
+        for path in (
+            CONNECT,
+            SEQUENCE,
+            SESSION,
+            CODEC,
+            CERTIFICATE,
+            PROTON / "ProtonConnectionSelection.kt",
+            PROTON / "ProtonAgentSession.kt",
+            JVM,
+        ):
             self.assertTrue(path.is_file(), path.name)
 
     def test_version_is_unchanged(self):
         build = BUILD.read_text(encoding="utf-8")
-        self.assertRegex(build, r"versionCode\s*=\s*670\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.68"')
+        self.assertRegex(build, r"versionCode\s*=\s*671\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.69"')
 
     def test_chain_agent_exposes_the_existing_status_poll(self):
         sequence = SEQUENCE.read_text(encoding="utf-8")
@@ -58,28 +71,91 @@ class ProtonRenewalWatchdogContract(unittest.TestCase):
             "seq.deauthorize()",
             "agent.close()",
             "ensureCertificateFn()",
+            "rotateCertificateFn",
             "agent.authorize()",
             "seq.reauthorize()",
             'log("Proton: Connected")',
             "ProtonCertificate.REFRESH_LEAD",
+            "canKeepOldCertificate(",
+            "keepOldCertificate(",
+            '"credential_expired"',
+            "live.rotationPending",
+            "ProtonWorkflow.transient(",
+            "ProtonWorkflow.unchanged(",
+            '"reauthentication_required"',
         ):
             self.assertIn(needle, connect, needle)
-        renewal = connect[connect.find("fun renewCertificate"):connect.find("fun watchdogTick")]
+        self.assertNotIn("reauthorizeKeptCertificate(", connect)
+        renewal = connect[connect.find("fun renewCertificate"):connect.find("fun recoverAfterGateClosed")]
         order = [
+            renewal.index("rotateCertificateFn"),
+            renewal.index("ensureCertificateFn()"),
             renewal.index("seq.deauthorize()"),
             renewal.index("agent.close()"),
-            renewal.index("ensureCertificateFn()"),
             renewal.index("agent.authorize()"),
             renewal.index("seq.reauthorize()"),
             renewal.index('log("Proton: Connected")'),
         ]
         self.assertEqual(order, sorted(order))
+        kept = connect[connect.find("fun keepOldCertificate"):connect.find("fun watchdogTick")]
+        for needle in ("renewalRetryAt", "renewalRetryDelay", "ChainLimits.RETRY_MAX_SECONDS", "ProtonWatchResult(connected = true)"):
+            self.assertIn(needle, kept, needle)
+        self.assertNotIn("deauthorize", kept.split("ProtonWatchResult(connected = true)")[0])
+        self.assertNotIn("agent.close", kept)
 
-    def test_watchdog_requests_reconnect_on_key_or_name_change(self):
+    def test_renewal_retry_backoff_uses_the_shared_limits(self):
+        connect = CONNECT.read_text(encoding="utf-8")
+        self.assertIn("ChainLimits.RENEWAL_RETRY_SECONDS", connect)
+        self.assertIn("ChainLimits.METADATA_RETRY_SECONDS", connect)
+        self.assertIn("ChainLimits.RETRY_MAX_SECONDS", connect)
+        self.assertIn("renewalRetryAt", connect)
+        self.assertIn("metadataRetryAt", connect)
+        self.assertIn("metadataRefreshRunsWhenCacheStaleAndBacksOffOnTransientFailure", JVM.read_text(encoding="utf-8"))
+
+    def test_connected_metadata_refresh_and_cache_rules(self):
+        workflow = (PROTON / "ProtonWorkflow.kt").read_text(encoding="utf-8")
+        engine = (PROTON / "ProtonEngine.kt").read_text(encoding="utf-8")
+        directory = (PROTON / "ProtonDirectory.kt").read_text(encoding="utf-8")
+        store = (PROTON / "ProtonStore.kt").read_text(encoding="utf-8")
+        self.assertIn("fun refreshMetadata(", workflow)
+        self.assertIn("cache.peers.any { !it.stateKnown }", workflow)
+        self.assertIn('throw ProtonFailure("account_tier_changed")', workflow)
+        self.assertIn("access.record = access.record.copy(connectionCache = null)", workflow)
+        self.assertIn("fun rotateConnection(", engine)
+        self.assertIn("fun refreshConnection(", engine)
+        self.assertIn("val stateKnown: Boolean = true", directory)
+        self.assertIn("if (stateKnown) value.put(\"state\", state)", directory)
+        self.assertIn("val stateKnown = value.has(\"state\") && !value.isNull(\"state\")", store)
+        accounts = (ROOT / "app/src/test/java/com/msnguard/vpn/ProtonAccountsTest.kt").read_text(encoding="utf-8")
+        for name in (
+            "prepareConnectionInvalidatesAStateLessDirectoryCacheForAutomaticSelection",
+            "prepareConnectionKeepsAFreshKnownStateDirectoryCache",
+            "refreshConnectionClearsTheCacheOnANonTransientFailure",
+            "refreshConnectionKeepsTheCacheOnATransientFailure",
+        ):
+            self.assertIn(name, accounts, name)
+
+    def test_connect_time_interaction_is_no_interaction(self):
+        main = MAIN.read_text(encoding="utf-8")
+        at = main.find("val interaction = object : ProtonInteraction {")
+        self.assertGreaterEqual(at, 0)
+        block = main[at:main.find("var carrierStarted = false", at)]
+        self.assertIn("override fun phase(name: String) = Unit", block)
+        self.assertEqual(block.count('throw ProtonFailure("reauthentication_required")'), 2)
+        self.assertNotIn("verification_unavailable", block)
+        self.assertIn("engine.rotateConnection(", main)
+        self.assertIn("engine.refreshConnection(", main)
+
+    def test_watchdog_requests_reconnect_on_tier_change_or_key_changing_recovery(self):
         connect = CONNECT.read_text(encoding="utf-8")
         self.assertIn('log("Proton: Reconnect")', connect)
         self.assertIn("liveRecord()", connect)
         self.assertRegex(connect, r"reconnect\s*=\s*true")
+        self.assertIn("ProtonWorkflow.unchanged(record, live)", connect)
+        self.assertIn('failWatch(null, "reauthentication_required")', connect)
+        self.assertIn('if (e.reason == "account_tier_changed") return reconnectWatch()', connect)
+        self.assertEqual(connect.count('if (e.reason == "account_tier_changed") return reconnectWatch()'), 2)
+        self.assertIn("if (keyRecovered) return reconnectWatch()", connect)
 
     def test_one_recovery_for_the_certificate_codes(self):
         connect = CONNECT.read_text(encoding="utf-8")
@@ -111,9 +187,14 @@ class ProtonRenewalWatchdogContract(unittest.TestCase):
         for name in (
             "certificateRenewalClosesRedialsReopensGateAndLogsConnected",
             "statusPollUsesTheOpenAgentAndReportsExplicitFailureWithoutRetry",
-            "keyOrNameChangeRequestsReconnectWithoutPollingTheAgent",
+            "recordDivergenceFailsReauthenticationAndNameChangeIsIgnored",
+            "accountTierChangeOnRenewalOrMetadataRequestsReconnect",
+            "keyChangingRecoveryRequestsReconnectWithoutAuthorizingTheOldTunnel",
             "certificatePollCodeGetsOneRecoveryThenFailsExplicitly",
             "renewalCertificateFailureIsExplicitAndDisconnectsInOrder",
+            "expiredCertificateFailsExplicitlyBeforeRenewal",
+            "transientRenewalFailureKeepsConnectionAndRetriesWithBackoff",
+            "metadataRefreshRunsWhenCacheStaleAndBacksOffOnTransientFailure",
         ):
             self.assertIn(name, test, name)
 

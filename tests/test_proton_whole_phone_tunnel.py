@@ -1,4 +1,4 @@
-"""Pins for the Proton whole-phone stage after gate open (3.5.68 / 670).
+"""Pins for the Proton whole-phone stage after gate open (3.5.69 / 671).
 
 Reference order: carrier first, certificate through carrier, inner connect,
 agent gate open, then the Android device TUN. The stage lives in the chain
@@ -21,10 +21,10 @@ FORBIDDEN = ("us" + "que", "clu" + "vex", "George" + "Xie")
 
 
 class ProtonWholePhoneTunnel(unittest.TestCase):
-    def test_version_is_3_5_68_code_670(self):
+    def test_version_is_3_5_69_code_671(self):
         build = BUILD.read_text(encoding="utf-8")
-        self.assertIn('versionName = "3.5.68"', build)
-        self.assertIn("versionCode = 670", build)
+        self.assertIn('versionName = "3.5.69"', build)
+        self.assertIn("versionCode = 671", build)
 
     def test_whole_phone_step_follows_gate_open(self):
         text = SEQ.read_text(encoding="utf-8")
@@ -63,7 +63,7 @@ class ProtonWholePhoneTunnel(unittest.TestCase):
             'const val ACTION_PROTON_TUN_STOP = "com.msnguard.vpn.PROTON_TUN_STOP"',
             "private fun startProtonDeviceTunnel()",
             ".establish() ?: error(\"Android could not establish the VPN interface\")",
-            "TunEngineManager.start(this, tun!!, CoreConfig.SOCKS_PORT, mtu = mtu)",
+            "TunEngineManager.start(this, tun!!, CoreConfig.SOCKS_PORT, mtu = mtu, proton = true)",
             "protonTunState = \"ready\"",
             "protonTunState = \"failed\"",
             "sendStatus(STATUS_CONNECTED",
@@ -72,6 +72,18 @@ class ProtonWholePhoneTunnel(unittest.TestCase):
         at = text.index("private fun startProtonDeviceTunnel()")
         block = text[at:text.index("private fun startTunnel(config: String)", at)]
         self.assertNotIn("NativeCore.start", block)
+
+    def test_proton_whole_phone_engine_is_pinned_to_hev(self):
+        tun = (APP / "TunEngine.kt").read_text(encoding="utf-8")
+        at = tun.index("if (proton) {")
+        block = tun[at:tun.index("// SHARD always uses Hev", at)]
+        self.assertIn("HevEngine.start(fd, socksPort, mtu, dnsOnly)", block)
+        self.assertNotIn("current(ctx)", block)
+        self.assertNotIn("LegacyEngine", block)
+        self.assertNotIn("ZeptunEngine", block)
+        self.assertIn("no engine fallback", block)
+        self.assertIn("saved engine preference unchanged", block)
+        self.assertLess(at, tun.index("val engine = if (forceLegacy) LegacyEngine else current(ctx)"))
 
     def test_activity_requests_consent_and_starts_device_tunnel(self):
         main = MAIN.read_text(encoding="utf-8")

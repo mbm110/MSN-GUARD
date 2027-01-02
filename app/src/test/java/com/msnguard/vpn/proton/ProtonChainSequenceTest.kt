@@ -100,7 +100,7 @@ class ProtonChainSequenceTest {
     fun manualNodeUnavailableIsExplicit() {
         val seq = sequence(carrier = FakeCarrier(selection = SelectionResult(false, false)))
         seq.advance()
-        assertEquals("node_unavailable", reasonOf { seq.advance() })
+        assertEquals("selected_server_unavailable", reasonOf { seq.advance() })
         assertEquals(ChainStep.SELECTION_PROBE, seq.step)
     }
 

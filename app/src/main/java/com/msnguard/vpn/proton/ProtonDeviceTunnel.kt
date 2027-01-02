@@ -55,12 +55,31 @@ object ProtonDeviceTunnel {
 
     fun stop(context: Context) {
         val app = context.applicationContext
-        runCatching {
+        val wasActive = MsnGuardVpnService.protonTunState == STATE_READY ||
+            MsnGuardVpnService.protonTunState == STATE_STARTING
+        val sent = runCatching {
             app.startService(
                 Intent(app, MsnGuardVpnService::class.java)
                     .setAction(MsnGuardVpnService.ACTION_PROTON_TUN_STOP)
             )
+        }.isSuccess
+        if (!wasActive || !sent) {
+            MsnGuardVpnService.protonTunState = ""
+            return
         }
-        MsnGuardVpnService.protonTunState = ""
+        // Wait for the service to finish stopping the TUN before a reconnect can
+        // start a new one; clearing the state first raced the teardown.
+        val deadline = System.currentTimeMillis() +
+            TimeUnit.SECONDS.toMillis(ChainLimits.IO_BUDGET_SECONDS)
+        while (System.currentTimeMillis() < deadline) {
+            if (MsnGuardVpnService.protonTunState.isEmpty()) return
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return
+            }
+        }
+        ConnectionLog.record("Proton: WHOLE_PHONE device tunnel stop timed out")
     }
 }

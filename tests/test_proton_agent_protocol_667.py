@@ -1,4 +1,4 @@
-"""Pins for the Proton local-agent post-TLS protocol (3.5.68 / 670).
+"""Pins for the Proton local-agent post-TLS protocol (3.5.69 / 671).
 
 After TLS the client asks for status with status-get, sends features-set only
 after the first status, then sends another status-get and keeps reading until
@@ -22,8 +22,8 @@ FORBIDDEN = ("us" + "que", "George" + "Xie")
 class ProtonAgentProtocolContract(unittest.TestCase):
     def test_version_is_3_5_65_code_668(self):
         build = BUILD.read_text(encoding="utf-8")
-        self.assertRegex(build, r"versionCode\s*=\s*670\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.68"')
+        self.assertRegex(build, r"versionCode\s*=\s*671\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.69"')
 
     def test_authorize_sends_status_get_before_features_set(self):
         session = SESSION.read_text(encoding="utf-8")

@@ -33,6 +33,13 @@ object ProtonAgentCodec {
 
     private val CERTIFICATE_CODES = setOf(86101, 86102, 86105)
 
+    /** The certificate rotation code used for a client-certificate TLS alert. */
+    const val TLS_ALERT_RECOVERY_CODE = 86101
+
+    /** Only a server alert about our client certificate earns credential recovery. */
+    fun tlsAlertRecovery(alert: String): Boolean =
+        alert == "unknown_ca" || alert == "certificate_expired"
+
     /** Wraps [body] in a 4-byte big-endian length prefix. Rejects empty or oversize bodies. */
     fun encodeFrame(body: ByteArray): ByteArray {
         if (body.isEmpty() || body.size > MAX_FRAME) throw ProtonFailure(REASON_PROTOCOL)

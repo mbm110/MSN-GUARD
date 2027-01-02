@@ -3010,8 +3010,8 @@ class MsnGuardVpnService : VpnService(), NativeCore.CoreCallback, PsiphonTunnel.
                 startProtonDeviceTunnel()
             }
             ACTION_PROTON_TUN_STOP -> {
-                protonTunState = ""
                 stopTunnel()
+                protonTunState = ""
             }
             ACTION_V2_REFUSAL_BACK -> {
                 // 3.5.59 item 3: the notification's Back after a refused V2 start.
@@ -6467,7 +6467,7 @@ ConnectionLog.record("MTU: $foxyMtu for FOXY")
                     .applySplitTunneling()
                     .establish() ?: error("Android could not establish the VPN interface")
                 vpnModeActive.set(true)
-                if (!TunEngineManager.start(this, tun!!, CoreConfig.SOCKS_PORT, mtu = mtu)) {
+                if (!TunEngineManager.start(this, tun!!, CoreConfig.SOCKS_PORT, mtu = mtu, proton = true)) {
                     error("Could not start device routing")
                 }
                 activeSocksPort = CoreConfig.SOCKS_PORT

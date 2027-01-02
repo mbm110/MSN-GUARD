@@ -1,13 +1,12 @@
-"""Proton certificate expiry refresh and detailed connect logging.
+"""Proton certificate validation and detailed connect logging.
 
-Device evidence 2026-12-31 13:14: guest setup succeeded, locations loaded,
-carrier ready, then CERTIFICATE failed certificate_expired. The validator
-compared the leaf's absolute notBefore/notAfter with the device wall clock and
-dead-ended. The reference lifecycle measures validity from the local issue time,
-refreshes before connect, and keeps a still-usable certificate on a transient
-refresh failure. Logging must cover guest registration, location count,
-selection, carrier readiness, certificate state and every chain stage without
-any secret material.
+The reference certificate validator checks the leaf against the device wall
+clock (notBefore <= now < notAfter), binds the API times to the leaf, and
+reports every rejection as one cryptographic failure reason. A cached
+certificate past its refresh time is accepted until it actually expires. A
+still-usable certificate is kept on a transient refresh failure. Logging must
+cover guest registration, location count, selection, carrier readiness,
+certificate state and every chain stage without any secret material.
 """
 import re
 import unittest
@@ -51,21 +50,20 @@ def fn(text, signature):
 class ProtonCertificateExpiredFix(unittest.TestCase):
     def test_version_is_not_bumped_in_this_piece(self):
         build = src(BUILD)
-        self.assertIn('versionName = "3.5.68"', build)
-        self.assertIn("versionCode = 670", build)
+        self.assertIn('versionName = "3.5.69"', build)
+        self.assertIn("versionCode = 671", build)
 
-    def test_validator_never_dead_ends_on_the_device_wall_clock(self):
+    def test_validator_uses_wall_clock_and_reference_failure_reason(self):
         c = src(CERT)
-        self.assertNotIn('"certificate_expired"', c,
-                         "a fresh certificate must never be rejected as expired by the local clock")
-        self.assertNotIn("notAfter <= now", c)
-        self.assertNotIn("notBefore > now", c)
-        self.assertNotIn("refreshAt <= now", c)
-        self.assertIn("expiresAt <= now", c,
-                      "a certificate that looks past its absolute expiry is anchored to the local issue time")
-        validate = fn(c, "    fun validate(")
-        self.assertIn("notAfter - notBefore", validate)
-        self.assertIn("now + lifetime", validate)
+        self.assertIn("notBefore > now || notAfter <= now", c)
+        self.assertIn("refreshAt <= now", c)
+        self.assertIn("throw Rejected(\"proton_certificate_refresh_due\")", c)
+        self.assertIn("throw ProtonFailure(ProtonCrypto.FAILURE_REASON)", c)
+        self.assertNotIn("expiresAt <= now", c)
+        self.assertNotIn("notAfter - notBefore", c)
+        self.assertNotIn("now + lifetime", c)
+        self.assertIn("validateCached(", c)
+        self.assertIn("\"proton_certificate_refresh_due\"", c)
 
     def test_workflow_refreshes_expired_or_expiring_certificate_before_connect(self):
         cert = fn(src(WORKFLOW), "    fun certificate(")
@@ -82,7 +80,8 @@ class ProtonCertificateExpiredFix(unittest.TestCase):
         self.assertLess(cert.index("Proton: certificate cached"),
                         cert.index("access.certificate("),
                         "a fresh cached certificate returns before any network request")
-        self.assertIn("record.expiresAt > now", cert,
+        self.assertIn("fun keepsOldCertificate(", src(WORKFLOW))
+        self.assertIn("record.expiresAt > now", src(WORKFLOW),
                       "an old certificate is kept only while it is still usable")
 
     def test_logs_cover_guest_locations_certificate_stages_and_error(self):
@@ -116,10 +115,11 @@ class ProtonCertificateExpiredFix(unittest.TestCase):
     def test_jvm_tests_pin_the_expiry_refresh_cases(self):
         test = src(JVM)
         for name in (
-            "freshCertificateWithFutureNotBeforeIsAcceptedDespiteClockBehind",
-            "freshCertificatePastAbsoluteExpiryUsesLeafLifetime",
+            "freshCertificateWithFutureNotBeforeIsRejectedByWallClock",
+            "expiredCertificateIsRejectedAndNeverAnchored",
             "transientRefreshFailureKeepsAStillValidCertificateAndProceeds",
             "certificateLogsStateAndRefreshWithoutSecrets",
+            "aSendFailureIsNotRetriedByTheApiClient",
         ):
             self.assertIn(f"fun {name}()", test, name)
 

@@ -235,6 +235,9 @@ object ProtonAndroid {
     /** The account picked on the page; a sign-in that finds it prefers its record. */
     @Volatile var selectedId: String? = null
 
+    /** Account ids owned by the live Proton connection; mutations refuse them. */
+    val activeIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     @Volatile private var shared: ProtonEngine? = null
 
     /** One engine per process; its store and cipher are created once. */
@@ -249,6 +252,7 @@ object ProtonAndroid {
                 ProtonOkHttpTransport(),
                 captureDevice(app),
                 selectedId = { ProtonAndroid.selectedId },
+                activeIds = { ProtonAndroid.activeIds.toSet() },
             )
             shared = built
             return built

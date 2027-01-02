@@ -1,4 +1,4 @@
-"""Pins for the Proton local-agent TLS 1.3 mTLS client (3.5.68 / 670).
+"""Pins for the Proton local-agent TLS 1.3 mTLS client (3.5.69 / 671).
 
 Android platform TLS only maps RSA and EC client keys, so the Ed25519 session
 certificate was never presented and the agent answered `certificate_required`.
@@ -25,8 +25,8 @@ FORBIDDEN = ("us" + "que", "clu" + "vex", "George" + "Xie")
 class ProtonAgentTls13Contract(unittest.TestCase):
     def test_version_is_3_5_66_code_668(self):
         build = BUILD.read_text(encoding="utf-8")
-        self.assertRegex(build, r"versionCode\s*=\s*670\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.68"')
+        self.assertRegex(build, r"versionCode\s*=\s*671\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.69"')
 
     def test_tls13_client_uses_aes_128_gcm_sha256_and_x25519(self):
         text = TLS13.read_text(encoding="utf-8")

@@ -62,6 +62,8 @@ import javax.security.auth.x500.X500Principal
  * the fixed ProtonVPN anchors with hostname verification, and verifies the
  * server CertificateVerify (Ed25519, RSA-PSS, ECDSA) and Finished.
  */
+class ProtonTlsAlertException(val alert: String, message: String) : IOException(message)
+
 internal object ProtonTls13 {
     private const val CONTENT_CCS = 0x14
     private const val CONTENT_ALERT = 0x15
@@ -1058,7 +1060,8 @@ internal object ProtonTls13 {
                 eof = true
                 return
             }
-            throw IOException("tls alert ${alertName(description)}")
+            val alert = alertName(description)
+            throw ProtonTlsAlertException(alert, "tls alert ${alertName(description)}")
         }
 
         fun readApplicationByte(): Int = synchronized(readLock) {

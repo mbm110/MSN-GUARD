@@ -55,8 +55,8 @@ class ProtonWiring(unittest.TestCase):
 
     def test_version_is_not_bumped_in_this_piece(self):
         g = src(GRADLE)
-        self.assertIn('versionName = "3.5.68"', g)
-        self.assertIn("versionCode = 670", g)
+        self.assertIn('versionName = "3.5.69"', g)
+        self.assertIn("versionCode = 671", g)
 
     def test_the_door_runs_the_engine_off_the_main_thread(self):
         code = body(fn(src(MAIN), "    private fun protonCommand("))

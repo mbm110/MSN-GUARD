@@ -2,7 +2,7 @@
 
 Branch: proton-account-actions-fix
 
-P-3  ProtonWorkflow.login — acceptSession called after verifyServerProof
+P-3  ProtonWorkflow.login — acceptSession called before verifyServerProof (reference order)
 P-4  ProtonWorkflow.certificate — rotationPending guard before any network call
 P-5  ProtonApi.acceptSession — fills refresh+user before retiring the old session
 P-6  ProtonApi.revokeRetired — session restore moved to finally
@@ -51,7 +51,7 @@ def src(path: Path) -> str:
 # P-3: acceptSession after verifyServerProof in login flow
 # ---------------------------------------------------------------------------
 class P3_AcceptSessionAfterServerProof(unittest.TestCase):
-    """verifyServerProof must be called before acceptSession in the SRP login path."""
+    """The reference login path accepts the session handle before verifying ServerProof."""
 
     def test_verify_server_proof_exists_in_workflow(self):
         code = src(WORKFLOW)
@@ -61,24 +61,15 @@ class P3_AcceptSessionAfterServerProof(unittest.TestCase):
         code = src(WORKFLOW)
         self.assertIn("acceptSession(", code)
 
-    def test_verify_comes_before_accept_in_srp_block(self):
+    def test_accept_comes_before_verify_in_srp_block(self):
         code = src(WORKFLOW)
-        verify_pos = code.index("verifyServerProof(")
-        accept_pos = code.index("acceptSession(")
+        at = code.index("val response = loginRequest(client, \"/auth/v4\"")
+        block = code[at: at + 400]
+        accept_pos = block.index("acceptSession(")
+        verify_pos = block.index("verifyServerProof(")
         self.assertLess(
-            verify_pos, accept_pos,
-            "P-3: verifyServerProof must appear before acceptSession in the login path",
-        )
-
-    def test_no_accept_session_before_verify_server_proof(self):
-        code = src(WORKFLOW)
-        # Confirm there is no acceptSession call prior to verifyServerProof.
-        verify_pos = code.index("verifyServerProof(")
-        pre_verify = code[:verify_pos]
-        self.assertNotIn(
-            "acceptSession(",
-            pre_verify,
-            "P-3: acceptSession must not precede verifyServerProof",
+            accept_pos, verify_pos,
+            "P-3: reference accept_session precedes verify_server_proof in the login path",
         )
 
 

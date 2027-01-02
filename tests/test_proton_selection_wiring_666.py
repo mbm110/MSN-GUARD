@@ -1,10 +1,12 @@
 """Selection-to-connection wiring for the real Proton connect path.
 
 Automatic selection runs inside the connect sequence through the injected
-selector and carrier probe. Manual selection goes through the same selector and
-is never probed or overridden; an unavailable manual node is an explicit error
-with no automatic fallback. A no-response automatic fallback is never cached.
-No version bump and no reference project names are allowed.
+selector and carrier probe. A manual choice or a connection-pinned node is
+resolved from the prepared directory and is never probed or overridden; an
+unavailable selected node is an explicit selected_server_unavailable error with
+no automatic fallback. The chosen node is remembered for the connection. A
+no-response automatic fallback is never cached. No version bump and no
+reference project names are allowed.
 """
 import re
 import unittest
@@ -30,22 +32,30 @@ class ProtonSelectionWiringContract(unittest.TestCase):
 
     def test_version_is_unchanged(self):
         build = BUILD.read_text(encoding="utf-8")
-        self.assertRegex(build, r"versionCode\s*=\s*670\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.68"')
+        self.assertRegex(build, r"versionCode\s*=\s*671\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.69"')
 
-    def test_manual_and_automatic_both_go_through_the_selector(self):
+    def test_manual_and_pinned_selection_bypass_the_selector(self):
         text = CONNECT.read_text(encoding="utf-8")
         self.assertIn("val manual = record.selectedServer()", text)
+        self.assertIn("val pinned = selection?.selected(record.id, manual)", text)
+        self.assertIn("val selected = manual ?: pinned", text)
         self.assertRegex(
             text,
-            r"selector\.choose\(\s*record\.serverCatalog,\s*manual,\s*record\.catalogRevision\s*\)",
+            r"selector\.choose\(\s*record\.serverCatalog,\s*null,\s*record\.catalogRevision\s*\)",
         )
+        self.assertNotIn("selector.choose(record.serverCatalog, manual", text)
         self.assertNotIn("record.serverCatalog.firstOrNull", text)
+        self.assertIn("selection?.remember(record.id, manual, meta.id)", text)
 
-    def test_manual_unavailable_is_explicit_and_never_falls_back(self):
+    def test_selected_node_unavailable_is_explicit_and_never_falls_back(self):
         text = CONNECT.read_text(encoding="utf-8")
-        self.assertIn('throw ProtonFailure("node_unavailable")', text)
-        self.assertRegex(text, r"if\s*\(\s*manual\s*!=\s*null\s*&&\s*meta\s*==\s*null\s*\)")
+        self.assertIn('throw ProtonFailure("selected_server_unavailable")', text)
+        self.assertIn(
+            "record.connectionCache?.peers?.firstOrNull { it.meta.id == selected }?.meta",
+            text,
+        )
+        self.assertNotIn('"node_unavailable"', text)
 
     def test_automatic_fallback_flag_is_reported_and_not_cached(self):
         text = CONNECT.read_text(encoding="utf-8")
@@ -79,8 +89,11 @@ class ProtonSelectionWiringContract(unittest.TestCase):
             "automaticSelectionProbesInsideTheSequenceBetweenCarrierAndCertificate",
             "automaticNoResponseFallbackIsUsedButNotCachedInTheConnectPath",
             "manualSelectionIsNeverProbedOrOverriddenEvenWithWarmAutomaticCache",
-            "manualUnavailableServerIsExplicitNodeUnavailableWithNoFallback",
+            "manualUnavailableServerIsExplicitSelectedServerUnavailableWithNoFallback",
             "automaticWithEmptyCatalogFailsExplicitlyWithoutFallback",
+            "pinnedSelectionSkipsTheSelectorAndNeverProbes",
+            "pinnedMissingNodeFailsSelectedServerUnavailableWithoutProbe",
+            "automaticSelectionRemembersTheChosenNodeForTheConnection",
         ):
             self.assertIn(name, test, name)
 

@@ -29,8 +29,8 @@ class ProtonConnectWiringContract(unittest.TestCase):
 
     def test_version_is_unchanged(self):
         build = BUILD.read_text(encoding="utf-8")
-        self.assertRegex(build, r"versionCode\s*=\s*670\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.68"')
+        self.assertRegex(build, r"versionCode\s*=\s*671\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.69"')
 
     def test_page_two_cell_reaches_the_connect_path(self):
         main = MAIN.read_text(encoding="utf-8")
@@ -77,7 +77,7 @@ class ProtonConnectWiringContract(unittest.TestCase):
             "selector.choose(",
             "\"guest\"",
             "\"login\"",
-            "\"node_unavailable\"",
+            "\"selected_server_unavailable\"",
             "ProtonEndpoint.resolve(",
             "ProtonInnerWireGuard.build(",
             "seq.acceptPlatform()",
@@ -122,8 +122,8 @@ class ProtonConnectWiringContract(unittest.TestCase):
 
     def test_no_apk_or_version_bump_setting(self):
         build = BUILD.read_text(encoding="utf-8")
-        self.assertIn('versionName = "3.5.68"', build)
-        self.assertIn("versionCode = 670", build)
+        self.assertIn('versionName = "3.5.69"', build)
+        self.assertIn("versionCode = 671", build)
 
 
 if __name__ == "__main__":

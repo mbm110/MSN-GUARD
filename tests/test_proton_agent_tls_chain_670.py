@@ -1,4 +1,4 @@
-"""Pins for Proton agent TLS server chain anchoring (3.5.68 / 670).
+"""Pins for Proton agent TLS server chain anchoring (3.5.69 / 671).
 
 The 3.5.67 device log stopped at `tls server chain not anchored` after
 `serverhello tls13`: the custom verifier used the platform
@@ -23,10 +23,10 @@ FORBIDDEN = ("us" + "que", "clu" + "vex", "George" + "Xie")
 
 
 class ProtonAgentTlsChainAnchoringContract(unittest.TestCase):
-    def test_version_is_3_5_68_code_670(self):
+    def test_version_is_3_5_69_code_671(self):
         build = BUILD.read_text(encoding="utf-8")
-        self.assertRegex(build, r"versionCode\s*=\s*670\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.68"')
+        self.assertRegex(build, r"versionCode\s*=\s*671\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.69"')
 
     def test_signature_verification_uses_bouncycastle_not_platform_verify(self):
         text = TLS13.read_text(encoding="utf-8")

@@ -76,7 +76,7 @@ for path in SRC.glob("*.kt"):
 assert BUILD.count('"com.squareup.okhttp3:okhttp:') == 1, "okhttp must stay a single declaration"
 
 # 8. Version bump rides along with the fix.
-assert "versionCode = 670" in BUILD
-assert 'versionName = "3.5.68"' in BUILD
+assert "versionCode = 671" in BUILD
+assert 'versionName = "3.5.69"' in BUILD
 
 print("PASS Android 8 platform pool disabled at process start; 3 management requests never pool; 3.4.58")

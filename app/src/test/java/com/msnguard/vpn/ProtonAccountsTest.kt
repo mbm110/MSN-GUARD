@@ -5,12 +5,15 @@ import com.msnguard.vpn.proton.PROTON_DIRECTORY_PATH
 import com.msnguard.vpn.proton.ProtonCancel
 import com.msnguard.vpn.proton.ProtonCipher
 import com.msnguard.vpn.proton.ProtonClient
+import com.msnguard.vpn.proton.ProtonConnectionCache
+import com.msnguard.vpn.proton.ProtonConnectionSelection
 import com.msnguard.vpn.proton.ProtonDevice
 import com.msnguard.vpn.proton.ProtonEngine
 import com.msnguard.vpn.proton.ProtonFailure
 import com.msnguard.vpn.proton.ProtonHttpRequest
 import com.msnguard.vpn.proton.ProtonHttpResponse
 import com.msnguard.vpn.proton.ProtonIdentity
+import com.msnguard.vpn.proton.ProtonInteraction
 import com.msnguard.vpn.proton.ProtonJobView
 import com.msnguard.vpn.proton.ProtonNode
 import com.msnguard.vpn.proton.ProtonNodeMeta
@@ -97,6 +100,7 @@ class ProtonAccountsTest {
         certificateChain: String = "",
         expiresAt: Long = 0,
         refreshAt: Long = 0,
+        connectionCache: ProtonConnectionCache? = null,
     ): ProtonRecord = ProtonRecord(
         version = 5,
         id = id,
@@ -117,6 +121,7 @@ class ProtonAccountsTest {
         retiredSessions = retired,
         catalogRevision = catalogRevision,
         permissionsAt = 11,
+        connectionCache = connectionCache,
     )
 
     private fun newStore(): ProtonStore {
@@ -582,11 +587,8 @@ class ProtonAccountsTest {
         assertEquals("invalid_request", engine.command("handoff").error)
         val missing = UUID.randomUUID().toString()
         val missingStart = engine.command("refresh", profileId = missing)
-        assertNull(missingStart.error)
-        assertNotNull(missingStart.job?.id)
-        val missingDone = awaitFinished(engine)
-        assertEquals("failed", missingDone.state)
-        assertEquals("session_not_found", missingDone.failure)
+        assertEquals("session_not_found", missingStart.error)
+        assertNull(missingStart.job?.id)
         assertTrue(transport.seen.isEmpty())
         assertEquals(listOf(value.id), store.records().map { it.id })
 
@@ -596,6 +598,276 @@ class ProtonAccountsTest {
             "invalid_request",
             empty.command("choose_server", profileId = value.id, nodeId = tooLong).error,
         )
+    }
+
+    @Test
+    fun prepareConnectionInvalidatesAStateLessDirectoryCacheForAutomaticSelection() {
+        val store = newStore()
+        val now = 1_700_000_000L
+        val legacy = node(meta("n1")).copy(stateKnown = false)
+        val cache = ProtonConnectionCache(
+            permissionsAt = now - 60,
+            directoryAt = now - 60,
+            peers = listOf(legacy),
+            configAt = now - 60,
+            udpPorts = listOf(51820),
+            directoryComplete = true,
+            directoryLastModified = null,
+        )
+        val value = record(connectionCache = cache)
+        store.save(value)
+        val transport = FakeTransport { request ->
+            if (request.method == "GET" && path(request) == PROTON_DIRECTORY_PATH) directory()
+            else reply(404, JSONObject().put("Code", 404))
+        }
+        val engine = engine(store, transport)
+
+        val updated = engine.prepareConnection(value.id, NoInteraction(), ProtonCancel(), transport, now)
+
+        assertEquals(listOf(PROTON_DIRECTORY_PATH), transport.seen.map { path(it) })
+        val saved = updated.connectionCache ?: throw AssertionError("no cache")
+        assertEquals(listOf("n1", "n2"), saved.peers.map { it.meta.id })
+        assertTrue(saved.peers.all { it.stateKnown })
+        assertEquals(now, saved.directoryAt)
+    }
+
+    @Test
+    fun prepareConnectionKeepsAFreshKnownStateDirectoryCache() {
+        val store = newStore()
+        val now = 1_700_000_000L
+        val cache = ProtonConnectionCache(
+            permissionsAt = now - 60,
+            directoryAt = now - 60,
+            peers = listOf(node(meta("n1"))),
+            configAt = now - 60,
+            udpPorts = listOf(51820),
+            directoryComplete = true,
+            directoryLastModified = null,
+        )
+        val value = record(connectionCache = cache)
+        store.save(value)
+        val transport = FakeTransport { reply(500, JSONObject().put("Code", 500)) }
+        val engine = engine(store, transport)
+
+        val updated = engine.prepareConnection(value.id, NoInteraction(), ProtonCancel(), transport, now)
+
+        assertTrue(transport.seen.isEmpty())
+        assertEquals(listOf("n1"), updated.connectionCache?.peers?.map { it.meta.id })
+        assertEquals(now - 60, updated.connectionCache?.directoryAt)
+    }
+
+    @Test
+    fun refreshConnectionClearsTheCacheOnANonTransientFailure() {
+        val store = newStore()
+        val now = 1_700_000_000L
+        val cache = ProtonConnectionCache(
+            permissionsAt = now - 13 * 3600,
+            directoryAt = now - 60,
+            peers = listOf(node(meta("n1"))),
+            configAt = now - 60,
+            udpPorts = listOf(51820),
+            directoryComplete = true,
+            directoryLastModified = null,
+        )
+        val value = record(connectionCache = cache)
+        store.save(value)
+        val transport = FakeTransport { reply(403, JSONObject().put("Code", 403)) }
+        val engine = engine(store, transport)
+
+        val reason = try {
+            engine.refreshConnection(value.id, value, NoInteraction(), ProtonCancel(), transport, now)
+            "no failure"
+        } catch (failure: ProtonFailure) {
+            failure.reason
+        }
+
+        assertEquals("api_rejected", reason)
+        assertNull(store.load(value.id).connectionCache)
+        assertEquals(listOf("/core/v4/users"), transport.seen.map { path(it) })
+    }
+
+    @Test
+    fun refreshConnectionKeepsTheCacheOnATransientFailure() {
+        val store = newStore()
+        val now = 1_700_000_000L
+        val cache = ProtonConnectionCache(
+            permissionsAt = now - 13 * 3600,
+            directoryAt = now - 60,
+            peers = listOf(node(meta("n1"))),
+            configAt = now - 60,
+            udpPorts = listOf(51820),
+            directoryComplete = true,
+            directoryLastModified = null,
+        )
+        val value = record(connectionCache = cache)
+        store.save(value)
+        val transport = FakeTransport { reply(503, JSONObject().put("Code", 503)) }
+        val engine = engine(store, transport)
+
+        val reason = try {
+            engine.refreshConnection(value.id, value, NoInteraction(), ProtonCancel(), transport, now)
+            "no failure"
+        } catch (failure: ProtonFailure) {
+            failure.reason
+        }
+
+        assertEquals("api_rejected", reason)
+        assertEquals(cache, store.load(value.id).connectionCache)
+        assertEquals(listOf("/core/v4/users"), transport.seen.map { path(it) })
+    }
+
+    @Test
+    fun prepareConnectionResolvesAPinnedNodeFromTheFreshCacheWithoutADirectoryFetch() {
+        val store = newStore()
+        val now = 1_700_000_000L
+        val cache = ProtonConnectionCache(
+            permissionsAt = now - 60,
+            directoryAt = now - 60,
+            peers = listOf(node(meta("n1")), node(meta("n2"))),
+            configAt = now - 60,
+            udpPorts = listOf(51820),
+            directoryComplete = false,
+            directoryLastModified = null,
+        )
+        val value = record(connectionCache = cache)
+        store.save(value)
+        val transport = FakeTransport { reply(404, JSONObject().put("Code", 404)) }
+        val engine = engine(store, transport)
+        val selection = ProtonConnectionSelection()
+        selection.remember(value.id, null, "n2")
+
+        val updated = engine.prepareConnection(value.id, NoInteraction(), ProtonCancel(), transport, now, selection)
+
+        // The pinned node resolves from the fresh cache: the incomplete
+        // directory is not invalidated and no directory request is made.
+        assertTrue(transport.seen.isEmpty())
+        assertEquals(listOf("n1", "n2"), updated.connectionCache?.peers?.map { it.meta.id })
+        assertFalse(updated.connectionCache?.directoryComplete ?: true)
+        assertEquals(cache.directoryAt, updated.connectionCache?.directoryAt)
+        assertEquals("n2", selection.selected(value.id, null))
+    }
+
+    @Test
+    fun prepareConnectionPrefersAManualNodeOverAPinForAnotherPreference() {
+        val store = newStore()
+        val now = 1_700_000_000L
+        val cache = ProtonConnectionCache(
+            permissionsAt = now - 60,
+            directoryAt = now - 60,
+            peers = listOf(node(meta("n1")), node(meta("n2"))),
+            configAt = now - 60,
+            udpPorts = listOf(51820),
+            directoryComplete = false,
+            directoryLastModified = null,
+        )
+        val value = record(serverId = "n1", connectionCache = cache)
+        store.save(value)
+        val transport = FakeTransport { reply(404, JSONObject().put("Code", 404)) }
+        val engine = engine(store, transport)
+        val selection = ProtonConnectionSelection()
+        selection.remember(value.id, null, "n2")
+
+        val updated = engine.prepareConnection(value.id, NoInteraction(), ProtonCancel(), transport, now, selection)
+
+        assertTrue(transport.seen.isEmpty())
+        assertEquals("n1", updated.selectedServer())
+        assertEquals(listOf("n1", "n2"), updated.connectionCache?.peers?.map { it.meta.id })
+        assertFalse(updated.connectionCache?.directoryComplete ?: true)
+        // The pin for the other preference was cleared.
+        assertNull(selection.selected(value.id, null))
+    }
+
+    @Test
+    fun prepareConnectionPinnedNodeMissingFromTheDirectoryIsSelectedServerUnavailable() {
+        val store = newStore()
+        val now = 1_700_000_000L
+        val cache = ProtonConnectionCache(
+            permissionsAt = now - 60,
+            directoryAt = now - 60,
+            peers = listOf(node(meta("n1"))),
+            configAt = now - 60,
+            udpPorts = listOf(51820),
+            directoryComplete = true,
+            directoryLastModified = null,
+        )
+        val value = record(connectionCache = cache)
+        store.save(value)
+        val transport = FakeTransport { request ->
+            when {
+                request.method == "GET" && path(request) == PROTON_DIRECTORY_PATH -> ok(
+                    "LogicalServers" to JSONArray(listOf(logical("n1", "CH-1", "185.159.157.10"))),
+                )
+                else -> reply(404, JSONObject().put("Code", 404))
+            }
+        }
+        val engine = engine(store, transport)
+        val selection = ProtonConnectionSelection()
+        selection.remember(value.id, null, "n2")
+
+        val reason = try {
+            engine.prepareConnection(value.id, NoInteraction(), ProtonCancel(), transport, now, selection)
+            "no failure"
+        } catch (failure: ProtonFailure) {
+            failure.reason
+        }
+
+        assertEquals("selected_server_unavailable", reason)
+        assertEquals(listOf(PROTON_DIRECTORY_PATH), transport.seen.map { path(it) })
+        assertEquals("n2", selection.selected(value.id, null))
+    }
+
+    @Test
+    fun invalidatePeerClearsTheDirectoryAndConfigButKeepsSelectionTokensAndCertificate() {
+        val store = newStore()
+        val now = 1_700_000_000L
+        val cache = ProtonConnectionCache(
+            permissionsAt = now - 60,
+            directoryAt = now - 60,
+            peers = listOf(node(meta("n1")), node(meta("n2"))),
+            configAt = now - 60,
+            udpPorts = listOf(51820),
+            directoryComplete = true,
+            directoryLastModified = null,
+        )
+        val value = record(
+            serverId = "n2",
+            connectionCache = cache,
+            certificateChain = "certificate-chain",
+            expiresAt = now + 3600,
+            refreshAt = now + 1800,
+        )
+        store.save(value)
+        val engine = engine(store, FakeTransport { reply(500, JSONObject().put("Code", 500)) })
+
+        engine.invalidatePeer(value.id)
+
+        val saved = store.load(value.id)
+        val cleared = saved.connectionCache ?: throw AssertionError("cache removed")
+        assertEquals(0L, cleared.configAt)
+        assertEquals(0L, cleared.directoryAt)
+        assertTrue(cleared.peers.isEmpty())
+        assertFalse(cleared.directoryComplete)
+        assertNull(cleared.directoryLastModified)
+        assertEquals(51820, cleared.udpPorts.single())
+        assertEquals(cache.permissionsAt, cleared.permissionsAt)
+        assertEquals("n2", saved.selectedServer())
+        assertEquals(value.session, saved.session)
+        assertEquals("certificate-chain", saved.certificateChain)
+        assertEquals(value.ed25519Seed, saved.ed25519Seed)
+        assertEquals(now + 3600, saved.expiresAt)
+
+        // No cache is a no-op.
+        val bare = record()
+        store.save(bare)
+        engine.invalidatePeer(bare.id)
+        assertNull(store.load(bare.id).connectionCache)
+    }
+
+    private class NoInteraction : ProtonInteraction {
+        override fun phase(name: String) = Unit
+        override fun totp(cancel: ProtonCancel): String = throw ProtonFailure("reauthentication_required")
+        override fun verify(challenge: String, methods: List<String>, cancel: ProtonCancel): Pair<String, String> =
+            throw ProtonFailure("reauthentication_required")
     }
 
     private class FakeTransport(

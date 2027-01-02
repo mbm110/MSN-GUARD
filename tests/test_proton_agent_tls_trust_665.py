@@ -1,4 +1,4 @@
-"""Pins for Proton agent server trust and the API send retry (3.5.68 / 670).
+"""Pins for Proton agent server trust and the API send policy (3.5.69 / 671).
 
 The certificate returned by the account certificate endpoint is only the mTLS
 client identity. The local agent's server certificate is issued under the
@@ -6,10 +6,9 @@ fixed ProtonVPN Root CA and ProtonVPN Intermediate CA 1, so ProtonTls trusts
 exactly those bundled anchors, verifies the server hostname against the
 endpoint name, and presents the session Ed25519 certificate over TLS 1.3 mTLS.
 
-The first certificate call after a fresh install can lose a send attempt while
-the carrier's in-tunnel name resolution warms up. The API client follows the
-reference API client's send-error retry policy: five attempts, capped
-exponential backoff with jitter.
+The reference API client sends every request once: a transport failure is
+reported without replay. Only a GET rejected with 429 retries once, and only
+when retryAfter is at most 30 seconds.
 """
 import re
 import unittest
@@ -88,26 +87,25 @@ class ProtonAgentTlsTrustContract(unittest.TestCase):
 
 
 class ProtonApiSendRetryContract(unittest.TestCase):
-    def test_retry_policy_matches_the_reference_api_client(self):
+    def test_transport_failure_is_not_retried(self):
         api = API.read_text(encoding="utf-8")
-        self.assertIn("const val PROTON_API_ATTEMPTS = 5", api)
-        self.assertIn("const val PROTON_API_BACKOFF_BASE_MS = 900L", api)
-        self.assertIn("const val PROTON_API_BACKOFF_CAP_MS = 15_000L", api)
-        self.assertIn("internal fun protonApiBackoffDelay(attempt: Int): Long", api)
-        self.assertIn("val capped = minOf(exponential, PROTON_API_BACKOFF_CAP_MS)", api)
-        self.assertIn("capped / 2 + jitter", api)
+        self.assertNotIn("PROTON_API_ATTEMPTS", api)
+        self.assertNotIn("protonApiBackoffDelay", api)
+        self.assertNotIn("sendAttempts", api)
+        self.assertIn("if (response.transportFailure != null)", api)
+        self.assertIn("throw ProtonFailure(response.transportFailure)", api)
 
-    def test_send_failure_is_retried_and_cancellation_still_stops(self):
+    def test_get_rate_limit_retries_once_with_capped_wait(self):
         api = API.read_text(encoding="utf-8")
-        self.assertIn("sendAttempts + 1 < PROTON_API_ATTEMPTS", api)
-        self.assertIn("waitFor(wait, cancel)", api)
-        self.assertIn("Proton: api retry $sendAttempts/${PROTON_API_ATTEMPTS - 1}", api)
-        self.assertIn("failure != \"cancelled\"", api)
-        self.assertNotIn("while (sendAttempts < PROTON_API_ATTEMPTS)", api)
+        self.assertIn("response.status == 429 && method == \"GET\"", api)
+        self.assertIn("attempts == 0", api)
+        self.assertIn("response.retryAfter <= 30", api)
+        self.assertIn("waitFor((response.retryAfter ?: 1L) * 1000, cancel)", api)
+        self.assertIn("interaction?.phase(\"rate_limited\")", api)
 
-    def test_jvm_test_retries_a_send_failure(self):
+    def test_jvm_test_pins_single_send_failure(self):
         jvm = JVM_CERT.read_text(encoding="utf-8")
-        self.assertIn("aSendFailureIsRetriedLikeTheReferenceApiClient", jvm)
+        self.assertIn("aSendFailureIsNotRetriedByTheApiClient", jvm)
         self.assertIn("ProtonHttpResponse(transportFailure = \"api_transport_failed\")", jvm)
 
     def test_attempt_timeout_is_still_twenty_seconds(self):
@@ -122,8 +120,8 @@ class ProtonApiSendRetryContract(unittest.TestCase):
 
     def test_no_version_regression(self):
         build = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
-        self.assertRegex(build, r"versionCode\s*=\s*670\b")
-        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.68"')
+        self.assertRegex(build, r"versionCode\s*=\s*671\b")
+        self.assertRegex(build, r'versionName\s*=\s*"3\.5\.69"')
 
 
 if __name__ == "__main__":
